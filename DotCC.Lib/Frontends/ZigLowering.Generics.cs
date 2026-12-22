@@ -45,16 +45,11 @@ namespace DotCC.Frontends;
 ///
 /// <para>SCOPING (the plan's queued obligation): a comptime VALUE param reuses the <c>comptime var</c>
 /// machinery — recorded in <see cref="_comptimeVars"/>, keyed by a FRESH per-instance symbol, so
-/// distinct instances' values are inherently isolated. A comptime TYPE param seeds
-/// <see cref="_typeAliases"/> — a function-flat map (the W1 leniency) — so a naïve set WOULD leak the
-/// binding across instances / functions and, worse, a nested instantiation whose type param shares the
-/// name <c>T</c> would clobber the outer one. The fix is the proven W2 shadow pattern: the seed is
-/// SHADOW-SAVED and restored, both around the per-instance signature lowering here
-/// (<see cref="InstantiateGeneric"/>) and around the instance body lowering
-/// (<see cref="LowerFnBodyCore"/>, via <see cref="_typeAliasShadows"/>). Because draining is SEQUENTIAL
-/// at top level, save/restore is sufficient — no global frame stack is needed. A body-local
-/// <c>const U = T;</c> keeps the W1 alias leniency (each instance re-declares it, so it is overwritten,
-/// never stale-read across instances).</para>
+/// distinct instances' values are inherently isolated. A comptime TYPE param is a
+/// <see cref="_typeAliases"/> entry, bound in the instance body's scope (<see cref="LowerFnBodyCore"/>,
+/// <see cref="BindTypeAlias"/>), so it is gone when the body ends and is set aside while another body lowers in
+/// the middle of it. While the per-instance SIGNATURE lowers (<see cref="InstantiateGeneric"/>) the seeds are
+/// saved and restored by hand.</para>
 ///
 /// <para>V1 SCOPE (loud cuts): a generic METHOD is rejected (free functions only); a <c>type</c>-RETURNING
 /// function (<c>fn Pair(comptime T: type) type</c>) is wall-plan W4; a value-dependent type
@@ -268,10 +263,10 @@ internal sealed partial class ZigLowering
         IReadOnlyList<ValueSeed> valueSeeds,
         IReadOnlyList<(string name, bool hasValue, long value, CType inner)> optionalSeeds)
     {
-        var bound = new List<(string Name, ZigTypeInfo? Info, CType? Alias, int? Bits, CExpr? Value)>();
-        _symbols.EnterScope();
+        using var symbolScope = EnterSymbolScope();
         try
         {
+            BindEnclosingNames(g.Owner);
             foreach (var seed in valueSeeds) { DeclareValueSeed(seed); }
             foreach (var (name, hasValue, value, inner) in optionalSeeds)
             {
@@ -286,8 +281,6 @@ internal sealed partial class ZigLowering
                     case Zig.ConstDecl cd:
                     {
                         var name = Tok(cd.Arg1);
-                        bound.Add((name, _typeInfoBindings.GetValueOrDefault(name), _typeAliases.GetValueOrDefault(name),
-                                   _declaredIntBits.TryGetValue(name, out var pb) ? pb : null, _comptimeValues.GetValueOrDefault(name)));
                         if (TryComptimeConstBinding(name, cd.Arg3)) { break; }
                         if (_ir.ConstEval(LowerExpr(cd.Arg3)) is not { } v) { return null; }
                         var vt = CType.Long;
@@ -326,18 +319,6 @@ internal sealed partial class ZigLowering
         catch (IrUnsupportedException)
         {
             return null;   // not evaluable now: the call stays a deferred fold, which reports its own failure
-        }
-        finally
-        {
-            for (var i = bound.Count - 1; i >= 0; i--)
-            {
-                var (name, info, alias, bits, value) = bound[i];
-                if (info is { } ti) { _typeInfoBindings[name] = ti; } else { _typeInfoBindings.Remove(name); }
-                if (alias is { } a) { _typeAliases[name] = a; } else { _typeAliases.Remove(name); }
-                SetDeclaredIntBits(name, bits);
-                if (value is { } cv) { _comptimeValues[name] = cv; } else { _comptimeValues.Remove(name); }
-            }
-            _symbols.ExitScope();
         }
     }
 
@@ -754,6 +735,7 @@ internal sealed partial class ZigLowering
                 _symbols.EnterScope();
                 try
                 {
+                    BindEnclosingNames(g.Owner);
                     foreach (var seed in valueSeeds) { DeclareValueSeed(seed); }
                     foreach (var (name, hasValue, value, inner) in optionalSeeds)
                     {
@@ -813,7 +795,7 @@ internal sealed partial class ZigLowering
                 if (ret.Unqualified is CType.Func && ClosureIdiomReturn(g.Body) is { } closure)
                 {
                     _fnValueOfInstance[instanceSym] = ReifyClosureStruct(mangled, closure.Arg3, Tok(closure.Arg6),
-                        typeSeeds, valueSeeds, optionalSeeds);
+                        typeSeeds, valueSeeds, optionalSeeds, inBody: false);
                 }
                 if (comptimeOnly)
                 {
@@ -987,38 +969,13 @@ internal sealed partial class ZigLowering
 
     private void LowerInstantiationBody(PendingInstantiation p)
     {
+        using var symbolScope = EnterSymbolScope();
         // A comptime struct parameter is a comptime aggregate the body reads (`cpu.arch`, `cpu.has(…)`): bound in a
         // scope around the body, like `const x = comptime f();` of one.
-        var aggregateScope = _instanceAggregateSeeds.TryGetValue(p.Instance, out var aggregates);
-        if (aggregateScope)
-        {
-            _symbols.EnterScope();
-            foreach (var (name, value, type) in aggregates ?? [])
-            {
-                var sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = type });
-                _ir.ComptimeGlobals[sym] = value;
-            }
-        }
-        try
-        {
-            LowerInstantiationBodyCore(p);
-        }
-        finally
-        {
-            if (aggregateScope) { _symbols.ExitScope(); }
-        }
-    }
-
-    private void LowerInstantiationBodyCore(PendingInstantiation p)
-    {
+        if (_instanceAggregateSeeds.TryGetValue(p.Instance, out var aggregates)) { DeclareAggregateSeeds(aggregates); }
         // A `comptime f: fn (…) R` parameter is bound to the function it was given for this instance's body
-        // (a call `f(…)` resolves through `_fnAliases`); the caller's own aliases are put back afterwards.
-        var shadows = new List<(string name, (ZigLowering, Symbol)? prev)>();
-        foreach (var (name, owner, fn) in p.FnSeeds ?? System.Array.Empty<(string, ZigLowering, Symbol)>())
-        {
-            shadows.Add((name, _fnAliases.TryGetValue(name, out var prev) ? prev : null));
-            _fnAliases[name] = (owner, fn);
-        }
+        // (a call `f(…)` resolves through `_fnAliases`).
+        BindFnSeeds(p.FnSeeds);
         var outerInstantiation = _currentInstantiation;
         _currentInstantiation = p;
         try
@@ -1027,14 +984,22 @@ internal sealed partial class ZigLowering
             using var container = EnterContainer(p.Generic.Owner ?? _currentContainer);
             LowerFnBodyCore(p.Instance, p.RuntimeParams, p.Generic.Body, p.ValueSeeds, p.TypeSeeds, p.OptionalSeeds, p.StringSeeds);
         }
-        finally
+        finally { _currentInstantiation = outerInstantiation; }
+    }
+
+    /// <summary>Declare each comptime STRUCT seed in the innermost scope, as the aggregate the interpreter holds.</summary>
+    private void DeclareAggregateSeeds(IEnumerable<(string Name, IrModule.ComptimeValue Value, CType Type)> seeds)
+    {
+        foreach (var (name, value, type) in seeds)
         {
-            _currentInstantiation = outerInstantiation;
-            foreach (var (name, prev) in shadows)
-            {
-                if (prev is { } pv) { _fnAliases[name] = pv; } else { _fnAliases.Remove(name); }
-            }
+            _ir.ComptimeGlobals[_symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = type })] = value;
         }
+    }
+
+    /// <summary>Bind each comptime FUNCTION seed in the innermost scope.</summary>
+    private void BindFnSeeds(IEnumerable<(string Name, ZigLowering Owner, Symbol Fn)>? seeds)
+    {
+        foreach (var (name, owner, fn) in seeds ?? []) { _fnAliases.Bind(name, (owner, fn)); }
     }
 
     /// <summary>The generic instance whose body is lowering right now, if any: a LOCAL struct declared in it
@@ -1064,11 +1029,13 @@ internal sealed partial class ZigLowering
     /// of function (or instance) <paramref name="owner"/>, and return the method <paramref name="member"/>.
     /// Memoized per owner (<c>&lt;owner&gt;__Anon</c>). Methods are declared now, while any comptime seeds
     /// are live, and their bodies deferred with those seeds, as a reified generic's methods are. Fields are a
-    /// loud cut: the idiom's struct is a namespace for its functions.</summary>
+    /// loud cut: the idiom's struct is a namespace for its functions. <paramref name="inBody"/> is true when the struct
+    /// stands in the body being lowered, whose compile-time names its members may use; an instance reifies its own from
+    /// a call site, whose names they may not.</summary>
     private Symbol ReifyClosureStruct(string owner, Item fieldDecls, string member,
         IReadOnlyList<TypeSeed> typeSeeds,
         IReadOnlyList<ValueSeed> valueSeeds,
-        IReadOnlyList<(string name, bool hasValue, long value, CType inner)> optionalSeeds)
+        IReadOnlyList<(string name, bool hasValue, long value, CType inner)> optionalSeeds, bool inBody)
     {
         var anon = QualifyTypeName(owner + "__Anon");
         if (!_containerTypes.ContainsKey(anon))
@@ -1081,6 +1048,7 @@ internal sealed partial class ZigLowering
                     + "consts (the closure idiom), not fields or nested containers");
             }
             _containerTypes[anon] = new CType.Named(anon);
+            if (inBody) { CaptureEnclosingNames(anon); }
             using var container = EnterContainer(anon);
             RegisterStruct(anon, fields);
             RegisterContainerConsts(anon, consts);
@@ -2031,24 +1999,6 @@ internal sealed partial class ZigLowering
     private readonly Dictionary<string, List<(string name, IrModule.ComptimeValue value, CType type)>> _reifiedAggregateSeeds
         = new(System.StringComparer.Ordinal);
 
-    /// <summary>Declare the comptime STRUCT seeds recorded for <paramref name="container"/> (or its nearest reified
-    /// ancestor) in a fresh scope. True when a scope was entered, which the caller then exits.</summary>
-    private bool EnterReifiedAggregateSeeds(string? container)
-    {
-        if (container is null || ReifiedAncestor(container) is not { } key
-            || !_reifiedAggregateSeeds.TryGetValue(key, out var seeds))
-        {
-            return false;
-        }
-        _symbols.EnterScope();
-        foreach (var (name, value, type) in seeds)
-        {
-            var sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = type });
-            _ir.ComptimeGlobals[sym] = value;
-        }
-        return true;
-    }
-
     /// <summary>Lower one deferred reified-generic method body (road-to-zig-std G4) at top level. Sets
     /// <see cref="_currentContainer"/> to the mangled container for the duration — exactly what pass 2
     /// does for an ordinary container's method — so <c>@This()</c>, a <c>Self</c> alias, a sibling method
@@ -2056,28 +2006,17 @@ internal sealed partial class ZigLowering
     /// shared <see cref="LowerFnBodyCore"/>, so the body's <c>T</c> matches its signature's.</summary>
     private void LowerReifiedMethodBody(PendingReifiedMethod p)
     {
+        using var symbolScope = EnterSymbolScope();
         // A method of a LOCAL struct inside a generic instance (std.sort's `Context.lessThan` calling the
         // instance's `comptime lessThanFn`) sees the instance's comptime function seeds too.
-        var shadows = new List<(string name, (ZigLowering, Symbol)? prev)>();
-        foreach (var (name, owner, fn) in p.FnSeeds ?? System.Array.Empty<(string, ZigLowering, Symbol)>())
+        BindFnSeeds(p.FnSeeds);
+        // The comptime struct seeds its container (or the nearest reified ancestor) was instantiated with.
+        if (ReifiedAncestor(p.Container) is { } key && _reifiedAggregateSeeds.TryGetValue(key, out var aggregates))
         {
-            shadows.Add((name, _fnAliases.TryGetValue(name, out var prev) ? prev : null));
-            _fnAliases[name] = (owner, fn);
+            DeclareAggregateSeeds(aggregates);
         }
-        var aggregateScope = EnterReifiedAggregateSeeds(p.Container);
-        try
-        {
-            using var _ = EnterContainer(p.Container);
-            LowerFnBodyCore(p.Method, p.RuntimeParams, p.Body, p.ValueSeeds, p.TypeSeeds, p.OptionalSeeds);
-        }
-        finally
-        {
-            if (aggregateScope) { _symbols.ExitScope(); }
-            foreach (var (name, prev) in shadows)
-            {
-                if (prev is { } pv) { _fnAliases[name] = pv; } else { _fnAliases.Remove(name); }
-            }
-        }
+        using var container = EnterContainer(p.Container);
+        LowerFnBodyCore(p.Method, p.RuntimeParams, p.Body, p.ValueSeeds, p.TypeSeeds, p.OptionalSeeds);
     }
 
     // The body EVALUATOR (ProcessTypeReturningBody and the comptime type-expression folds it uses)

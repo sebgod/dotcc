@@ -111,7 +111,7 @@ internal sealed partial class ZigLowering
             if (_constStringLocals.TryGetValue(sym, out var constText)) { return StringValue(constText.Select(c => (byte)c)); }
         }
         if (_comptimeValues.TryGetValue(name, out var bound)) { return FromExpr(bound); }
-        // Name-keyed and function-flat, so guarded on the name not being a real symbol.
+        // Guarded on the name not being a real symbol.
         if (sym is null && _comptimeStrings.TryGetValue(name, out var text)) { return StringValue(Encoding.UTF8.GetBytes(text)); }
         // A name bound to a comptime tag (`const signedness = @typeInfo(T).int.signedness;`): an enum literal.
         return sym is null && _comptimeTagBindings.TryGetValue(name, out var tag) ? new IrModule.CtEnumLiteral(tag) : null;

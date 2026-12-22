@@ -18,7 +18,7 @@ internal sealed partial class ZigLowering
 {
     /// <summary>Each type-binding name → the size class of the pointer type bound to it (<c>const Ptr = @TypeOf(pointer);</c>),
     /// set or cleared with every alias binding, like <see cref="_declaredIntBits"/>.</summary>
-    private readonly Dictionary<string, string> _declaredPtrSize = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<string> _declaredPtrSize;
 
     /// <summary>Each pointer-valued symbol's size class, where its declaration spelled one (a typed local or a parameter)
     /// or its initializer carries one (<c>&amp;x</c>).</summary>
@@ -125,7 +125,7 @@ internal sealed partial class ZigLowering
 
     /// <summary>Each type-binding name → the sentinel of the type bound to it, set and cleared alongside
     /// <see cref="_declaredPtrSize"/> (a type alias, a generic's type seed, a comptime <c>field_types</c> capture).</summary>
-    private readonly Dictionary<string, ZigSentinel> _declaredSentinel = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<ZigSentinel> _declaredSentinel;
 
     /// <summary>Set or clear a type-binding name's sentinel (see <see cref="_declaredSentinel"/>).</summary>
     private void SetDeclaredSentinel(string name, ZigSentinel? sentinel)

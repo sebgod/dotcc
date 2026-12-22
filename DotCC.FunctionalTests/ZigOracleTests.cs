@@ -7897,6 +7897,112 @@ public sealed class ZigOracleTests
             "    std.debug.print(\"{} {}\\n\", .{ sum, p.x * p.y });\n" +
             "}\n", 0,
             "3 2 14 true\n50 -10" },
+        // What a name means at compile time ends with its scope (GH #404): an allocator, a type, a constant, an error set and an
+        // import of one function are not the same-named parameter or local of another, a struct declared in a function sees that
+        // function's names, and they are back once a generic instance has lowered in the middle of it.
+        new object[] { "scoped_compile_time_names",
+            "const std = @import(\"std\");\n" +
+            "\n" +
+            "fn heap() u8 {\n" +
+            "    const a = std.heap.page_allocator;\n" +
+            "    const m = a.alloc(u8, 1) catch return 9;\n" +
+            "    defer a.free(m);\n" +
+            "    return 1;\n" +
+            "}\n" +
+            "var big: [64]u8 = undefined;\n" +
+            "fn fixed() usize {\n" +
+            "    var fba = std.heap.FixedBufferAllocator.init(&big);\n" +
+            "    const a = fba.allocator();\n" +
+            "    const m = a.alloc(u8, 8) catch return 9;\n" +
+            "    return m.len;\n" +
+            "}\n" +
+            "fn given(a: std.mem.Allocator) usize {\n" +
+            "    const m = a.alloc(u8, 4) catch return 99;\n" +
+            "    return m.len;\n" +
+            "}\n" +
+            "\n" +
+            "fn blocks(x: bool) u32 {\n" +
+            "    if (x) {\n" +
+            "        const T = u8;\n" +
+            "        const k = 3;\n" +
+            "        var v: T = 250;\n" +
+            "        v +%= k;\n" +
+            "        v +%= k;\n" +
+            "        return v;\n" +
+            "    } else {\n" +
+            "        const T = u32;\n" +
+            "        const k = \"four\";\n" +
+            "        const v: T = 250;\n" +
+            "        return v + k.len;\n" +
+            "    }\n" +
+            "}\n" +
+            "fn plain(T: u32, k: u32) u32 {\n" +
+            "    return T + k;\n" +
+            "}\n" +
+            "\n" +
+            "fn errors() u8 {\n" +
+            "    const E = error{ A, B };\n" +
+            "    const S = struct {\n" +
+            "        fn fail() E!u8 {\n" +
+            "            return E.A;\n" +
+            "        }\n" +
+            "    };\n" +
+            "    return S.fail() catch |e| switch (e) {\n" +
+            "        error.A => 1,\n" +
+            "        error.B => 2,\n" +
+            "    };\n" +
+            "}\n" +
+            "const P = struct { A: u8 };\n" +
+            "fn field(E: P) u8 {\n" +
+            "    return E.A;\n" +
+            "}\n" +
+            "\n" +
+            "fn enclosing() usize {\n" +
+            "    const n = 3;\n" +
+            "    const name = \"abc\";\n" +
+            "    const T = u16;\n" +
+            "    const arr = [_]u8{ 1, 2, 3 };\n" +
+            "    const S = struct {\n" +
+            "        v: T = n,\n" +
+            "        const c = n + 1;\n" +
+            "        fn get(self: @This()) usize {\n" +
+            "            return self.v + n + name.len + (arr ++ arr).len;\n" +
+            "        }\n" +
+            "        fn times(comptime k: usize) usize {\n" +
+            "            return k * n;\n" +
+            "        }\n" +
+            "        fn sized(comptime k: usize, x: [n]u8) usize {\n" +
+            "            return k + x.len;\n" +
+            "        }\n" +
+            "    };\n" +
+            "    const s = S{};\n" +
+            "    return s.get() * 1000 + call(S) * 10 + S.c + S.sized(2, arr);\n" +
+            "}\n" +
+            "fn call(comptime C: type) usize {\n" +
+            "    const n = 7;\n" +
+            "    return C.times(n);\n" +
+            "}\n" +
+            "\n" +
+            "fn array(comptime n: usize, x: [n]u8) usize {\n" +
+            "    var t: usize = n * 100;\n" +
+            "    for (x) |v| t += v;\n" +
+            "    return t;\n" +
+            "}\n" +
+            "fn interrupted() usize {\n" +
+            "    const n = 7;\n" +
+            "    const a = [_]u8{ 1, 2 };\n" +
+            "    return array(2, a) + n;\n" +
+            "}\n" +
+            "\n" +
+            "pub fn main() void {\n" +
+            "    var buf: [2]u8 = undefined;\n" +
+            "    var fba = std.heap.FixedBufferAllocator.init(&buf);\n" +
+            "    std.debug.print(\"{d} {d} {d}\\n\", .{ heap(), fixed(), given(fba.allocator()) });\n" +
+            "    std.debug.print(\"{d} {d} {d}\\n\", .{ blocks(true), blocks(false), plain(5, 6) });\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ errors(), field(.{ .A = 7 }) });\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ enclosing(), interrupted() });\n" +
+            "}\n", 0,
+            "1 8 99\n0 254 11\n1 7\n15219 210" },
         // Value loops over a range, several objects and a capture `while` (std's Io/Dispatch.zig, crypto/bcrypt.zig,
         // heap/ArenaAllocator.zig), with an `else` that never completes (`return`, a `{ … }` block) or yields a value.
         new object[] { "range_multi_capture_value_loops",

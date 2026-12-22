@@ -28,7 +28,7 @@ internal sealed partial class ZigLowering
     /// return. Instance (not static like <see cref="IsErrorLit"/>) because it reads <c>_errorSets</c>.</summary>
     private bool TryErrorSetMember(Item it, out string set, out string name)
     {
-        if (it.Content is Zig.Field f && f.Arg0.Content is Zig.Ident id && _errorSets.Contains(Tok(id.Arg0)))
+        if (it.Content is Zig.Field f && f.Arg0.Content is Zig.Ident id && _errorSets.ContainsKey(Tok(id.Arg0)))
         {
             set = Tok(id.Arg0);
             name = Tok(f.Arg2);
@@ -40,10 +40,10 @@ internal sealed partial class ZigLowering
     }
     /// <summary>Reject a set-qualified <c>E.member</c> whose member is not declared in set <c>E</c>
     /// (Milestone X, part 3) — an illegal program real zig rejects, so dotcc does too (a good compiler
-    /// rejects illegal programs). Lenient only if <c>E</c> somehow has no recorded members.</summary>
+    /// rejects illegal programs). Lenient for a merged set, whose members are not collected.</summary>
     private void ValidateSetMember(string set, string member)
     {
-        if (_errorSetMembers.TryGetValue(set, out var members) && !members.Contains(member))
+        if (_errorSets.TryGetValue(set, out var declared) && declared.Members?.Contains(member) == false)
         {
             throw new CompileException($"zig: error '{member}' is not a member of error set '{set}'");
         }
@@ -76,7 +76,7 @@ internal sealed partial class ZigLowering
         if (retType.Content is not Zig.ErrUnion eu) { return false; }
         switch (eu.Arg0.Content)
         {
-            case Zig.Ident id when Tok(id.Arg0) != "anyerror" && _errorSetMembers.TryGetValue(Tok(id.Arg0), out var declared):
+            case Zig.Ident id when Tok(id.Arg0) != "anyerror" && _errorSets.GetValueOrDefault(Tok(id.Arg0))?.Members is { } declared:
                 setName = Tok(id.Arg0);
                 members = declared;
                 return true;

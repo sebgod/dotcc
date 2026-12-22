@@ -95,8 +95,8 @@ internal sealed partial class ZigLowering
     /// restores it on dispose (<see cref="TryLowerBodyOnDemand"/>). Covers the current function's
     /// identity and return / error set, the container, the ANF hoist buffer, the labeled-block and loop
     /// target stacks, the body-scoped shadow lists, and the symbol table's function scopes and used
-    /// names. The function-flat maps (<c>_typeAliases</c>, <c>_comptimeValues</c>) are not swapped: every
-    /// body shadow-saves what it binds in them, as it already did for sequential drains.</summary>
+    /// names, with the compile-time facts tied to those scopes (<see cref="ZigNameFacts{T}"/>): the nested body
+    /// sees neither the locals nor the comptime names of the one it interrupts.</summary>
     private sealed class FnStateScope : System.IDisposable
     {
         private readonly ZigLowering _o;
@@ -113,7 +113,6 @@ internal sealed partial class ZigLowering
         private readonly int _comptimeBoolCallDepth;
         private readonly int _inlineUnrollDepth;
         private readonly (string Name, CType? Prev)[] _localContainerShadows;
-        private readonly (string Name, CType? Prev, int? PrevBits)[] _typeAliasShadows;
         private readonly string[] _bodyTypeAliases;
         private readonly LabeledBlockTarget[] _labeledBlocks;
         private readonly LabeledLoopTarget[] _labeledLoops;
@@ -141,7 +140,6 @@ internal sealed partial class ZigLowering
             _comptimeBoolCallDepth = o._comptimeBoolCallDepth;
             _inlineUnrollDepth = o._inlineUnrollDepth;
             _localContainerShadows = o._localContainerShadows.ToArray();
-            _typeAliasShadows = o._typeAliasShadows.ToArray();
             _bodyTypeAliases = o._bodyTypeAliases.ToArray();
             _labeledBlocks = o._labeledBlocks.ToArray();
             _labeledLoops = o._labeledLoops.ToArray();
@@ -159,7 +157,6 @@ internal sealed partial class ZigLowering
             o._comptimeBoolCallDepth = 0;
             o._inlineUnrollDepth = 0;
             o._localContainerShadows.Clear();
-            o._typeAliasShadows.Clear();
             o._bodyTypeAliases.Clear();
             o._labeledBlocks.Clear();
             o._labeledLoops.Clear();
@@ -186,8 +183,6 @@ internal sealed partial class ZigLowering
             o._inlineUnrollDepth = _inlineUnrollDepth;
             o._localContainerShadows.Clear();
             o._localContainerShadows.AddRange(_localContainerShadows);
-            o._typeAliasShadows.Clear();
-            o._typeAliasShadows.AddRange(_typeAliasShadows);
             o._bodyTypeAliases.Clear();
             o._bodyTypeAliases.AddRange(_bodyTypeAliases);
             Restore(o._labeledBlocks, _labeledBlocks);

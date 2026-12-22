@@ -237,7 +237,7 @@ internal sealed partial class ZigLowering
             {
                 var method = ReifyClosureStruct(_currentFnName, rsm.Arg3, Tok(rsm.Arg6),
                     System.Array.Empty<TypeSeed>(), System.Array.Empty<ValueSeed>(),
-                    System.Array.Empty<(string, bool, long, CType)>());
+                    System.Array.Empty<(string, bool, long, CType)>(), inBody: true);
                 return new Return(new VarRef(method) { Type = method.Type });
             }
             case Zig.StmtBreak:    return LowerUnlabeledBreak();

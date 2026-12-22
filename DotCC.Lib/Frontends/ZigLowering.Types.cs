@@ -33,7 +33,7 @@ internal sealed partial class ZigLowering
         // through the container, and it has no runtime value.
         if (TryComptimeTypePointer(rhs) is { } pointedType)
         {
-            _typeAliases[name] = pointedType;
+            _typeAliases.Bind(name, pointedType);
             return true;
         }
         if (rhs.Content is Zig.BuiltinCall { Arg2: not null } b && Tok(b.Arg0) == "@import")
@@ -44,11 +44,11 @@ internal sealed partial class ZigLowering
                 var module = UnquoteStringLiteral(Tok(sl.Arg0));
                 if (module == "std")
                 {
-                    _imports[name] = module;   // the curated-path namespace tag (std.mem/debug/heap/testing)
+                    _imports.Bind(name, module);   // the curated-path namespace tag (std.mem/debug/heap/testing)
                     // If a std lib dir is configured, ALSO record the real std.zig as a navigable import,
                     // so a NON-curated `std.<x>` (e.g. `std.ascii`) falls through to real-root navigation
                     // (road-to-zig-std S1/S2) rather than erroring.
-                    if (_moduleGraph?.StdRootPath is { } stdPath) { _importSpecs[name] = stdPath; }
+                    if (_moduleGraph?.StdRootPath is { } stdPath) { _importSpecs.Bind(name, stdPath); }
                     return true;
                 }
                 // `@import("builtin")` / `@import("root")` — the compiler-provided modules, generated as
@@ -57,7 +57,7 @@ internal sealed partial class ZigLowering
                 // and so does user code asking about the target.
                 if (ZigSyntheticModules.IsSyntheticSpec(module) && _moduleGraph is not null)
                 {
-                    _importSpecs[name] = module;
+                    _importSpecs.Bind(name, module);
                     return true;
                 }
                 // A relative sibling import `@import("./util.zig")` — record the spec; the module is
@@ -70,12 +70,12 @@ internal sealed partial class ZigLowering
                 if (_moduleGraph is not null && _importerDir is not null
                     && (_lazy || module.EndsWith(".zig", System.StringComparison.Ordinal)))
                 {
-                    _importSpecs[name] = module;
+                    _importSpecs.Bind(name, module);
                     // std's own files import their root by path (`const std = @import("std.zig");`). That
                     // binding is the `std` namespace too, so std-internal code names a curated surface
                     // (`mem.Allocator`, the runtime allocator `std.heap.page_allocator` produces) exactly
                     // as user code does.
-                    if (IsStdRootSpec(module)) { _imports[name] = "std"; }
+                    if (IsStdRootSpec(module)) { _imports.Bind(name, "std"); }
                     return true;
                 }
                 throw new IrUnsupportedException(
@@ -90,14 +90,14 @@ internal sealed partial class ZigLowering
         if (rhs.Content is Zig.BuiltinCall { Arg2: not null } ce && Tok(ce.Arg0) == "@compileError")
         {
             var msgArgs = Flatten(ce.Arg2);
-            _poisonedConsts[name] = msgArgs.Count == 1
+            _poisonedConsts.Bind(name, msgArgs.Count == 1
                 ? ComptimeMessageText(msgArgs[0]) ?? UnreadableMessage
-                : UnreadableMessage;
+                : UnreadableMessage);
             return true;
         }
         if (TryKnownAllocatorKind(rhs, out var kind))
         {
-            _defaultAllocatorBindings[name] = kind;
+            _defaultAllocatorBindings.Bind(name, kind);
             return true;
         }
         // `const a = fba.allocator();` over a known `FixedBufferAllocator` local — DEVIRTUALIZE the
@@ -111,8 +111,8 @@ internal sealed partial class ZigLowering
             && _symbols.Resolve(Tok(fbaId.Arg0)) is { } fbaSym
             && fbaSym.Type.Unqualified is CType.Named { Name: FbaTypeName })
         {
-            _defaultAllocatorBindings[name] = AllocKind.Fba;
-            _fbaAllocatorSites[name] = fbaSym;
+            _defaultAllocatorBindings.Bind(name, AllocKind.Fba);
+            _fbaAllocatorSites.Bind(name, fbaSym);
             fbaSym.AddressTaken = true;
             return true;
         }
@@ -125,21 +125,20 @@ internal sealed partial class ZigLowering
         {
             var members = new HashSet<string>(System.StringComparer.Ordinal);
             foreach (var member in WalkErrSetMembers(es.Arg2)) { ErrorCode(member); members.Add(member); }
-            _errorSets.Add(name);
-            _errorSetMembers[name] = members;   // Milestone X, part 3 — for the membership checks
+            _errorSets.Bind(name, new ErrorSetInfo(members));   // the members for the membership checks (Milestone X, part 3)
             return true;
         }
         // `const E = A || B || …;` — an error-set MERGE (road-to-zig-std). Zig's `||` unions error sets;
         // dotcc erases the set into the flat global code space, so a merge is just another (erased) set.
         // Register E as a known set name so `E!T` / an `IsTypeName(E)` check resolve, but leave it
-        // UNCONSTRAINED (no `_errorSetMembers` entry) — the union's full membership spans operands that
+        // UNCONSTRAINED (no member list) — the union's full membership spans operands that
         // may live in other, not-yet-resolved modules (`Io.Cancelable`), so `TryDeclaredErrorSet` treats
         // it as `anyerror`-like and enforces no membership (matching the erased model). Emit no decl.
         // Member `error{…}` literal operands still get their codes assigned (via LowerErrorLit paths on
         // use); here we only need the erased type name.
         if (rhs.Content is Zig.ErrSetMerge)
         {
-            _errorSets.Add(name);
+            _errorSets.Bind(name, new ErrorSetInfo(null));
             return true;
         }
         // A type-as-value alias (wall-plan W1): `const T = i32;` / `const P = *T;` / `const List =
@@ -165,14 +164,12 @@ internal sealed partial class ZigLowering
         }
         if (TryTypeAliasRhs(rhs, out var aliasType))
         {
-            _typeAliases[name] = aliasType;
             // `const Cp = u21;` — the DECLARED integer width rides the alias, since the lowered type
-            // widened it away (see _declaredIntBits). Cleared when the RHS declares none, so a
-            // re-binding of the same name never inherits the previous alias's width.
-            SetDeclaredIntBits(name, DeclaredBitsOfTypeArg(rhs));
-            // `const Ptr = @TypeOf(pointer);`: a pointer's spelled size class rides it the same way (task #119).
-            SetDeclaredPtrSize(name, aliasType.Unqualified is CType.Pointer ? PointerSizeOfTypeArg(rhs) : null);
-            SetDeclaredSentinel(name, aliasType.Unqualified is CType.Pointer or CType.Slice or CType.Array ? SentinelOfTypeArg(rhs) : null);
+            // widened it away (see _declaredIntBits), and so do a pointer's spelled size class (`const Ptr =
+            // @TypeOf(pointer);`, task #119) and a sentinel.
+            BindTypeAlias(new TypeSeed(name, aliasType, DeclaredBitsOfTypeArg(rhs),
+                aliasType.Unqualified is CType.Pointer ? PointerSizeOfTypeArg(rhs) : null,
+                aliasType.Unqualified is CType.Pointer or CType.Slice or CType.Array ? SentinelOfTypeArg(rhs) : null));
             // A body's own alias is also what an in-function struct's methods close over (task #124).
             if (_currentFnName.Length > 0) { _bodyTypeAliases.Add(name); }
             return true;
@@ -184,7 +181,7 @@ internal sealed partial class ZigLowering
         // type — is claimed there instead.
         if (TryEvalTypeInfo(rhs, out var tiBinding))
         {
-            _typeInfoBindings[name] = tiBinding;
+            _typeInfoBindings.Bind(name, tiBinding);
             return true;
         }
         // `const signedness = @typeInfo(ReturnType).int.signedness;` (std.mem.readVarInt, task #76) — a comptime enum
@@ -193,14 +190,14 @@ internal sealed partial class ZigLowering
         if (rhs.Content is Zig.Field { Arg2: var tagField } && Tok(tagField) is "signedness" or "layout" or "size"
             && TryEvalComptimeTag(rhs, out var boundTag, out _))
         {
-            _comptimeTagBindings[name] = boundTag;
+            _comptimeTagBindings.Bind(name, boundTag);
             return true;
         }
         // `const names = @typeInfo(T).@"struct".field_names;` — a comptime member LIST (S5c), bound
         // and the decl DROPPED for the same reason: it has no runtime representation.
         if (TryFoldTypeInfoList(rhs, out var tiList))
         {
-            _typeInfoLists[name] = tiList;
+            _typeInfoLists.Bind(name, tiList);
             return true;
         }
         // A comptime-known scalar/string literal (`const p = "foo";` / `const n = 3;`) — record its VALUE
@@ -218,7 +215,7 @@ internal sealed partial class ZigLowering
         var inBody = _currentFnName.Length > 0;
         if ((rhs.Content is Zig.Field || inBody && rhs.Content is Zig.Ident) && IsImportRootedPath(rhs))
         {
-            _moduleAliasPaths[name] = rhs;
+            _moduleAliasPaths.Bind(name, rhs);
             // In a body (`const H = std.hash.Wyhash;`, `const L = lib;`, task #181) the decl is not lazy as a top-level one
             // is: a path that names a module or a type has no runtime value, so it is bound here and the decl dropped. A
             // value path (`const pi = std.math.pi;`) resolves to neither and stays an ordinary local.
@@ -228,14 +225,25 @@ internal sealed partial class ZigLowering
                 if (IsModuleAlias(name)) { return true; }
             }
         }
-        if (AsExpr(TryEvalComptime(rhs)) is { } comptimeVal) { _comptimeValues[name] = comptimeVal; }
+        if (AsExpr(TryEvalComptime(rhs)) is { } comptimeVal) { _comptimeValues.Bind(name, comptimeVal); }
         // A comptime ARRAY literal (`const a = [_]u8{1,2};`) — record its raw element-type + element
         // items (no lowering, so safe in any pass) for a later `++`/`**` fold (see TryArrayLiteralParts).
         else if (rhs.Content is Zig.TypedStructInit { Arg0.Content: Zig.TyArray ta } arrLit)
         {
-            _comptimeArrayConsts[name] = (ta.Arg3, Flatten(arrLit.Arg2));
+            _comptimeArrayConsts.Bind(name, (ta.Arg3, Flatten(arrLit.Arg2)));
         }
         return false;
+    }
+
+    /// <summary>Bind <paramref name="seed"/>'s name to its type until the innermost scope closes, with all its spelling
+    /// says that the lowered type cannot: a declared integer width, a pointer's size class, a sentinel. One it does not
+    /// have is hidden, so the name never inherits it from an outer binding.</summary>
+    private void BindTypeAlias(TypeSeed seed)
+    {
+        _typeAliases.Bind(seed.Name, seed.Type);
+        if (seed.DeclaredBits is { } bits) { _declaredIntBits.Bind(seed.Name, bits); } else { _declaredIntBits.Hide(seed.Name); }
+        if (seed.PointerSize is { } size) { _declaredPtrSize.Bind(seed.Name, size); } else { _declaredPtrSize.Hide(seed.Name); }
+        if (seed.Sentinel is { } sentinel) { _declaredSentinel.Bind(seed.Name, sentinel); } else { _declaredSentinel.Hide(seed.Name); }
     }
 
     /// <summary>True when a dotted path is rooted, syntactically, at a name this unit binds to an
@@ -494,7 +502,7 @@ internal sealed partial class ZigLowering
         || (_deferredTypeCalls.ContainsKey(name) && TryDeferredTypeAlias(name, out _))
         || _containerTypes.ContainsKey(name)
         || ResolveSelfAlias(name) is not null
-        || _errorSets.Contains(name)
+        || _errorSets.ContainsKey(name)
         || name == "anyerror"
         || TryLowerPrim(name, out _);
 
@@ -619,7 +627,7 @@ internal sealed partial class ZigLowering
     /// allocator) — so pass 1 skips its (non-existent) top-level decl.</summary>
     private bool IsComptimeBound(string name)
         => _imports.ContainsKey(name) || _defaultAllocatorBindings.ContainsKey(name)
-        || _errorSets.Contains(name) || _typeAliases.ContainsKey(name);
+        || _errorSets.ContainsKey(name) || _typeAliases.ContainsKey(name);
 
     /// <summary>Strip the surrounding double quotes from a Zig string-literal lexeme. Used only
     /// for the simple identifier-shaped module name in <c>@import("…")</c> (no escapes).</summary>
@@ -1124,7 +1132,7 @@ internal sealed partial class ZigLowering
         // (`CType.ErrorSet`, rendered `ushort`): the error VALUE itself, NOT an `E!T` error union
         // (handled separately as `Zig.ErrUnion`). Set membership stays erased at runtime; the
         // declared-set table only drives the compile-time rejection in part 3a. (Milestone X, part 3b.)
-        if (name == "anyerror" || _errorSets.Contains(name)) { return CType.ErrorSet; }
+        if (name == "anyerror" || _errorSets.ContainsKey(name)) { return CType.ErrorSet; }
         if (TryLowerPrim(name, out var prim)) { return prim; }
         RaiseIfSkippedDecl(name);   // a type this module declares, whose declaration did not parse
         return LowerPrim(name);

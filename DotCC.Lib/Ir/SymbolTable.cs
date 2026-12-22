@@ -161,7 +161,28 @@ public sealed class Symbol
 /// </summary>
 public sealed class SymbolTable
 {
-    private readonly List<Dictionary<string, Symbol>> _scopes = new();
+    /// <summary>One open scope: the symbols declared in it, and the changes to a front end's own name maps that last
+    /// as long as it does (<see cref="TieToScope"/>).</summary>
+    internal sealed class Scope
+    {
+        internal Dictionary<string, Symbol> Names { get; } = new(StringComparer.Ordinal);
+        internal List<Action>? Swaps { get; set; }
+
+        /// <summary>Undo this scope's tied changes, the latest first.</summary>
+        internal void Undo()
+        {
+            if (Swaps is not { } swaps) { return; }
+            for (var i = swaps.Count - 1; i >= 0; i--) { swaps[i](); }
+        }
+
+        /// <summary>Make the changes <see cref="Undo"/> undid again, in the order they were first made.</summary>
+        internal void Redo()
+        {
+            foreach (var swap in Swaps ?? []) { swap(); }
+        }
+    }
+
+    private readonly List<Scope> _scopes = new();
     // Identifiers already emitted in the CURRENT function — drives uniquification.
     private readonly HashSet<string> _usedNames = new(StringComparer.Ordinal);
     // The target's identifier policy (escape + shadow rule), always injected by
@@ -183,7 +204,7 @@ public sealed class SymbolTable
     {
         _names = names;
         _fileScopeName = fileScopeName;
-        _scopes.Add(new Dictionary<string, Symbol>(StringComparer.Ordinal)); // file scope
+        _scopes.Add(new Scope()); // file scope
     }
 
     /// <summary>Escape a raw source name to a legal target identifier via the
@@ -191,8 +212,36 @@ public sealed class SymbolTable
     /// local's program-unique backing field) rather than through <see cref="Declare"/>.</summary>
     public string Escape(string rawName) => _names.Escape(rawName);
 
-    public void EnterScope() => _scopes.Add(new Dictionary<string, Symbol>(StringComparer.Ordinal));
-    public void ExitScope() { if (_scopes.Count > 1) { _scopes.RemoveAt(_scopes.Count - 1); } }
+    public void EnterScope() => _scopes.Add(new Scope());
+    public void ExitScope() { if (_scopes.Count > 1) { CloseInnermost(); } }
+
+    /// <summary>Close the innermost scope, undoing what was tied to it.</summary>
+    private void CloseInnermost()
+    {
+        var scope = _scopes[^1];
+        _scopes.RemoveAt(_scopes.Count - 1);
+        scope.Undo();
+    }
+
+    /// <summary>Tie a change a front end made to a name map of its own to the innermost scope, so it is undone when that
+    /// scope closes and set aside while the function is (<see cref="SuspendFunction"/>). <paramref name="swap"/> exchanges
+    /// the map's entry with the one it replaced, so running it twice changes nothing. At file scope nothing is tied: a
+    /// file-scope name stays.</summary>
+    internal void TieToScope(Action swap)
+    {
+        if (!AtFileScope) { (_scopes[^1].Swaps ??= new List<Action>()).Add(swap); }
+    }
+
+    /// <summary>Is <paramref name="name"/> declared in a scope opened after the table had <paramref name="depth"/> of them?
+    /// Such a symbol hides what the name meant out there.</summary>
+    internal bool IsDeclaredInside(string name, int depth)
+    {
+        for (var i = _scopes.Count - 1; i >= depth; i--)
+        {
+            if (_scopes[i].Names.ContainsKey(name)) { return true; }
+        }
+        return false;
+    }
 
     /// <summary>How many scopes are open (the global one included), for <see cref="TruncateScopes"/>.</summary>
     internal int Depth => _scopes.Count;
@@ -201,7 +250,7 @@ public sealed class SymbolTable
     /// part-way left open.</summary>
     internal void TruncateScopes(int depth)
     {
-        while (_scopes.Count > System.Math.Max(depth, 1)) { _scopes.RemoveAt(_scopes.Count - 1); }
+        while (_scopes.Count > System.Math.Max(depth, 1)) { CloseInnermost(); }
     }
 
     /// <summary>Begin a function body: reset the per-function used-name set so
@@ -215,8 +264,8 @@ public sealed class SymbolTable
     internal void Reserve(string name) => _usedNames.Add(name);
 
     /// <summary>A function's lowering, set aside while another body lowers in the middle of it: its
-    /// block scopes (everything above file scope) and its used names.</summary>
-    internal sealed record SuspendedFunction(List<Dictionary<string, Symbol>> Scopes, string[] UsedNames);
+    /// block scopes (everything above file scope, with what is tied to them) and its used names.</summary>
+    internal sealed record SuspendedFunction(List<Scope> Scopes, string[] UsedNames);
 
     /// <summary>Set the current function aside so a nested body lowers against file scope only, with its
     /// own used names (the Zig comptime engine lowers a callee on demand). Undone by
@@ -224,7 +273,7 @@ public sealed class SymbolTable
     internal SuspendedFunction SuspendFunction()
     {
         var scopes = _scopes.GetRange(1, _scopes.Count - 1);
-        _scopes.RemoveRange(1, _scopes.Count - 1);
+        TruncateScopes(1);
         var used = _usedNames.ToArray();
         _usedNames.Clear();
         return new SuspendedFunction(scopes, used);
@@ -234,8 +283,12 @@ public sealed class SymbolTable
     /// body left above file scope.</summary>
     internal void ResumeFunction(SuspendedFunction saved)
     {
-        _scopes.RemoveRange(1, _scopes.Count - 1);
-        _scopes.AddRange(saved.Scopes);
+        TruncateScopes(1);
+        foreach (var scope in saved.Scopes)
+        {
+            _scopes.Add(scope);
+            scope.Redo();
+        }
         _usedNames.Clear();
         _usedNames.UnionWith(saved.UsedNames);
     }
@@ -268,7 +321,7 @@ public sealed class SymbolTable
             sym.TargetName = emitted;
         }
         _usedNames.Add(sym.TargetName);
-        _scopes[^1][sym.Name] = sym;
+        _scopes[^1].Names[sym.Name] = sym;
         return sym;
     }
 
@@ -290,7 +343,7 @@ public sealed class SymbolTable
     public Symbol DeclareAlias(Symbol sym)
     {
         _usedNames.Add(sym.TargetName);
-        _scopes[^1][sym.Name] = sym;
+        _scopes[^1].Names[sym.Name] = sym;
         return sym;
     }
 
@@ -299,7 +352,7 @@ public sealed class SymbolTable
     {
         for (var i = _scopes.Count - 1; i >= 0; i--)
         {
-            if (_scopes[i].TryGetValue(name, out var s)) { return s; }
+            if (_scopes[i].Names.TryGetValue(name, out var s)) { return s; }
         }
         return null;
     }

@@ -53,11 +53,9 @@ internal sealed partial class ZigLowering
 {
     /// <summary>Each name bound to a <c>@compileError</c>, mapped to the author's message — a
     /// DEPRECATION TOMBSTONE (<c>pub const MACH_PORT_RIGHT = @compileError("use MACH.PORT.RIGHT");</c>).
-    /// The declaration emits nothing and raises nothing; naming it raises. Name-keyed and
-    /// function-flat like <see cref="_comptimeValues"/> / <see cref="_typeAliases"/> — the same W1
-    /// leniency, and harmless here for the same reason: a poisoned name has no runtime symbol, so
+    /// The declaration emits nothing and raises nothing; naming it raises. A poisoned name has no runtime symbol, so
     /// every lookup is guarded on the ordinary resolution having already missed.</summary>
-    private readonly Dictionary<string, string> _poisonedConsts = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<string> _poisonedConsts;
 
     /// <summary>The comptime eval-step budget in force, raised by <c>@setEvalBranchQuota</c> and never
     /// lowered (see <see cref="SetEvalBranchQuota"/>). Starts at the

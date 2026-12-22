@@ -52,20 +52,18 @@ internal sealed partial class ZigLowering
 
     /// <summary>Each name bound to a folded <c>@typeInfo</c> value — a <c>const i = @typeInfo(T);</c>
     /// or <c>const i = @typeInfo(T).int;</c> (no runtime decl is emitted: the value is comptime-only),
-    /// and the <c>|i|</c> capture of a folded comptime <c>switch</c> prong. Name-keyed and
-    /// function-flat like <see cref="_comptimeValues"/> / <see cref="_typeAliases"/> (the W1
-    /// leniency); the switch capture shadow-saves through <see cref="_typeInfoShadows"/> so a prong's
+    /// and the <c>|i|</c> capture of a folded comptime <c>switch</c> prong. The switch capture shadow-saves through <see cref="_typeInfoShadows"/> so a prong's
     /// binding does not leak past its arm.</summary>
-    private readonly Dictionary<string, ZigTypeInfo> _typeInfoBindings = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<ZigTypeInfo> _typeInfoBindings;
 
     /// <summary>Each name bound to a comptime enum TAG read off a <c>@typeInfo</c> payload (<c>const signedness =
-    /// @typeInfo(T).int.signedness;</c>), for <see cref="TryEvalComptimeTag"/>. Name-keyed and function-flat, like
+    /// @typeInfo(T).int.signedness;</c>), for <see cref="TryEvalComptimeTag"/>. Like
     /// <see cref="_typeInfoBindings"/>.</summary>
-    private readonly Dictionary<string, string> _comptimeTagBindings = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<string> _comptimeTagBindings;
 
     /// <summary>Name → previous <see cref="_typeInfoBindings"/> entry shadowed by a folded comptime
     /// <c>switch</c> prong's <c>|i|</c> capture, restored when the arm is done — the proven W2/W3b
-    /// shadow pattern (<see cref="_typeAliasShadows"/>) applied to the reflection bindings.</summary>
+    /// shadow pattern applied to the reflection bindings.</summary>
     private readonly List<(string Name, ZigTypeInfo? Prev)> _typeInfoShadows = new();
 
     /// <summary>Each type-binding name → the DECLARED bit width of the zig integer bound to it, when
@@ -78,7 +76,7 @@ internal sealed partial class ZigLowering
     /// width-carrying `u21` would stop comparing equal to `u32` and change coercion, peer typing and
     /// every memoization key in the front end — a far larger blast radius than this one question
     /// warrants.</summary>
-    private readonly Dictionary<string, int> _declaredIntBits = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<int> _declaredIntBits;
 
     /// <summary>Set or clear a name's declared integer width — the write half of
     /// <see cref="_declaredIntBits"/>, used both to seed a binding and to restore a shadowed one, so
@@ -528,10 +526,8 @@ internal sealed partial class ZigLowering
             case Zig.Grouped g:
                 return TryEvalTypeInfo(g.Arg1, out info);
 
-            // A name bound to a folded value. Guarded on the name NOT resolving to a real symbol: the
-            // bindings are function-flat (the W1 leniency), so without this a `const info = @typeInfo(T);`
-            // in one function would shadow an ordinary local named `info` in another — and a
-            // `switch (info)` there would fold instead of lowering. A dropped comptime binding declares
+            // A name bound to a folded value. Guarded on the name NOT resolving to a real symbol, so a
+            // `switch (info)` over an ordinary local lowers instead of folding. A dropped comptime binding declares
             // no symbol, so the guard never rejects a genuine one.
             case Zig.Ident id when _symbols.Resolve(Tok(id.Arg0)) is null
                                    && _typeInfoBindings.TryGetValue(Tok(id.Arg0), out var bound):
