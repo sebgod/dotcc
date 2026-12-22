@@ -61,6 +61,7 @@ public static unsafe partial class Libc
         public Socket? Socket;          // socket kind only (BSD sockets, SocketLib)
         public StreamFileWriter? Writer; // lazy, file kind only
         public StreamFileReader? Reader; // lazy, file kind only
+        public bool IsTemporary;        // tmpfile(): the file goes when the stream does
         public bool Eof;
         public bool Err;
         public int Pushback = -1;       // one byte pushed back by ungetc (-1 = none)
@@ -540,9 +541,9 @@ public static unsafe partial class Libc
         }
     }
 
-    private static int RegisterFileSlot(Stream stream)
+    private static int RegisterFileSlot(Stream stream, bool isTemporary = false)
     {
-        var slot = new FileSlot { Kind = FileSlot.K.File, Stream = stream };
+        var slot = new FileSlot { Kind = FileSlot.K.File, Stream = stream, IsTemporary = isTemporary };
         lock (_filesLock)
         {
             for (int i = 3; i < _files.Count; i++)
@@ -716,33 +717,79 @@ public static unsafe partial class Libc
         return dst;
     }
 
-    /// <summary><c>fflush(stream)</c> — flush buffered output. <c>fflush(NULL)</c>
-    /// flushes the console streams. Returns 0.</summary>
+    /// <summary><c>fflush(stream)</c> — flush buffered output; <c>fflush(NULL)</c>
+    /// flushes every open stream (C11 7.21.5.2). Returns 0, or <c>EOF</c> when a
+    /// stream could not take what was buffered for it.</summary>
     public static int fflush(FILE* stream)
     {
-        if (stream == null)
-        {
-            Console.Out.Flush();
-            Console.Error.Flush();
-            return 0;
-        }
-        var slot = Slot(stream);
+        if (stream == null) { return FlushOpenStreams() ? 0 : -1; }
+        if (Slot(stream) is { } slot) { return FlushSlot(slot) ? 0 : -1; }
+        Console.Out.Flush();
+        return 0;
+    }
+
+    /// <summary>Flush one stream. False when the device couldn't accept the buffered data (a full
+    /// disk, or the synthetic /dev/full): C's fflush then returns EOF and sets the error indicator,
+    /// so file:flush reports (nil, msg, errno).</summary>
+    private static bool FlushSlot(FileSlot slot)
+    {
         try
         {
-            if (slot?.Kind == FileSlot.K.File) { slot.Writer?.Flush(); slot.Stream?.Flush(); }
-            else if (slot?.Kind == FileSlot.K.Err) { Console.Error.Flush(); }
-            else { Console.Out.Flush(); }
+            switch (slot.Kind)
+            {
+                case FileSlot.K.File: slot.Writer?.Flush(); slot.Stream?.Flush(); break;
+                case FileSlot.K.Err: Console.Error.Flush(); break;
+                default: Console.Out.Flush(); break;
+            }
+            return true;
         }
         catch (IOException)
         {
-            // The device couldn't accept the buffered data (a full disk, or the
-            // synthetic /dev/full): C's fflush returns EOF and sets the error
-            // indicator so file:flush reports (nil, msg, errno).
             errno = ENOSPC;
-            if (slot != null) { slot.Err = true; }
-            return -1;  // EOF
+            slot.Err = true;
+            return false;
         }
-        return 0;
+    }
+
+    /// <summary>The streams open now. A copy, so a flush can block without holding the table.</summary>
+    private static List<FileSlot> OpenStreams()
+    {
+        var open = new List<FileSlot>();
+        lock (_filesLock)
+        {
+            foreach (var slot in _files)
+            {
+                if (slot is not null) { open.Add(slot); }
+            }
+        }
+        return open;
+    }
+
+    /// <summary>Flush every open stream that can be written: what <c>fflush(NULL)</c> does. False when one
+    /// of them failed; the others are flushed all the same.</summary>
+    private static bool FlushOpenStreams()
+    {
+        bool ok = true;
+        foreach (var slot in OpenStreams())
+        {
+            // Input has nothing to flush, and flushing a FileStream being read moves its position.
+            bool output = slot.Kind is FileSlot.K.Out or FileSlot.K.Err || slot is { Kind: FileSlot.K.File, Stream.CanWrite: true };
+            if (output && !FlushSlot(slot)) { ok = false; }
+        }
+        return ok;
+    }
+
+    /// <summary>What the end of the program does to the streams still open (C11 7.22.4.4p4, GH #397): their
+    /// buffered output is written, and the files <see cref="tmpfile"/> made are removed. .NET does neither
+    /// by itself, as a <see cref="FileStream"/> never disposed loses its buffer. The other streams stay
+    /// open, for the process's end to close: another thread may still be using one.</summary>
+    private static void CloseStreamsAtExit()
+    {
+        FlushOpenStreams();
+        foreach (var slot in OpenStreams())
+        {
+            if (slot.IsTemporary) { CloseSlot(slot); }
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -845,7 +892,7 @@ public static unsafe partial class Libc
                 FileShare.None, bufferSize: 4096, FileOptions.DeleteOnClose);
         }
         catch (IOException) { errno = EIO; return null; }
-        int slot = RegisterFileSlot(stream);
+        int slot = RegisterFileSlot(stream, isTemporary: true);
         var fp = (FILE*)NativeMemory.Alloc((nuint)sizeof(FILE));
         fp->_slot = slot;
         return fp;
