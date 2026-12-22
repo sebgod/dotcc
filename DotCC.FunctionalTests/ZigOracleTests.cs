@@ -11091,6 +11091,25 @@ public sealed class ZigOracleTests
         new object[] { "import_transitive",
             "const a = @import(\"a.zig\");\npub fn main() u8 { return a.step(40); }\n",
             "a.zig", "const b = @import(\"b.zig\");\npub fn step(x: u8) u8 { return x + b.two(); }\n", 42, "" },
+        // GH #376: a field read through another module's pointer constant.
+        new object[] { "field_of_a_module_pointer_constant", """
+            const lib = @import("lib.zig");
+            pub fn main() u8 {
+                return lib.p.x + lib.p.get() + lib.q.*.x + lib.arr.p.x;
+            }
+            """, "lib.zig", """
+            pub const Pt = struct {
+                x: u8,
+                pub fn get(s: *const Pt) u8 {
+                    return s.x + 1;
+                }
+            };
+            pub const p: *const Pt = &.{ .x = 6 };
+            pub const q: *const Pt = &.{ .x = 9 };
+            pub const arr = struct {
+                pub const p: *const Pt = &.{ .x = 11 };
+            };
+            """, 33, "" },
         // GH #363: a struct declared in a function is its file's own, so the two `f` can each have a `P`.
         new object[] { "in_function_types", """
             const util = @import("util.zig");

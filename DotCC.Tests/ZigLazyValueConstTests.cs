@@ -78,4 +78,18 @@ public sealed class ZigLazyValueConstTests
             """));
         ex.Message.ShouldContain("depends on itself");
     }
+
+    [Fact]
+    public void A_field_of_another_modules_pointer_constant_is_read_through_the_pointer()
+    {
+        // GH #376: it had been emitted with `.`, which a C# pointer does not have.
+        var cs = EmitMulti("""
+            const lib = @import("m.zig");
+            pub fn main() u8 { return lib.link.y; }
+            """, """
+            const Pair = struct { x: u8, y: u8 };
+            pub const link: *const Pair = &.{ .x = 4, .y = 5 };
+            """);
+        cs.ShouldContain("->y");
+    }
 }
