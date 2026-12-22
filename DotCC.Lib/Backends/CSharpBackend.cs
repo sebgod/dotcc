@@ -2824,6 +2824,8 @@ internal sealed partial class CSharpBackend
             // The address of a flexible or zero-length array member is its element pointer (GH #246).
             case UnOp.AddrOf when u.Operand is Member { Type.Unqualified: CType.Array za } fm && FlatCount(za) == 0:
                 return ($"({Cs(u.Type)}){FlexibleMemberAddress(fm, za)}", PUnary);
+            // The address of an array member is its element pointer, which is what the member itself already renders as.
+            case UnOp.AddrOf when u.Operand is Member { Type.Unqualified: CType.Array }: return Render(u.Operand);
             // &global — a file-scope global / static local lowers to a C# static
             // field, which is a MOVEABLE variable (`&field` is CS0212). Take its
             // address via Unsafe.AsPointer: dotcc's globals are unmanaged value

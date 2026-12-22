@@ -10691,6 +10691,73 @@ public sealed class ZigOracleTests
                 return @intCast(all.len);
             }
             """, 16, "" },
+        // GH #375: an array of pointers to arrays is not a two-dimensional array: `ps[1]` is the pointer stored there.
+        new object[] { "array_pointers_in_a_struct", """
+            const H = struct { rows: [2]*[3]u8 };
+            pub fn main() u8 {
+                var a = [_]u8{ 1, 2, 3 };
+                var b = [_]u8{ 4, 5, 6 };
+                var ps: [2]*[3]u8 = .{ &a, &b };
+                ps[1][0] = 40;
+                ps[0].*[1] = 20;
+                var h: H = .{ .rows = ps };
+                h.rows[1][2] += 1;
+                var t: u8 = 0;
+                for (ps) |p| {
+                    for (p) |x| t += x;
+                }
+                for (ps, 0..) |p, i| t += p[i];
+                const s: []const *[3]u8 = &ps;
+                return t + s[1][1] + @as(u8, @intCast(ps[1].len));
+            }
+            """, 90, "" },
+        // GH #375: the same for a field that holds a pointer to an array.
+        new object[] { "array_pointers_to_structs", """
+            const P = struct { a: u8, b: u8 };
+            const H = struct { p: *[2]P, q: *[2]u8 };
+            pub fn main() u8 {
+                var ps = [_]P{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 } };
+                var qs = [_]u8{ 10, 20 };
+                const h = H{ .p = &ps, .q = &qs };
+                h.p[1].b = 40;
+                h.p.*[0].a = 7;
+                var t: u8 = 0;
+                for (h.p) |x| t += x.a;
+                for (h.q) |x| t += x;
+                const s: []P = h.p;
+                const hp = &h;
+                return t + s[1].b + hp.p[0].b + hp.q[1] + @as(u8, @intCast(h.p.len));
+            }
+            """, 104, "" },
+        // GH #375: nested, optional and sliced.
+        new object[] { "arrays_of_array_pointers", """
+            fn pick(ps: []const *const [3]u8, i: usize) *const [3]u8 {
+                return ps[i];
+            }
+            pub fn main() u8 {
+                const a = [_]u8{ 1, 2, 3 };
+                const b = [_]u8{ 4, 5, 6 };
+                const g = [2][3]u8{ a, b };
+                const rows = [_]*const [3]u8{ &g[1], &g[0], &a };
+                const nested: [2][2]*const [3]u8 = .{ .{ &a, &b }, .{ &b, &a } };
+                var opt: [2]?*const [3]u8 = .{ null, &b };
+                opt[0] = &a;
+                const sl: []const u8 = rows[0];
+                var copy: [3]u8 = rows[2].*;
+                copy[0] = 9;
+                return pick(&rows, 0)[2] + rows[1][1] + nested[1][0][2] + opt[1].?[0] + sl[1] + copy[0] + rows[0][1..][1] + a[0];
+            }
+            """, 39, "" },
+        // GH #375: and evaluated at compile time.
+        new object[] { "comptime_array_pointers", """
+            const all: [2]*const [3]u8 = blk: {
+                const d = [_]u8{ 1, 2, 3 };
+                break :blk .{ &d, &d };
+            };
+            pub fn main() u8 {
+                return @as(u8, @intFromBool(all[0] == all[1])) * 10 + all[1][2];
+            }
+            """, 13, "" },
         // GH #381: a function may have several parameters called `_`, of any kind and of different types.
         new object[] { "unnamed_parameters", """
             const P = struct { a: u8 };
