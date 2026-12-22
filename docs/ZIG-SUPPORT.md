@@ -968,7 +968,8 @@ rejects, not silently accept more.
   compiles + runs each program through dotcc **and** the real `zig` compiler and
   asserts they agree on exit code **and** stdout (`DOTCC_RUN_ZIG_ORACLE=1`; skips
   when no `zig` is on PATH). CI runs it on linux-x64 + windows-x64 against a
-  pinned `zig 0.16.0`.
+  pinned `zig 0.16.0`, and on linux-x64 against a pinned `0.17.0-dev.667`, where the
+  programs that compile real zig std from source run too.
 - **Examples** — `examples/zig-hello`, `examples/zig-extern` (putchar),
   `examples/zig-printf` (variadic printf), `examples/zig-optional` (`?T` / `null` /
   `.?` / `orelse`), `examples/zig-errunion` (`!T` / `try` / `catch` / `error.X`),

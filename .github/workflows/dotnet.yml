@@ -74,6 +74,10 @@ name: ci
 #                 DURABLE tagged release 0.16.0 (dev/master tarballs are GC'd off
 #                 ziglang.org/builds; the grammar tracks 0.17-dev but the test set is
 #                 stable-core syntax both accept). Opt-in via DOTCC_RUN_ZIG_ORACLE=1.
+#   zig-std-oracle — the same differential against a pinned 0.17-dev zig, with
+#                 DOTCC_ZIG_LIB_DIR set to its std: the tests that compile REAL zig std
+#                 from source run only here (GH #366). The archive comes from zig's
+#                 community mirrors, checksum-verified, then from the cache. Sharded 4 ways.
 #   zig-oracle-windows — the same differential on windows-latest (x86_64): exercises
 #                 zig's Windows `-lc` (MSVC CRT) link + the OS-agnostic ZigOracle
 #                 transport (direct zig spawn, no WSL hop). windows-11-arm is
@@ -670,6 +674,114 @@ jobs:
           SHARD: ${{ matrix.shard }}
           CLASS: DotCC.FunctionalTests.ZigOracleTests
         run: bash Scripts/run-functional-sharded.sh
+
+  zig-std-oracle:
+    # The zig oracle with REAL zig std (GH #366). About a hundred ZigOracleTests compile
+    # std from source and skip without DOTCC_ZIG_LIB_DIR, which the two jobs above never
+    # set: their 0.16.0 std is not the one the front end tracks. So those tests ran on the
+    # maintainer's machine alone, and std.crypto.Blake3 was broken on main with every check
+    # green (#362). This is the maintainer's local run: a pinned 0.17-dev zig, both as the
+    # oracle and as the std dotcc reads, over the whole class.
+    #
+    # PIN: 0.17.0-dev.667, the build docs/plans/road-to-zig-std.md measures against.
+    # ziglang.org drops dev builds, so the archive comes from whichever of zig's community
+    # mirrors still has it, and then from this repository's cache. Where it came from does
+    # not matter: ZIG_SHA256 is the sum of the archive whose .minisig was checked against
+    # the key on ziglang.org/download, and it is verified on every run. When no mirror has
+    # it any more and the cache is gone, the job FAILS at the install step rather than skip;
+    # the way out is to move the pin to a tagged 0.17 release.
+    #
+    # SHARDED like the Windows leg above (SHARD=i of SHARDS): std programs are large, and
+    # each is compiled by dotcc, by Roslyn and by zig.
+    name: zig-std-oracle (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      ZIG_VERSION: '0.17.0-dev.667+0569f1f6a'
+      ZIG_SHA256: '986e68c1861458b21ce9229a4d094d8c14e1e1cf4b1a60f28e4dfb70b17146f7'
+      DOTCC_RUN_ZIG_ORACLE: '1'
+      DOTCC_ZIG_LIB_DIR: /tmp/zig/lib
+      # Shared by all the job's zig runs, as in zig-oracle.
+      ZIG_LOCAL_CACHE_DIR: /tmp/zig-local-cache
+      ZIG_GLOBAL_CACHE_DIR: /tmp/zig-global-cache
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore zig archive
+        id: zig-dist
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/zig-dist
+          key: zig-dist-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ env.ZIG_SHA256 }}
+
+      - name: Install zig ${{ env.ZIG_VERSION }} (pinned + checksum-verified)
+        run: |
+          set -euo pipefail
+          asset="zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          archive="/tmp/zig-dist/${asset}"
+          mkdir -p /tmp/zig-dist /tmp/zig
+          verified() { echo "${ZIG_SHA256}  ${archive}" | sha256sum --status -c -; }
+          if [ ! -f "$archive" ]; then
+            # The mirror known to have it, then the rest of zig's own list of them.
+            mirrors="$(curl -fsSL --max-time 60 https://ziglang.org/download/community-mirrors.txt || true)"
+            for mirror in https://zig.squirl.dev $mirrors; do
+              echo "trying $mirror"
+              if curl -fsSL --connect-timeout 20 --max-time 600 "${mirror}/${asset//+/%2B}" -o "$archive" && verified; then break; fi
+              rm -f "$archive"
+            done
+          fi
+          [ -f "$archive" ] || { echo "::error::no mirror has $asset any more (see this job's comment)"; exit 1; }
+          verified || { echo "::error::sha256 mismatch for $asset"; exit 1; }
+          tar -xJf "$archive" -C /tmp/zig --strip-components=1
+          echo "/tmp/zig" >> "$GITHUB_PATH"
+
+      # The copy main saves is the one every branch can read; an entry nobody reads for a week
+      # is dropped, and then the mirrors are asked again.
+      - name: Save zig archive
+        if: steps.zig-dist.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /tmp/zig-dist
+          key: ${{ steps.zig-dist.outputs.cache-primary-key }}
+
+      - name: Verify zig + its std (fail rather than let the tests skip)
+        run: |
+          set -euo pipefail
+          got="$(zig version)"
+          echo "zig version: $got"
+          test "$got" = "${ZIG_VERSION}" || { echo "expected zig ${ZIG_VERSION}, got $got"; exit 1; }
+          test -f "${DOTCC_ZIG_LIB_DIR}/std/std.zig"
+          # Some answers depend on the CPU (std.simd.suggestVectorLength), and runners differ.
+          lscpu | grep -E "Model name|Flags" | cut -c1-2000
+
+      - name: Restore
+        run: dotnet restore dotcc.sln
+
+      - name: Build (Release, NuGet path)
+        run: dotnet build dotcc.sln -c Release --no-restore --nologo -p:UseLocalLalrCc=false
+
+      - name: Zig differential oracle over real std (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+        env:
+          SHARDS: ${{ strategy.job-total }}
+          SHARD: ${{ matrix.shard }}
+          CLASS: DotCC.FunctionalTests.ZigOracleTests
+          OUT_DIR: /tmp/zig-std-oracle
+        run: |
+          set -euo pipefail
+          bash Scripts/run-functional-sharded.sh
+          # A test that skipped here would be the gap this job closes, back again.
+          skipped="$(sed -nE 's/.*Total: [0-9]+, .*Skipped: ([0-9]+).*/\1/p' "/tmp/zig-std-oracle/shard${SHARD}.log" | tail -1)"
+          test "$skipped" = 0 || { echo "::error::$skipped zig oracle tests skipped with zig and its std present"; exit 1; }
 
   aot-publish:
     # NativeAOT-publish the clang-shaped `dotcc` exe and smoke-test the produced
