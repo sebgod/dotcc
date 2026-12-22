@@ -194,9 +194,9 @@ internal sealed partial class ZigLowering
             // A default-initialized const: only the field's default, so its struct need not lower whole.
             if (aggregateModule.LowerDefaultedConstField(Tok(constNameTok), fieldName) is { } defaulted) { return defaulted; }
             if (aggregateModule.LowerExportedValueConst(Tok(constNameTok)) is { } aggregateConst
-                && _ir.StructFieldType(aggregateConst.Type, fieldName) is { } aggregateFieldType)
+                && _ir.StructFieldType(aggregateConst.Type, fieldName) is not null)
             {
-                return new Member(aggregateConst, fieldName, false) { Type = aggregateFieldType };
+                return LowerFieldOfValue(aggregateConst, fld.Arg0, fieldName);
             }
         }
         if (TryResolveStdPath(expr, out var stdPath))
@@ -295,7 +295,13 @@ internal sealed partial class ZigLowering
         {
             return new VarRef(containerFn) { Type = containerFn.Type };
         }
-        var structExpr = LowerExpr(fld.Arg0);
+        return LowerFieldOfValue(LowerExpr(fld.Arg0), fld.Arg0, fieldName);
+    }
+
+    /// <summary>The field <paramref name="fieldName"/> of the value <paramref name="structExpr"/>, lowered from
+    /// <paramref name="baseItem"/>: a struct's, a slice's or an array's, read through a pointer when the value is one.</summary>
+    private CExpr LowerFieldOfValue(CExpr structExpr, Item baseItem, string fieldName)
+    {
         var arrow = structExpr.Type.Unqualified is CType.Pointer;   // Zig `p.x` auto-derefs
         // Slice `.len` / `.ptr` — the runtime Slice<T> exposes `Len` (ulong) and
         // `Ptr` (T*); a `[]const T`'s `.ptr` is a pointer-to-const. Through a single pointer to a slice too, which zig
@@ -316,7 +322,7 @@ internal sealed partial class ZigLowering
         if (ZigCuratedStd.PathOfType(structExpr.Type) is { } fieldOwner && ZigCuratedStd.MembersOf(fieldOwner, CuratedShape.Field).Any())
         {
             return ZigCuratedStd.FindMember(fieldOwner, fieldName, CuratedShape.Field) is { } fieldRow
-                ? LowerCuratedMember(fieldRow, new CuratedMemberCall(fieldName, [], structExpr, fld.Arg0, Arrow: arrow))
+                ? LowerCuratedMember(fieldRow, new CuratedMemberCall(fieldName, [], structExpr, baseItem, Arrow: arrow))
                 : throw new IrUnsupportedException(
                     $"zig {fieldOwner} has no modeled field '{fieldName}' (only "
                     + string.Join(" / ", ZigCuratedStd.MembersOf(fieldOwner, CuratedShape.Field).Select(r => "." + r.Member)) + ")");
