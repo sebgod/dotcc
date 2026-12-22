@@ -3843,6 +3843,21 @@ public sealed class ZigOracleTests
             "    }\n" +
             "    return total;\n" +
             "}\n", 42, "" },
+        // GH #362: a vector's `@typeInfo` length and child compared in a generic, as std.crypto.blake3 does.
+        new object[] { "typeinfo_vector_len", """
+            fn check(comptime Vec: type, comptime n: comptime_int) u8 {
+                const info = @typeInfo(Vec);
+                if (info.vector.len != n) @compileError("width");
+                if (info.vector.child != u32) @compileError("child");
+                const v = info.vector;
+                return if (v.len == 4) 6 else 1;
+            }
+            pub fn main() u8 {
+                const info = @typeInfo(@Vector(8, u32));
+                if (info.vector.len == 8) return check(@Vector(4, u32), 4) * 7;
+                return 1;
+            }
+            """, 42, "" },
         // SIMD vectors (target T5): `@Vector(16, u8)` as .NET's Vector128<byte>, `@splat`, an array loaded at a
         // vector sink, element-wise `+`, a comparison mask, `@reduce(.Or)` / `@reduce(.Max)`, a lane read.
         // 20 + 18 + 4 = 42.

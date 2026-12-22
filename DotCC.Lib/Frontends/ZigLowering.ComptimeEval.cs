@@ -82,7 +82,7 @@ internal sealed partial class ZigLowering
             // syntactic tier (see ComptimeTier): that folds at lowering time, in LowerExpr's Field case.
             case Zig.Field:
                 return (tier == ComptimeTier.Lowering || IsTypeInfoValueField(Tok(((Zig.Field)item.Content).Arg2)))
-                        && TryEvalTypeInfoValue(item, tier) is { } info ? info
+                        && TryEvalTypeInfoValue(item) is { } info ? info
                     : TryComptimeAggregateString(item) is { } agg ? FromExpr(agg)
                     : tier == ComptimeTier.Lowering ? EvalByLowering(item) : null;
             case Zig.CallArgs:
@@ -123,10 +123,12 @@ internal sealed partial class ZigLowering
         field is "bits" or "len" or "is_const" or "is_tuple" or "const" or "volatile" or "field_names";
 
     /// <summary>A <c>@typeInfo</c> VALUE field (<c>bits</c>, <c>len</c>, <c>is_const</c>, <c>attrs.const</c>) as a comptime
-    /// value, through <see cref="TryFoldTypeInfoValue"/>. That fold raises a loud cut for a field it cannot recover; the
-    /// lowering tier lets it propagate, the syntactic (speculative) tier answers null. The typeInfo PAYLOAD stays in
-    /// <see cref="TryEvalTypeInfo"/>: a type is not a comptime value.</summary>
-    private IrModule.ComptimeValue? TryEvalTypeInfoValue(Item item, ComptimeTier tier)
+    /// value, through <see cref="TryFoldTypeInfoValue"/>. That fold raises a loud cut for a field it cannot recover or that
+    /// has no value (a <c>field_types</c> list); here the answer is null in both tiers, since the asker may only want to
+    /// know whether the operand is a comptime string (<c>info.field_types.len == 2</c>, GH #362). An expression that needs
+    /// the value is lowered next and gets the cut there. The typeInfo PAYLOAD stays in <see cref="TryEvalTypeInfo"/>: a
+    /// type is not a comptime value.</summary>
+    private IrModule.ComptimeValue? TryEvalTypeInfoValue(Item item)
     {
         try
         {
@@ -135,7 +137,7 @@ internal sealed partial class ZigLowering
                 return TryFoldTypeInfoValue(item, out var folded) ? FromExpr(folded) : null;
             }
         }
-        catch (IrUnsupportedException) when (tier == ComptimeTier.Syntactic)
+        catch (IrUnsupportedException)
         {
             return null;
         }
