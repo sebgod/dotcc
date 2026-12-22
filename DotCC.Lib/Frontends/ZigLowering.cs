@@ -2172,6 +2172,10 @@ internal sealed partial class ZigLowering
         vars[name] = sym;
     }
 
+    /// <summary>The value of each container const that is static data, by container and name, so that every use of
+    /// <c>const words: []const []const u8 = &amp;.{ … };</c> points at one array rather than at one of its own (GH #151).</summary>
+    private readonly Dictionary<(string Container, string Name), CExpr> _containerConstValues = new();
+
     /// <summary>Re-lower a container <c>const</c>'s RHS at a <c>Type.NAME</c> (or sibling-bare-name)
     /// use site — container consts are comptime, so the expression is inlined fresh each time (typed
     /// by its annotation). <see cref="_currentConstContainer"/> is set so a bare identifier in the RHS
@@ -2231,7 +2235,12 @@ internal sealed partial class ZigLowering
                 }
                 return new VarRef(blockSym) { Type = blockSym.Type, IsLValue = true };
             }
-            return LowerExprSink(rhs, sink);
+            var ownType = typeItem is not null || useSink is null;
+            if (ownType && _containerConstValues.TryGetValue((container, name), out var known)) { return known; }
+            var value = LowerExprSink(rhs, sink);
+            // Under the comptime interpreter an `&.{ … }` is comptime memory, not the static a later reader needs.
+            if (ownType && _loweringForComptimeEval == 0 && IsStaticInitializer(value)) { _containerConstValues[(container, name)] = value; }
+            return value;
         }
         finally { _constResolving.Remove(key); }
     }
@@ -2302,8 +2311,7 @@ internal sealed partial class ZigLowering
         if (value is IrModule.CtArray array
             && (type.Unqualified as CType.Array ?? array.Type.Unqualified as CType.Array) is { } arrayType)
         {
-            var elems = array.Elems.Select(e => _ir.SpliceComptimeValue(e) ?? throw Unspliceable()).ToList();
-            return (arrayType, new PinnedArray(arrayType.Element, elems, null) { Type = new CType.Pointer(arrayType.Element) });
+            return (arrayType, _ir.SplicePinnedArray(array with { Element = arrayType.Element }) ?? throw Unspliceable());
         }
         if (_ir.SpliceComptimeValue(value) is { } spliced) { return (type, spliced); }
         if (_ir.SpliceStructDeferringArrays(value) is not var (structInit, arrays) || type.Unqualified is not CType.Named)
@@ -2317,12 +2325,12 @@ internal sealed partial class ZigLowering
         var pre = new List<CStmt> { new DeclStmt(new List<LocalDecl> { new(temp, structInit) }) };
         foreach (var (field, fieldArray, arrayValue) in arrays)
         {
-            var elems = arrayValue.Elems.Select(e => _ir.SpliceComptimeValue(e) ?? throw Unspliceable()).ToList();
+            if (_ir.SplicePinnedArray(arrayValue with { Element = fieldArray.Element }) is not { Elems: { } cells } pinned) { throw Unspliceable(); }
             pre.Add(new ExprStmt(new Call("memcpy", new List<CExpr>
             {
                 new Member(new VarRef(temp) { Type = type, IsLValue = true }, field, false) { Type = fieldArray, IsLValue = true },
-                new PinnedArray(fieldArray.Element, elems, null) { Type = new CType.Pointer(fieldArray.Element) },
-                ElementBytes(fieldArray.Element, elems.Count),
+                pinned,
+                ElementBytes(pinned.Element, cells.Count),
             }) { Type = new CType.Pointer(CType.Void) }));
         }
         return (type, InitFunctionCall(initName, pre, new VarRef(temp) { Type = type }));

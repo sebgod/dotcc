@@ -2440,7 +2440,7 @@ internal sealed partial class ZigLowering
         lo = AsUsizeBound(lo);
         if (hi is not null) { hi = AsUsizeBound(hi); }
         // A slice of a const array is a view of its static (`&digits` is the same memory).
-        if (baseExpr.Type.Unqualified is CType.Array) { baseExpr = InStaticStorage(baseExpr); }
+        if (baseExpr.Type.Unqualified is CType.Array) { baseExpr = PlaceInStaticStorage(baseExpr); }
         CExpr basePtr;
         CType element;
         CExpr? sourceLen;   // the known source length, used for an open-ended high bound

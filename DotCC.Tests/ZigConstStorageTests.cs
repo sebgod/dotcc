@@ -213,6 +213,83 @@ public sealed class ZigConstStorageTests
         });
 
     [Fact]
+    public void Pointers_a_comptime_block_hands_out_into_one_array_share_its_static()
+    {
+        // GH #151: each had been given a copy of the array.
+        var cs = EmitZig("""
+            const Views = struct { all: []const u16, tail: []const u16, ptr: *const [3]u16 };
+            const views: Views = blk: {
+                var t: [3]u16 = undefined;
+                for (&t, 0..) |*e, i| e.* = @intCast(i + 4);
+                const done = t;
+                break :blk .{ .all = &done, .tail = done[1..], .ptr = &done };
+            };
+            pub fn main() u8 { return @intCast(views.all[0] + views.tail[0] + views.ptr[2]); }
+            """);
+        cs.ShouldContain("__o->all = new ConstSlice<ushort>(comptime__anon0, 3UL);");
+        cs.ShouldContain("__o->tail = new Slice<ushort>(comptime__anon0 + 1L, 2UL);");
+        cs.ShouldContain("__o->ptr = comptime__anon0;");
+        cs.ShouldNotContain("comptime__anon1");
+    }
+
+    [Fact]
+    public void Comptime_data_points_at_the_global_of_the_const_it_was_taken_from()
+    {
+        // A row of a nested array is as many elements on as a row holds.
+        var cs = EmitZig("""
+            const xs = [_]u16{ 4, 5, 6 };
+            const grid = [2][2]u8{ .{ 1, 2 }, .{ 3, 4 } };
+            const T = struct { a: []const u16, row: *const [2]u8 };
+            const t: T = blk: {
+                const n = 1;
+                break :blk .{ .a = xs[n..], .row = &grid[n] };
+            };
+            pub fn main() u8 { return @intCast(t.a[0] + t.row[1]); }
+            """);
+        cs.ShouldContain("(xs + 1L, 2UL);");
+        cs.ShouldContain("__o->row = grid + 2L;");
+        cs.ShouldNotContain("comptime__anon");
+    }
+
+    [Fact]
+    public void A_pointer_to_part_of_a_constant_points_into_its_static()
+    {
+        // The local's element pointer had dangled, and the container's went into a copy.
+        var cs = EmitZig("""
+            const Pair = struct { x: u8, y: u8 };
+            const K = struct {
+                const tab = [_]u8{ 11, 22, 33 };
+                const cfg: Pair = .{ .x = 4, .y = 5 };
+            };
+            fn element() *const u8 { return &K.tab[1]; }
+            fn view() []const u8 { return K.tab[2..]; }
+            fn field() *const u8 { return &K.cfg.y; }
+            fn local() *const u8 {
+                const a = [_]u8{ 1, 2, 3 };
+                return &a[2];
+            }
+            pub fn main() u8 { return element().* + view()[0] + field().* + local().*; }
+            """);
+        cs.ShouldContain("return &K__tab__static[1];");
+        cs.ShouldMatch(@"return new (Const)?Slice<byte>\(K__tab__static \+ 2, ");
+        cs.ShouldContain("ref K__cfg__static.y);");
+        cs.ShouldContain("return &root__anon0[2];");
+    }
+
+    [Fact]
+    public void A_struct_stored_at_comptime_is_a_copy()
+        => EmitZig("""
+            const S = struct { n: u8 };
+            const r = blk: {
+                var s = S{ .n = 1 };
+                const t = s;
+                s.n = 5;
+                break :blk t.n * 10 + s.n;
+            };
+            pub fn main() u8 { return r; }
+            """).ShouldContain("r = 15;");
+
+    [Fact]
     public void A_store_through_a_module_const_is_rejected()
         => Should.Throw<CompileException>(() => EmitZigWithSibling("""
             const lib = @import("lib.zig");

@@ -71,7 +71,12 @@ internal sealed partial class IrModule
     /// later read sees it. <see cref="Element"/> is the element type, <see cref="Type"/> the array
     /// <see cref="CType.Array"/>. Splices back as a <see cref="StackArray"/>. Still NO pointer
     /// variant — the array is a flat by-value vector, the firewall holds.</summary>
-    internal sealed record CtArray(ComptimeValue[] Elems, CType Element, CType Type) : ComptimeValue;
+    internal sealed record CtArray(ComptimeValue[] Elems, CType Element, CType Type) : ComptimeValue
+    {
+        /// <summary>The bytes of a string literal, which splice back as the literal. dotcc gives equal literals one
+        /// address (their bytes are one blob of the assembly), so pointers into it agree without a static.</summary>
+        public bool IsLiteral { get; init; }
+    }
 
     /// <summary>A comptime <c>null</c> (the comptime engine's E2): what a <c>?comptime_int</c> function
     /// such as <c>std.simd.suggestVectorLength</c> returns when it has no answer. A present optional is
@@ -130,6 +135,7 @@ internal sealed partial class IrModule
         try
         {
             value = EvalComptime(init);
+            if (value is CtArray flat) { value = Shaped(flat, sym.Type); }
             return value;
         }
         finally
@@ -138,6 +144,11 @@ internal sealed partial class IrModule
             // Only a value is remembered. A miss may be this evaluation's own (ConstEval runs no calls, and `builtin.cpu`
             // holds one), so the next reader asks again.
             if (value is null) { _constGlobalValues.Remove(sym); } else { _constGlobalValues[sym] = value; }
+            // Comptime data pointing at this const points at its global, wherever it is spliced back.
+            if (value is CtArray { IsLiteral: false } && sym.Type.Unqualified is CType.Array || value is CtStruct && sym.Type.Unqualified is CType.Named)
+            {
+                _staticOfValue.TryAdd(value, (sym, value));
+            }
         }
     }
 
@@ -145,7 +156,7 @@ internal sealed partial class IrModule
     /// E3: the initial value of a comptime aggregate variable). Null when it is not a compile-time value.
     /// The result is a fresh copy, never an alias of a value another variable holds.</summary>
     internal ComptimeValue? EvalComptimeValue(CExpr e) =>
-        TryEvalTop(e, allowCalls: true) is { } v ? CloneComptime(v) : null;
+        TryEvalTop(e, allowCalls: true) is { } v ? CloneComptime(v, e.Type) : null;
 
     /// <summary>A short, stable digest of a comptime value's contents (FNV-1a over a canonical spelling), for keying
     /// a generic instance by a comptime STRUCT argument (<c>comptime cpu: std.Target.Cpu</c>).</summary>
@@ -194,14 +205,29 @@ internal sealed partial class IrModule
         catch (UnspliceableComptime) { return null; }
     }
 
-    /// <summary>A deep copy of a comptime value: struct and array values are mutable references, so a
-    /// value stored under a second name must not share them.</summary>
-    private static ComptimeValue CloneComptime(ComptimeValue v) => v switch
+    /// <summary>Splice a comptime value back at the <paramref name="type"/> of the place it is stored in, which tells a
+    /// pointer to an aggregate from the aggregate; null as for the overload without one.</summary>
+    internal CExpr? SpliceComptimeValue(ComptimeValue v, CType type)
     {
-        CtStruct s => new CtStruct(s.Fields.ToDictionary(kv => kv.Key, kv => CloneComptime(kv.Value)), s.Type) { Active = s.Active },
-        CtArray a => new CtArray(a.Elems.Select(CloneComptime).ToArray(), a.Element, a.Type),
+        try { return SpliceAt(v, type); }
+        catch (UnspliceableComptime) { return null; }
+    }
+
+    /// <summary>A copy of a comptime value of type <paramref name="type"/> (null: not known, a value). Struct and array
+    /// values are mutable references, so a value stored under a second name must not share them. What the value POINTS at is
+    /// shared: a pointer to an aggregate is the aggregate itself here, and copying a pointer copies no pointee (GH #151).</summary>
+    private ComptimeValue CloneComptime(ComptimeValue v, CType? type = null) => v switch
+    {
+        CtStruct or CtArray when type?.Unqualified is CType.Pointer or CType.Optional { Inner.Unqualified: CType.Pointer } => v,
+        CtStruct s => new CtStruct(s.Fields.ToDictionary(kv => kv.Key, kv => CloneComptime(kv.Value, FieldTypeOf(s, kv.Key))), s.Type) { Active = s.Active },
+        CtArray a => a with { Elems = a.Elems.Select(e => CloneComptime(e, a.Element)).ToArray() },
         _ => v,
     };
+
+    /// <summary>The declared type of a comptime struct's field, or of a tuple's element; null when it is not known.</summary>
+    private CType? FieldTypeOf(CtStruct s, string field) => s.Type.Unqualified is CType.Tuple tuple
+        ? int.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out var k) && k < tuple.Elements.Count ? tuple.Elements[k] : null
+        : StructFieldType(s.Type, field);
 
     // The eval-step budget. Expression-only folding (Milestone T part 1) is bounded by
     // the tree size, so this is a safety net here; comptime calls / `inline` loops
@@ -329,7 +355,7 @@ internal sealed partial class IrModule
         try
         {
             EvalComptimeStmt(body);
-            return local.TryGetValue(result, out var v) ? CloneComptime(v) : null;
+            return local.TryGetValue(result, out var v) ? CloneComptime(v, result.Type) : null;
         }
         catch (ComptimeAbort ex) { ComptimeMiss ??= ex.Message; return null; }
         catch (ComptimeGoto) { return null; }
@@ -405,7 +431,7 @@ internal sealed partial class IrModule
         // it is pure, and running it yields the same value.
         // An enum-typed call (`comptime Indexer.keyForIndex(i)`) evaluates to its tag integer, which C# will not store
         // into the enum without a cast (`E key = 0UL;` had been emitted).
-        try { return inner.Type?.Unqualified is CType.Enum en ? SpliceElement(v, en) : Splice(v); }
+        try { return inner.Type?.Unqualified is CType.Enum en ? SpliceAt(v, en) : Splice(v); }
         catch (UnspliceableComptime) { return inner; }
     }
 
@@ -439,7 +465,7 @@ internal sealed partial class IrModule
         // member in std.meta.stringToEnum's `.{ name, @field(T, name) }` is the member, not its tag integer, task #116).
         CtStruct { Type.Unqualified: CType.Tuple tupleType } ts => new TupleNew(
             tupleType.Elements.Select((elementType, k) => ts.Fields.TryGetValue(k.ToString(CultureInfo.InvariantCulture), out var tv)
-                ? SpliceElement(tv, elementType.Unqualified) : throw new UnspliceableComptime()).ToList(), tupleType) { Type = tupleType },
+                ? SpliceAt(tv, elementType) : throw new UnspliceableComptime()).ToList(), tupleType) { Type = tupleType },
         CtStruct s => SpliceStruct(s),
         CtArray a => SpliceArray(a),
         CtNull n => new DefaultLit { Type = n.Type },
@@ -451,13 +477,16 @@ internal sealed partial class IrModule
         _ => throw new IrUnsupportedException("comptime value cannot be spliced back (int/float/bool/struct/array)"),
     };
 
-    /// <summary>Splice one element of a comptime array or slice at its ELEMENT type: an integer stored into an enum element
-    /// (std.enums' `r.* = @enumFromInt(f_value)`, still a comptime_int) is cast from the enum's underlying type, since C# has
-    /// no conversion from a 128-bit carrier to an enum.</summary>
-    private CExpr SpliceElement(ComptimeValue v, CType element)
-        => element is CType.Enum en && v is CtInt ci
-            ? new Cast(element, SpliceInt(new CtInt(ci.Value, en.Underlying))) { Type = element }
-            : Splice(v);
+    /// <summary>Splice a comptime value at the type of the array element, tuple element or field it is stored in. An
+    /// integer stored into an enum (std.enums' `r.* = @enumFromInt(f_value)`, still a comptime_int) is cast from the enum's
+    /// underlying type, since C# has no conversion from a 128-bit carrier to an enum. A pointer to comptime data
+    /// (std.StaticStringMap's `kvs = &.{ .keys = &final_keys, … }`, task #100) points at that data's static.</summary>
+    private CExpr SpliceAt(ComptimeValue v, CType type) => type.Unqualified switch
+    {
+        CType.Enum en when v is CtInt ci => new Cast(en, SpliceInt(new CtInt(ci.Value, en.Underlying))) { Type = en },
+        CType.Pointer pointer when SplicePointerTo(v, pointer) is { } pointed => pointed,
+        _ => Splice(v),
+    };
 
     /// <summary>Splice a comptime array value back as a <see cref="StackArray"/> — a dense element
     /// list (each element recursively spliced). At a local <c>const</c> use site this lowers to a
@@ -465,7 +494,7 @@ internal sealed partial class IrModule
     private CExpr SpliceArray(CtArray a)
     {
         var elems = new List<CExpr>(a.Elems.Length);
-        foreach (var e in a.Elems) { elems.Add(SpliceElement(e, a.Element.Unqualified)); }
+        foreach (var e in a.Elems) { elems.Add(SpliceAt(e, a.Element)); }
         return new StackArray(a.Element, elems) { Type = a.Type };
     }
 
@@ -494,13 +523,7 @@ internal sealed partial class IrModule
                 if (IsZero(fv)) { continue; }
                 throw new UnspliceableComptime();
             }
-            // An enum field (a union's tag) takes its value as the enum type: C# has no implicit int → enum. A pointer field
-            // to comptime data (std.StaticStringMap's `kvs = &.{ .keys = &final_keys, … }`, task #100) points at it pinned.
-            var spliced = f.Type.Unqualified is CType.Pointer ptrField && SplicePointerTo(fv, ptrField) is { } pointed
-                ? pointed
-                : Splice(fv);
-            if (f.Type.Unqualified is CType.Enum && fv is CtInt) { spliced = new Cast(f.Type, spliced) { Type = f.Type }; }
-            members.Add(new FieldInit(f.Name, f.Type, spliced));
+            members.Add(new FieldInit(f.Name, f.Type, SpliceAt(fv, f.Type)));
         }
         return new StructInit(members) { Type = named };
     }
@@ -530,9 +553,7 @@ internal sealed partial class IrModule
                     arrays.Add((f.Name, arrayType, arrayValue));
                     continue;
                 }
-                var spliced = Splice(fv);
-                if (f.Type.Unqualified is CType.Enum && fv is CtInt) { spliced = new Cast(f.Type, spliced) { Type = f.Type }; }
-                members.Add(new FieldInit(f.Name, f.Type, spliced));
+                members.Add(new FieldInit(f.Name, f.Type, SpliceAt(fv, f.Type)));
             }
         }
         catch (UnspliceableComptime) { return null; }
@@ -540,67 +561,131 @@ internal sealed partial class IrModule
     }
 
     /// <summary>A pointer to comptime data as a pointer into program-lifetime memory (task #100): E1 evaluates <c>&amp;arr</c> to
-    /// the array and <c>&amp;.{ … }</c> to the struct themselves, so a pointer-typed field holding one pins it in a
-    /// <see cref="PinnedArray"/> and points at its first element; a pointer INTO an array (<see cref="CtElemPtr"/>) pins the
-    /// backing array and offsets. Null for any other value (a null pointer, an integer address), spliced as usual.</summary>
-    private CExpr? SplicePointerTo(ComptimeValue v, CType.Pointer pointerType)
+    /// the array and <c>&amp;.{ … }</c> to the struct themselves, so a place of pointer type holding one points at its static
+    /// (<see cref="StaticOf"/>); a pointer INTO an array (<see cref="CtElemPtr"/>) is that array's, offset. Null for any
+    /// other value (a null pointer, an integer address), spliced as usual.</summary>
+    private CExpr? SplicePointerTo(ComptimeValue v, CType.Pointer pointerType) => v switch
     {
-        switch (v)
-        {
-            case CtArray a:
-            {
-                var elem = a.Element.Unqualified;
-                var elems = a.Elems.Select(e => SpliceElement(e, elem)).ToList();
-                return new PinnedArray(elem, elems, null) { Type = pointerType };
-            }
-            case CtStruct s when s.Type.Unqualified is CType.Named:
-                return new PinnedArray(s.Type.Unqualified, new List<CExpr> { Splice(s) }, null) { Type = pointerType };
-            case CtElemPtr ep:
-            {
-                var elem = ep.Backing.Element.Unqualified;
-                var elems = ep.Backing.Elems.Select(e => SpliceElement(e, elem)).ToList();
-                CExpr pinned = new PinnedArray(elem, elems, null) { Type = pointerType };
-                if (ep.Index == 0) { return pinned; }
-                var offset = new LitInt(ep.Index.ToString(CultureInfo.InvariantCulture), ep.Index) { Type = CType.Long };
-                return new Binary(BinOp.Add, pinned, offset) { Type = pointerType };
-            }
-            default:
-                return null;
-        }
-    }
+        CtArray a => PointerInto(a, 0, pointerType),
+        CtElemPtr ep => PointerInto(ep.Backing, ep.Index, pointerType),
+        CtStruct { Type.Unqualified: CType.Named named } s
+            => new Unary(UnOp.AddrOf, new VarRef(StaticOf(s)) { Type = named, IsLValue = true }) { Type = pointerType },
+        _ => null,
+    };
 
-    /// <summary>Splice a comptime slice back. A byte slice (a comptime string, std.fmt's
-    /// <c>Placeholder.specifier_arg</c>) becomes a string literal viewed as the slice; any other element type is
-    /// not spliced yet.</summary>
+    /// <summary>Splice a comptime slice back: a view of the array it points into, which is program-lifetime memory (std.enums'
+    /// <c>[]const E</c>, std.fmt's <c>Placeholder.specifier_arg</c>).</summary>
     private CExpr SpliceSlice(CtSlice sl)
     {
         if (sl.Type.Unqualified is not CType.Slice { Element: var elem })
         {
             throw new IrUnsupportedException("comptime slice value cannot be spliced (not a slice type)");
         }
-        // Any other element (std.enums' `[]const comptime_int` / `[]const E`): its elements in a pinned, program-lifetime
-        // array, viewed as the slice (the comptime memory a zig slice of comptime data points into).
-        if (elem.Unqualified is not CType.Prim { Integer: true, Bytes: 1 })
+        var len = new LitInt(sl.Length.ToString(CultureInfo.InvariantCulture), sl.Length) { Type = CType.ULong };
+        return new SliceNew(PointerInto(sl.Backing, sl.Offset, new CType.Pointer(elem.Unqualified)), len, elem, elem.IsConst) { Type = sl.Type };
+    }
+
+    /// <summary>A pointer to element <paramref name="index"/> of a comptime array. Every pointer into one array is based on
+    /// the same storage, as in zig (GH #151): the string literal it came from, or the array's static.</summary>
+    private CExpr PointerInto(CtArray backing, long index, CType.Pointer type)
+    {
+        CExpr start = backing switch
         {
-            var elems = new List<CExpr>((int)sl.Length);
-            for (var k = 0; k < sl.Length; k++) { elems.Add(SpliceElement(sl.Backing.Elems[sl.Offset + k], elem.Unqualified)); }
-            var pinned = new PinnedArray(elem.Unqualified, elems, null) { Type = new CType.Pointer(elem.Unqualified) };
-            var count = new LitInt(sl.Length.ToString(System.Globalization.CultureInfo.InvariantCulture), sl.Length) { Type = CType.ULong };
-            return new SliceNew(pinned, count, elem, elem.IsConst) { Type = sl.Type };
-        }
+            { IsLiteral: true } => LiteralOf(backing),
+            { Elems.Length: 0 } => new PinnedArray(backing.Element.Unqualified, new List<CExpr>(), null) { Type = type },
+            _ => new VarRef(StaticOf(backing)) { Type = type },
+        };
+        // The storage of a nested array is flat, so a row is as many elements on as it holds.
+        for (var row = backing.Element.Unqualified; row is CType.Array { Count: { } count } nested; row = nested.Element.Unqualified) { index *= count; }
+        return index == 0
+            ? start
+            : new Binary(BinOp.Add, start, new LitInt(index.ToString(CultureInfo.InvariantCulture), index) { Type = CType.Long }) { Type = type };
+    }
+
+    /// <summary>The string literal whose bytes (its NUL last) <paramref name="bytes"/> holds.</summary>
+    private static LitStr LiteralOf(CtArray bytes)
+    {
         var sb = new System.Text.StringBuilder("\"");
-        for (var k = 0; k < sl.Length; k++)
+        foreach (var b in bytes.Elems.Take(bytes.Elems.Length - 1))
         {
-            var b = sl.Backing.Elems[sl.Offset + k] is CtInt ci ? (int)(ci.Value & 0xFF) : 0;
-            sb.Append("\\x").Append(b.ToString("X2", System.Globalization.CultureInfo.InvariantCulture));
+            sb.Append("\\x").Append((b is CtInt ci ? (int)(ci.Value & 0xFF) : 0).ToString("X2", CultureInfo.InvariantCulture));
         }
         sb.Append('"');
-        var segs = new List<string> { sb.ToString() };
-        DotCC.EmitHelpers.EncodeStringLiteral(segs, out var byteLen);
-        var lit = new LitStr(segs) { Type = new CType.Array(CType.Char, byteLen) };
-        var len = new LitInt(sl.Length.ToString(System.Globalization.CultureInfo.InvariantCulture), sl.Length) { Type = CType.ULong };
-        return new SliceNew(lit, len, elem, elem.IsConst) { Type = sl.Type };
+        var segments = new List<string> { sb.ToString() };
+        DotCC.EmitHelpers.EncodeStringLiteral(segments, out var byteLen);
+        return new LitStr(segments) { Type = new CType.Array(CType.Char, byteLen) };
     }
+
+    /// <summary>The static of each comptime array and struct that spliced data points at, by the identity of the value, with
+    /// the contents it was made from. A <c>comptime var</c>'s memory may have been written since, and then what points at it
+    /// now gets a static of its own.</summary>
+    private readonly Dictionary<ComptimeValue, (Symbol Sym, ComptimeValue Contents)> _staticOfValue = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The static holding a comptime array or struct: the global of the const it is the value of, or one made on
+    /// first use (see <see cref="ConstStatics"/>). Its own pointers are spliced first, so their statics come before it.</summary>
+    private Symbol StaticOf(ComptimeValue value)
+    {
+        if (_staticOfValue.TryGetValue(value, out var known) && SameContents(known.Contents, value))
+        {
+            known.Sym.AddressTaken = true;
+            return known.Sym;
+        }
+        (CType type, CExpr init) = value switch
+        {
+            CtArray a => (new CType.Array(a.Element.Unqualified, a.Elems.Length), PinnedElements(a)),
+            CtStruct s => (s.Type.Unqualified, SpliceStruct(s)),
+            _ => throw new UnspliceableComptime(),
+        };
+        var name = $"comptime__anon{AnonStaticCount++}";
+        var sym = new Symbol
+        {
+            Name = name, TargetName = name, Kind = SymKind.Var, Type = type, Storage = Storage.Static, IsGlobal = true, IsTuLocal = true,
+            AddressTaken = true,
+        };
+        Globals.Add(new GlobalVar(sym, init));
+        NoteReference(null, sym);
+        ConstStatics.Add(sym);
+        // Read back by the interpreter (a spliced value that is evaluated again), it is this same memory.
+        ConstGlobalInits[sym] = init;
+        _constGlobalValues[sym] = value;
+        _staticOfValue[value] = (sym, CloneComptime(value));
+        return sym;
+    }
+
+    /// <summary>A comptime array as the initializer of static storage; null when an element has no static form.</summary>
+    internal PinnedArray? SplicePinnedArray(CtArray array)
+    {
+        try { return PinnedElements(array); }
+        catch (UnspliceableComptime) { return null; }
+    }
+
+    /// <summary>A comptime array's elements as a pinned initializer, rows of a nested one laid out flat.</summary>
+    private PinnedArray PinnedElements(CtArray array)
+    {
+        var elems = new List<CExpr>(array.Elems.Length);
+        void Add(CtArray row)
+        {
+            foreach (var e in row.Elems)
+            {
+                if (e is CtArray inner && row.Element.Unqualified is CType.Array) { Add(inner); } else { elems.Add(SpliceAt(e, row.Element)); }
+            }
+        }
+        Add(array);
+        var element = new CType.Array(array.Element, array.Elems.Length).FlatElement.Unqualified;
+        return new PinnedArray(element, elems, null) { Type = new CType.Pointer(element) };
+    }
+
+    /// <summary>Do two comptime values hold the same data? What they point at is compared by identity.</summary>
+    private static bool SameContents(ComptimeValue a, ComptimeValue b) => ReferenceEquals(a, b) || (a, b) switch
+    {
+        (CtArray x, CtArray y) => x.Elems.Length == y.Elems.Length && x.Elems.Zip(y.Elems).All(p => SameContents(p.First, p.Second)),
+        (CtStruct x, CtStruct y) => x.Active == y.Active && x.Fields.Count == y.Fields.Count
+            && x.Fields.All(f => y.Fields.TryGetValue(f.Key, out var other) && SameContents(f.Value, other)),
+        (CtSlice x, CtSlice y) => ReferenceEquals(x.Backing, y.Backing) && x.Offset == y.Offset && x.Length == y.Length,
+        (CtElemPtr x, CtElemPtr y) => ReferenceEquals(x.Backing, y.Backing) && x.Index == y.Index,
+        (CtArray or CtStruct or CtSlice or CtElemPtr, _) => false,
+        _ => a.Equals(b),
+    };
 
     /// <summary>True for a comptime value that is all zeros (an integer 0, a false, an array or struct of them).</summary>
     private static bool IsZero(ComptimeValue v) => v switch
@@ -630,7 +715,7 @@ internal sealed partial class IrModule
         var count = ls.Type.Unqualified is CType.Array { Count: { } n } && n > bytes.Count ? n : bytes.Count + 1;
         var elems = new ComptimeValue[count];
         for (var k = 0; k < count; k++) { elems[k] = new CtInt(k < bytes.Count ? bytes[k] : 0, CType.UChar); }
-        return new CtArray(elems, CType.UChar, new CType.Array(CType.UChar, count));
+        return new CtArray(elems, CType.UChar, new CType.Array(CType.UChar, count)) { IsLiteral = true };
     }
 
     /// <summary>The zero comptime value of a type — for an <c>undefined</c> / default-initialized
@@ -937,9 +1022,9 @@ internal sealed partial class IrModule
                 for (int k = 0; k < sa.Elems.Count; k++)
                 {
                     if (EvalComptime(sa.Elems[k]) is not { } ev) { return null; }
-                    elems[k] = RetypeTo(ev, sa.Element);
+                    elems[k] = StoreAs(ev, sa.Element);
                 }
-                return new CtArray(elems, sa.Element, sa.Type);
+                return Shaped(new CtArray(elems, sa.Element, sa.Type), sa.Type);
             }
 
             // An array element read `t[i]` — the base is a comptime array, the index a comptime int.
@@ -965,7 +1050,7 @@ internal sealed partial class IrModule
                 var copyCount = srcSlice.Length;
                 if (dstOffset + copyCount > dstElems.Length) { return null; }
                 var copied = new ComptimeValue[copyCount];
-                for (long k = 0; k < copyCount; k++) { copied[k] = CloneComptime(srcSlice.Backing.Elems[srcSlice.Offset + k]); }
+                for (long k = 0; k < copyCount; k++) { copied[k] = CloneComptime(srcSlice.Backing.Elems[srcSlice.Offset + k], srcSlice.Backing.Element); }
                 for (long k = 0; k < copyCount; k++) { dstElems[dstOffset + k] = copied[k]; }
                 return CtVoid.Value;
             }
@@ -1026,7 +1111,7 @@ internal sealed partial class IrModule
                 for (var k = 0; k < values.Length; k++)
                 {
                     if (EvalComptime(pinnedElems[k]) is not { } pv) { return null; }
-                    values[k] = RetypeTo(pv, pinned.Element);
+                    values[k] = StoreAs(pv, pinned.Element);
                 }
                 return new CtArray(values, pinned.Element, new CType.Array(pinned.Element, values.Length));
             }
@@ -1077,7 +1162,7 @@ internal sealed partial class IrModule
         foreach (var fi in si.Members)
         {
             if (EvalComptime(fi.Value) is not { } v) { return null; }
-            st.Fields[fi.Name] = RetypeTo(v, fi.FieldType);
+            st.Fields[fi.Name] = StoreAs(v, fi.FieldType);
             st.Active = fi.Name;   // meaningful for a union payload: the variant written
         }
         return st;
@@ -1091,7 +1176,7 @@ internal sealed partial class IrModule
     {
         if (EvalComptime(bytesArg) is not CtInt { Value: var bytes } || bytes < 0) { return null; }
         if (ComptimeArrayWindow(EvalComptime(dstArg)) is not var (dst, dstOffset, element)
-            || ComptimeArrayWindow(EvalComptime(srcArg)) is not var (src, srcOffset, _))
+            || ComptimeArrayWindow(EvalComptime(srcArg)) is not var (src, srcOffset, srcElement))
         {
             return null;
         }
@@ -1100,7 +1185,7 @@ internal sealed partial class IrModule
         var count = (long)(bytes / size);
         if (dstOffset + count > dst.Length || srcOffset + count > src.Length) { return null; }
         var copied = new ComptimeValue[count];
-        for (long k = 0; k < count; k++) { copied[k] = CloneComptime(src[srcOffset + k]); }
+        for (long k = 0; k < count; k++) { copied[k] = CloneComptime(src[srcOffset + k], srcElement); }
         for (long k = 0; k < count; k++) { dst[dstOffset + k] = copied[k]; }
         return EvalComptime(dstArg);
     }
@@ -1510,7 +1595,7 @@ internal sealed partial class IrModule
         var frame = new Dictionary<Symbol, ComptimeValue>();   // Symbol identity (reference) keys
         for (int i = 0; i < fn.Params.Count; i++)
         {
-            frame[fn.Params[i]] = RetypeTo(argVals[i], fn.Params[i].Type);
+            frame[fn.Params[i]] = StoreAs(argVals[i], fn.Params[i].Type);
         }
 
         var saved = _comptimeFrame;
@@ -1586,6 +1671,29 @@ internal sealed partial class IrModule
         return p.Signed && (low >> (bits - 1)) != 0 ? low - (System.Int128.One << bits) : low;
     }
 
+    /// <summary>What a place of type <paramref name="t"/> holds once <paramref name="v"/> is stored in it: a number at that
+    /// type, and a struct or an array as a COPY, so a later write to the original does not show through (<c>const t = s;
+    /// s.n = 5;</c>) and the two are different memory.</summary>
+    private ComptimeValue StoreAs(ComptimeValue v, CType t) => v is CtStruct or CtArray ? CloneComptime(v, t) : RetypeTo(v, t);
+
+    /// <summary>A comptime array whose elements the IR lists flat (a <c>[2][2]u8</c> as four bytes) as the array of rows its
+    /// <paramref name="type"/> says it is; any other array unchanged.</summary>
+    private static CtArray Shaped(CtArray flat, CType type)
+    {
+        if (type.Unqualified is not CType.Array { Count: { } rows, Element: { Unqualified: CType.Array rowType } element }
+            || rows <= 0 || flat.Element.Unqualified is CType.Array || flat.Elems.Length % rows != 0)
+        {
+            return flat;
+        }
+        var width = flat.Elems.Length / rows;
+        var shaped = new ComptimeValue[rows];
+        for (var r = 0; r < rows; r++)
+        {
+            shaped[r] = Shaped(new CtArray(flat.Elems[(r * width)..((r + 1) * width)], flat.Element, rowType), rowType);
+        }
+        return new CtArray(shaped, element, type);
+    }
+
     private static ComptimeValue RetypeTo(ComptimeValue v, CType t)
     {
         if (t.Unqualified is not CType.Prim p) { return v; }
@@ -1632,7 +1740,7 @@ internal sealed partial class IrModule
             if (CombineBin(op, arr.Elems[at], rhs) is not { } combined) { return null; }
             rhs = combined;
         }
-        var stored = RetypeTo(rhs, arr.Element);
+        var stored = StoreAs(rhs, arr.Element);
         arr.Elems[at] = stored;
         return stored;
     }
@@ -1662,7 +1770,7 @@ internal sealed partial class IrModule
                     }
                     rhs = vcomb;
                 }
-                return store[vr.Sym] = RetypeTo(rhs, vr.Sym.Type);
+                return store[vr.Sym] = StoreAs(rhs, vr.Sym.Type);
             }
 
             // A struct field — `c.field = v`. EvalComptime(m.Base) returns the SAME CtStruct the
@@ -1678,7 +1786,7 @@ internal sealed partial class IrModule
                     }
                     rhs = mcomb;
                 }
-                var stored = ftype is { } ft ? RetypeTo(rhs, ft) : rhs;
+                var stored = ftype is { } ft ? StoreAs(rhs, ft) : rhs;
                 st.Fields[m.Field] = stored;
                 return stored;
 
@@ -1735,7 +1843,7 @@ internal sealed partial class IrModule
                 {
                     if (decl.Init is not { } init) { continue; }   // uninitialized — bound on first store
                     _comptimeFrame![decl.Sym] = EvalComptime(init) is { } v
-                        ? RetypeTo(v, decl.Sym.Type)
+                        ? StoreAs(v, decl.Sym.Type)
                         : throw new ComptimeAbort($"the initializer of the local '{decl.Sym.Name}' (a {init.GetType().Name})");
                 }
                 break;
@@ -1752,7 +1860,7 @@ internal sealed partial class IrModule
                     elems = new ComptimeValue[inits.Count];
                     for (int k = 0; k < inits.Count; k++)
                     {
-                        elems[k] = EvalComptime(inits[k]) is { } ev ? RetypeTo(ev, ad.Element)
+                        elems[k] = EvalComptime(inits[k]) is { } ev ? StoreAs(ev, ad.Element)
                             : throw new ComptimeAbort("non-constant comptime array initializer");
                     }
                 }
@@ -1775,7 +1883,7 @@ internal sealed partial class IrModule
                             ?? throw new ComptimeAbort("comptime array element type has no compile-time zero");
                     }
                 }
-                _comptimeFrame![ad.Sym] = new CtArray(elems, ad.Element, ad.Sym.Type);
+                _comptimeFrame![ad.Sym] = Shaped(new CtArray(elems, ad.Element, ad.Sym.Type), ad.Sym.Type);
                 break;
             }
 

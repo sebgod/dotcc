@@ -215,7 +215,7 @@ internal sealed partial class ZigLowering
         var elems = new IrModule.ComptimeValue[list.Count + 1];
         for (var k = 0; k < list.Count; k++) { elems[k] = new IrModule.CtInt(list[k], CType.UChar); }
         elems[list.Count] = new IrModule.CtInt(0, CType.UChar);
-        var backing = new IrModule.CtArray(elems, CType.UChar, new CType.Array(CType.UChar, elems.Length));
+        var backing = new IrModule.CtArray(elems, CType.UChar, new CType.Array(CType.UChar, elems.Length)) { IsLiteral = true };
         return new IrModule.CtSlice(backing, 0, list.Count, ComptimeStringType);
     }
 
