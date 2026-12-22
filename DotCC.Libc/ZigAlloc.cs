@@ -374,6 +374,13 @@ public static unsafe class ZigAlloc
         return fresh;
     }
 
+    /// <summary>The memory a <c>[:s]T</c> owns, as an allocator is given it back: its elements and the sentinel past them
+    /// (real std's <c>mem.absorbSentinel</c>).</summary>
+    public static Slice<T> AbsorbSentinel<T>(Slice<T> s) => new(s.Ptr, s.Len + 1);
+
+    /// <summary><inheritdoc cref="AbsorbSentinel{T}(Slice{T})"/></summary>
+    public static ConstSlice<T> AbsorbSentinel<T>(ConstSlice<T> s) => new(s.Ptr, s.Len + 1);
+
     /// <summary><c>a.dupeSentinel(T, m, s)</c> → <c>Error![:s]T</c>: a copy of <paramref name="src"/> with
     /// <paramref name="sentinel"/> stored one past its end, so the allocation holds <c>len + 1</c> elements and the
     /// returned slice the <c>len</c> before the sentinel (zig's <c>[:s]T</c> layout).</summary>

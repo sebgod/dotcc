@@ -80,7 +80,7 @@ public abstract record CType
         Optional o => "?" + o.Inner.Describe(),
         ErrorUnion eu => "!" + eu.Payload.Describe(),
         ErrorSetType => "anyerror",
-        Slice s => "[]" + (s.Element.IsConst ? "const " : "") + s.Element.Unqualified.Describe(),
+        Slice s => (s.Sentinel is { } end ? "[:" + (end.Value?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null") + "]" : "[]") + (s.Element.IsConst ? "const " : "") + s.Element.Unqualified.Describe(),
         Allocator => "std.mem.Allocator",
         ZigList l => "std.ArrayList(" + l.Element.Describe() + ")",
         Tuple t => "struct { " + string.Join(", ", t.Elements.Select(e => e.Describe())) + " }",
@@ -322,7 +322,23 @@ public abstract record CType
         // A fat pointer: a data pointer (8) plus a nuint length (8). @sizeOf([]T) is not in
         // scope for Milestone E, so an exact-layout guarantee isn't needed here.
         public override int SizeOf => 16;
+
+        /// <summary>The terminator of a <c>[:s]T</c>, which is one element past the <c>len</c>; null for a plain
+        /// <c>[]T</c>. The representation is the same, so it takes no part in equality and a <c>[:0]T</c> coerces to a
+        /// <c>[]T</c> as it is. What it decides is how much memory the slice owns: an allocator is given
+        /// <c>len + 1</c> elements back (GH #138).</summary>
+        public SliceSentinel? Sentinel { get; init; }
+
+        /// <inheritdoc/>
+        public bool Equals(Slice? other) => base.Equals(other) && Element.Equals(other.Element);
+
+        /// <inheritdoc/>
+        public override int GetHashCode() => System.HashCode.Combine(base.GetHashCode(), Element);
     }
+
+    /// <summary>A sentinel-terminated slice's terminator: its value, or null for one that is not an integer
+    /// (<c>[:null]?*T</c>).</summary>
+    public sealed record SliceSentinel(long? Value);
 
     /// <summary>Zig's curated <c>std.ArrayList(T)</c> (wall-plan W0) — the modern UNMANAGED
     /// array list (no stored allocator; growing calls take one explicitly). The C# backend

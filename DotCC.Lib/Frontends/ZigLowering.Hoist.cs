@@ -162,7 +162,7 @@ internal sealed partial class ZigLowering
             if (peer.Unqualified is not CType.Prim p || arm.Type.Unqualified is not CType.Prim a || p == a
                 || p == CType.Bool || a == CType.Bool)
             {
-                return fallback;
+                return sink is null ? arms.Aggregate(fallback, (type, a) => PeerSentinel(type, a.Type)) : fallback;
             }
             peer = CType.UsualArithmetic(peer, arm.Type);
         }
@@ -211,7 +211,7 @@ internal sealed partial class ZigLowering
         if (left.Type.Unqualified is CType.Optional opt)
         {
             return HoistedValueIf(new Member(left, "HasValue", false) { Type = CType.Bool }, impureBeforeLeft,
-                new Member(left, "Value", false) { Type = opt.Inner }, new List<CStmt>(), right, rightHoisted, opt.Inner);
+                new Member(left, "Value", false) { Type = opt.Inner }, new List<CStmt>(), right, rightHoisted, PeerSentinel(opt.Inner, right.Type));
         }
         if (left.Type.Unqualified is CType.Pointer)
         {

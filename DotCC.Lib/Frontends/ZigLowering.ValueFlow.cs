@@ -229,7 +229,7 @@ internal sealed partial class ZigLowering
         // skipping this. Sink it at the now-known result type (a `break` may have fixed it).
         var elseSink = target.ResultType ?? target.Sink;
         var elseVal = elseSink is { } sk ? LowerExprSink(elseItem, sk) : LowerExpr(elseItem);
-        target.ResultType ??= elseVal.Type;
+        target.ResultType = PeerSentinel(target.ResultType ?? elseVal.Type, elseVal.Type);
         var resultType = target.ResultType;
         temp.Type = resultType;
 
@@ -261,7 +261,7 @@ internal sealed partial class ZigLowering
     private CStmt BuildLoopBreakValue(LoopValueTarget target, Item valueItem)
     {
         var value = (target.ResultType ?? target.Sink) is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
-        target.ResultType ??= value.Type;
+        target.ResultType = PeerSentinel(target.ResultType ?? value.Type, value.Type);
         target.BreakUsed = true;
         return new Block(new List<CStmt>
         {
@@ -284,7 +284,7 @@ internal sealed partial class ZigLowering
         {
             return LowerLoopValue(valueItem, rt.ResultType, loopTemp =>
             {
-                rt.ResultType ??= loopTemp.Type;
+                rt.ResultType = PeerSentinel(rt.ResultType ?? loopTemp.Type, loopTemp.Type);
                 return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(loopTemp) { Type = loopTemp.Type }) { Type = rt.ResultType });
             });
         }
@@ -292,12 +292,12 @@ internal sealed partial class ZigLowering
         {
             return LowerLabeledValue(valueItem, rt.ResultType, blkTemp =>
             {
-                rt.ResultType ??= blkTemp.Type;
+                rt.ResultType = PeerSentinel(rt.ResultType ?? blkTemp.Type, blkTemp.Type);
                 return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(blkTemp) { Type = blkTemp.Type }) { Type = rt.ResultType });
             });
         }
         var value = rt.ResultType is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
-        rt.ResultType ??= value.Type;
+        rt.ResultType = PeerSentinel(rt.ResultType ?? value.Type, value.Type);
         return new ExprStmt(new Assign(null, RtRef(rt), value) { Type = rt.ResultType });
     }
     /// <summary>An lvalue reference to a value-control-flow result temp at its (now-resolved) type.

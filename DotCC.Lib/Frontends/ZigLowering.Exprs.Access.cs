@@ -119,13 +119,12 @@ internal sealed partial class ZigLowering
             case Zig.SliceOpen so:
                 return LowerOpenSlice(so.Arg0, so.Arg2);
 
-            // Sentinel-terminated slicing `a[lo .. hi :s]` / `a[lo .. :s]`: the same slice, since a
-            // sentinel is erased in the type (as `[:0]T`'s is). zig asserts `a[hi] == s` only in a SAFE
-            // build mode, and dotcc reports `.ReleaseFast`, so the check is not emitted.
+            // Sentinel-terminated slicing `a[lo .. hi :s]` / `a[lo .. :s]`: the same slice as a `[:s]T`. zig asserts
+            // `a[hi] == s` only in a SAFE build mode, and dotcc reports `.ReleaseFast`, so the check is not emitted.
             case Zig.SliceRangeSentinel srs:
-                return BuildSlice(LowerConstPlace(srs.Arg0) ?? LowerExpr(srs.Arg0), LowerUsizeOperand(srs.Arg2), LowerUsizeOperand(srs.Arg4));
+                return Terminated(BuildSlice(LowerConstPlace(srs.Arg0) ?? LowerExpr(srs.Arg0), LowerUsizeOperand(srs.Arg2), LowerUsizeOperand(srs.Arg4)), srs.Arg6);
             case Zig.SliceOpenSentinel sos:
-                return LowerOpenSlice(sos.Arg0, sos.Arg2);
+                return Terminated(LowerOpenSlice(sos.Arg0, sos.Arg2), sos.Arg5);
 
             // `.?` optional unwrap. A value optional (CType.Optional → C# `T?`) unwraps via
             // `.Value` (panics on none, matching Zig's `.?`-on-null). An optional POINTER is

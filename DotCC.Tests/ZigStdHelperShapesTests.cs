@@ -1753,6 +1753,55 @@ public sealed class ZigStdHelperShapesTests
     }
 
     [Fact]
+    public void An_allocator_is_given_back_a_slices_sentinel_too()
+    {
+        // GH #138: zig's `free` and `resize` take `mem.absorbSentinel(slice)`, the sentinel included, so a `[:s]T` is one
+        // element longer to the allocator. What counts is the static type: a `[]T` holding the same slice is `len` long.
+        var cs = EmitZig("""
+            const std = @import("std");
+            const Named = struct { name: [:0]const u8, raw: []const u8 };
+            fn drop(a: std.mem.Allocator, z: [:0]const u8) void { a.free(z); }
+            fn dropAny(a: std.mem.Allocator, any: anytype) void { a.free(any); }
+            fn run(a: std.mem.Allocator, n: Named, flag: bool) !void {
+                const own = try a.allocSentinel(u8, 5, 0);
+                const plain: []u8 = own;
+                _ = a.resize(own, 9);
+                a.free(own);
+                a.free(plain);
+                a.free(n.name);
+                a.free(n.raw);
+                const same = if (flag) own else own;
+                a.free(same);
+                const peer = if (flag) own else plain;
+                a.free(peer);
+                const cut = plain[0..n.raw.len :0];
+                a.free(cut);
+                const part = own[0..n.raw.len];
+                a.free(part);
+                dropAny(a, own);
+                dropAny(a, plain);
+            }
+            pub fn main() !void {
+                try run(std.heap.page_allocator, .{ .name = "n", .raw = "r" }, true);
+                drop(std.heap.page_allocator, "x");
+            }
+            """);
+        cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(z))");
+        cs.ShouldContain("a.Resize<byte>(ZigAlloc.AbsorbSentinel(own), ");
+        cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(own))");
+        cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(n.name))");
+        cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(same))");
+        cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(cut))");
+        cs.ShouldContain("a.Free<byte>(plain)");
+        cs.ShouldContain("a.Free<byte>(n.raw)");
+        cs.ShouldContain("a.Free<byte>(peer)");
+        cs.ShouldContain("a.Free<byte>(part)");
+        // `dropAny` is one instance per slice type, so each gives back its own length.
+        cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(any))");
+        cs.ShouldContain("a.Free<byte>(any)");
+    }
+
+    [Fact]
     public void Inline_union_types_lower_as_parameter_field_and_annotation_types()
     {
         var cs = EmitZig("""

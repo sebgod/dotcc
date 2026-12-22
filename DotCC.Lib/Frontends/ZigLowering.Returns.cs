@@ -200,9 +200,9 @@ internal sealed partial class ZigLowering
         if (capName is null)
         {
             var (fb, fbHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, payload));
-            if (fbHoisted.Count == 0 && IsSimpleReeval(fb)) { return (pre, new ZigCatch(union, fb) { Type = payload }); }
+            if (fbHoisted.Count == 0 && IsSimpleReeval(fb)) { return (pre, new ZigCatch(union, fb) { Type = PeerSentinel(payload, fb.Type) }); }
             var ce = HoistCatchUnion(union, pre);
-            return (pre, LazyCatchFallback(ce, fb, fbHoisted, payload, pre));
+            return (pre, LazyCatchFallback(ce, fb, fbHoisted, PeerSentinel(payload, fb.Type), pre));
         }
 
         // Capture form `catch |e| b`: hoist, bind `e`, then the lazy ternary (with `e` visible).
@@ -213,7 +213,7 @@ internal sealed partial class ZigLowering
             pre.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(ceCap, "Code", false) { Type = CType.ErrorSet }) }));
         }
         var (fbCap, fbCapHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, payload));
-        return (pre, LazyCatchFallback(ceCap, fbCap, fbCapHoisted, payload, pre));
+        return (pre, LazyCatchFallback(ceCap, fbCap, fbCapHoisted, PeerSentinel(payload, fbCap.Type), pre));
     }
 
     /// <summary>The lazy value of <c>e catch b</c> over the once-read union <paramref name="union"/>: the ternary

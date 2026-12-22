@@ -86,9 +86,34 @@ internal sealed partial class ZigLowering
         if (size is { } s) { _valuePtrSize[sym] = s; }
     }
 
+    /// <summary>The slice type <c>[:s]T</c> over <paramref name="element"/>, its sentinel spelled by <paramref name="sentinelExpr"/>.</summary>
+    private CType.Slice SentinelSlice(CType element, Item sentinelExpr)
+        => new(element) { Sentinel = new(SpelledSentinel(sentinelExpr).Value) };
+
+    /// <summary>A slice cut with an explicit sentinel (<c>buf[0..n :0]</c>) as the <c>[:s]T</c> it is.</summary>
+    private CExpr Terminated(CExpr slice, Item sentinelExpr) => slice.Type.Unqualified is CType.Slice type
+        ? slice with { Type = type with { Sentinel = new(SpelledSentinel(sentinelExpr).Value) } }
+        : slice;
+
+    /// <summary>The type of a value that is one of several (an <c>if</c>'s or a <c>switch</c>'s arms, <c>orelse</c>,
+    /// <c>catch</c>, the <c>break</c>s of a block): the <paramref name="running"/> one, less a slice sentinel that
+    /// <paramref name="next"/> does not have, since zig's peer type of <c>[:0]T</c> and <c>[]T</c> is <c>[]T</c>.</summary>
+    private static CType PeerSentinel(CType running, CType? next) => (running.Unqualified, next?.Unqualified) switch
+    {
+        (CType.Slice { Sentinel: { } mine } s, CType.Slice other) when other.Sentinel != mine => s with { Sentinel = null },
+        (CType.Optional o, CType.Optional other) => PeerSentinel(o.Inner, other.Inner) is var inner && ReferenceEquals(inner, o.Inner) ? running : o with { Inner = inner },
+        (CType.Optional o, CType.Slice) => PeerSentinel(o.Inner, next) is var inner && ReferenceEquals(inner, o.Inner) ? running : o with { Inner = inner },
+        _ => running,
+    };
+
+    /// <summary>The whole allocation behind a slice, as real std's <c>mem.absorbSentinel</c> gives it to an allocator: a
+    /// <c>[:s]T</c> owns its sentinel too, so it is the <c>[]T</c> one element longer; a plain slice is itself.</summary>
+    private static CExpr AbsorbSentinel(CExpr slice) => slice.Type.Unqualified is CType.Slice { Sentinel: not null } type
+        ? new Call("ZigAlloc.AbsorbSentinel", new List<CExpr> { slice }) { Type = type with { Sentinel = null } }
+        : slice;
+
     /// <summary>A pointer, slice or array type's SENTINEL as its spelling gives it (task #213, <c>@typeInfo(T).pointer.sentinel()</c>).
-    /// dotcc erases the sentinel in the lowered type (<c>[:0]u8</c> is the slice <c>[]u8</c> is), so like the size class it
-    /// rides alongside: <see cref="HasSentinel"/> false for a type spelled without one (<c>[]const u8</c>), true with the
+    /// dotcc erases a pointer's and an array's sentinel in the lowered type, so like the size class it rides alongside: <see cref="HasSentinel"/> false for a type spelled without one (<c>[]const u8</c>), true with the
     /// integer <see cref="Value"/> for <c>[:0]T</c> / <c>[:s]T</c> / <c>[N:s]T</c>, and a null value for a sentinel that is
     /// not an integer (<c>[*:null]?*T</c>). A type no spelling describes has no <see cref="ZigSentinel"/> at all.</summary>
     internal sealed record ZigSentinel(bool HasSentinel, long? Value);
