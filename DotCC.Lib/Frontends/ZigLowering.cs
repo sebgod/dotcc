@@ -887,26 +887,20 @@ internal sealed partial class ZigLowering
             // Lowered under a fresh hoist of its own: this module's lowering has no statement in progress at a use site
             // in another module. A value that needed statements first (std.base64's `standard = Codecs{ … }`, whose array
             // fields are copied in after the literal, task #78) becomes a static global with a synthesized initializer.
-            CExpr value;
-            List<CStmt> pre;
-            using (EnterFreshHoist())
-            {
-                value = LowerExprSink(vc.rhs, sink);
-                pre = _hoist ?? new List<CStmt>();
-            }
+            var (value, pre) = LowerConstValue(() => LowerExprSink(vc.rhs, sink));
+            var qualified = QualifyTypeName(name);
             // An array LITERAL (std.fmt.float's `FLOAT64_POW5_INV_SPLIT: [326][2]u64 = .{ … }`) is one program-lifetime table,
-            // as a root global is: it had been rebuilt as a `stackalloc` on every call of every function that read it.
-            if (pre.Count == 0 && value is StackArray { Type: CType.Array arrayType } table)
+            // as a root global is: it had been rebuilt as a `stackalloc` on every call of every function that read it. So is a
+            // struct whose fields take computing (`builtin.cpu`, whose feature set is a call), evaluated once as zig does. An
+            // untyped `.{ … }` struct is left out: each reader gives it its type.
+            var computedStruct = value is StructInit && !IsStaticInitializer(value)
+                && (vc.typeItem is not null || vc.rhs.Content is not (Zig.AnonStructInit or Zig.AnonStructInitEmpty));
+            if ((value is StackArray || computedStruct || pre.Count > 0) && ConstStatic(qualified, value, pre) is { } constSym)
             {
-                var (tableElement, tableElems) = FlattenArrayLiteral(name, table);
-                var tableSym = AddArrayGlobal(QualifyTypeName(name), arrayType,
-                    new PinnedArray(tableElement, tableElems, null) { Type = new CType.Pointer(tableElement) });
-                _ir.ConstGlobalInits[tableSym] = table;
-                _lazyConstStatics[name] = tableSym;
-                return new VarRef(tableSym) { Type = tableSym.Type, IsLValue = true };
+                _lazyConstStatics[name] = constSym;
+                return new VarRef(constSym) { Type = constSym.Type, IsLValue = true };
             }
             if (pre.Count == 0) { return value; }
-            var qualified = QualifyTypeName(name);
             var global = _symbols.Declare(new Symbol
             {
                 Name = qualified, Kind = SymKind.Var, Type = value.Type, Storage = Storage.Static, IsGlobal = true,
@@ -920,6 +914,17 @@ internal sealed partial class ZigLowering
             _comptimeDepth--;
             _lazyValueConstsInProgress.Remove(name);
         }
+    }
+
+    /// <summary>The static holding this lazy module's top-level value const <paramref name="name"/>, for a reader that
+    /// takes its address (<c>&amp;lib.rich</c>); null when the module declares no such const, or it has no static form. A
+    /// root unit's consts are globals already.</summary>
+    private Symbol? StaticLazyConst(string name)
+    {
+        if (LowerLazyValueConst(name) is not { } value) { return null; }
+        if (value is VarRef { Sym: var held }) { return _ir.ConstStatics.Contains(held) || _ir.ConstGlobalInits.ContainsKey(held) ? held : null; }
+        var declared = _lazyValueConsts.TryGetValue(name, out var vc) && vc.typeItem is { } t ? LowerType(t) : null;
+        return ConstStatic(QualifyTypeName(name), value, [], declared) is { } sym ? _lazyConstStatics[name] = sym : null;
     }
 
     /// <summary>A lazy module's <c>const NAME = other;</c> whose target is itself a value const (std.crypto.blake3's
@@ -2063,7 +2068,9 @@ internal sealed partial class ZigLowering
             Kind = SymKind.Func,
             Type = new CType.Func(value.Type, new List<CType>(), false),
             IsGlobal = true,
+            IsTuLocal = true,
         });
+        _ir.NoteReference(null, fn);
         _ir.Functions.Add(new FuncDef(fn, new List<Symbol>(), new Block(new List<CStmt>(pre) { new Return(value) }), false));
         return new Call(fn.Name, new List<CExpr>(), new List<CType>(), fn) { Type = value.Type };
     }
@@ -2097,13 +2104,14 @@ internal sealed partial class ZigLowering
     /// <summary>Record a <c>[N]T</c> array global: an array-typed static symbol (so references
     /// resolve + <c>sizeof</c> is exact) backed by the pinned <paramref name="pinned"/> store
     /// (rendered as a stable <c>T*</c>). The symbol is declared after the initializer is lowered, so
-    /// a literal element can reference an earlier global but never the array itself.</summary>
+    /// a literal element can reference an earlier global but never the array itself. A <paramref name="unitLocal"/> one is
+    /// a compile-time constant's, which every object that spells it has a copy of (<see cref="Symbol.IsTuLocal"/>).</summary>
     /// <returns>The declared array symbol.</returns>
-    private Symbol AddArrayGlobal(string name, CType.Array arr, CExpr pinned)
+    private Symbol AddArrayGlobal(string name, CType.Array arr, CExpr pinned, bool unitLocal = false)
     {
         var sym = _symbols.Declare(new Symbol
         {
-            Name = name, Kind = SymKind.Var, Type = arr, Storage = Storage.Static, IsGlobal = true,
+            Name = name, Kind = SymKind.Var, Type = arr, Storage = Storage.Static, IsGlobal = true, IsTuLocal = unitLocal,
         });
         _ir.Globals.Add(new GlobalVar(sym, pinned));
         return sym;

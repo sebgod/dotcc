@@ -44,6 +44,21 @@ internal sealed partial class IrModule
     /// renders in full rather than trimmed to what this unit's own code uses.</summary>
     public bool IsObject { get; set; }
 
+    /// <summary>Give every name only this unit can reach the unit's <paramref name="key"/> (an object's, see
+    /// <see cref="IrBuilder.ObjectKey"/>): the functions and objects it defines with internal linkage, its static locals, and
+    /// the statics of a zig unit's constants. Every reference holds the symbol, so they print the qualified name too.</summary>
+    internal void QualifyTuLocals(string key)
+    {
+        foreach (var fn in Functions)
+        {
+            if (fn.Sym.IsTuLocal) { fn.Sym.TargetName += "__" + key; }
+        }
+        foreach (var g in Globals)
+        {
+            if (g.Sym.IsTuLocal) { g.Sym.TargetName += "__" + key; }
+        }
+    }
+
     /// <summary>The optional pieces of the runtime the program links, by the synthetic headers
     /// its units included (see <see cref="RuntimePieces"/>): <c>&lt;Python.h&gt;</c> brings the abi3
     /// shim, <c>&lt;pthread.h&gt;</c> or <c>&lt;sched.h&gt;</c> the POSIX threads. A program that
@@ -348,6 +363,17 @@ internal sealed partial class IrModule
     /// os.windows and dwarf into the program; a C or root-unit aggregate is always emitted.</summary>
     internal HashSet<string> PrunableTypes { get; } = new(System.StringComparer.Ordinal);
 
+    /// <summary>The statics the Zig binder made for compile-time constants something takes the address of: an
+    /// <c>&amp;.{ … }</c> literal, a container or module const (GH #163). Two things set them apart from a global the
+    /// program declares. Most are read only while lowering (a <c>builtin.cpu.has(…)</c> that folds), so a backend emits
+    /// one only when something it emits names it. And their values depend on no runtime state, so they are initialized
+    /// before every other global, whose initializer may call a function that reads one.</summary>
+    internal HashSet<Symbol> ConstStatics { get; } = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>How many of <see cref="ConstStatics"/> have no name in the source. Numbered over the whole program: every
+    /// root unit's are called <c>root__anonN</c>, and two units with a literal each had collided.</summary>
+    internal int AnonStaticCount { get; set; }
+
     /// <summary>What each definition names, as the C binder resolved it: the functions and file-scope
     /// objects a function's body or an object's initializer (the owner) refers to. A reference made
     /// outside any definition (a file-scope <c>sizeof</c> operand, an array dimension) is in
@@ -378,9 +404,10 @@ internal sealed partial class IrModule
     /// reaches from a definition with external linkage, so no program can call or read them: a
     /// C compiler emits no code for them, and the backends leave them out. Every header
     /// <c>static inline</c> a unit includes is one, and an object compiled from CPython carried
-    /// 600 of them per unit, most never called. Only the C binder marks a definition TU-local,
-    /// and it records every name it resolves (<see cref="NoteReference"/>), so the walk sees all
-    /// of a TU-local definition's uses; one it missed would be named but not defined, which the
+    /// 600 of them per unit, most never called. The C binder records every name it resolves
+    /// (<see cref="NoteReference"/>), so the walk sees all of a TU-local definition's uses, and the
+    /// Zig binder, which records none, notes each of its own as reached (a constant's static is
+    /// pruned by <see cref="ConstStatics"/> instead); one it missed would be named but not defined, which the
     /// C# build reports rather than miscompiling. A constructor (<see cref="Constructors"/>) is a root.</summary>
     internal HashSet<Symbol> UnreachedTuLocals()
     {

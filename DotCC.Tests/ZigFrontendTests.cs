@@ -1041,7 +1041,7 @@ public sealed class ZigFrontendTests
             "    const r: [4]u8 = rev(4, &src);\n" +
             "    return r[0] * 10 + r[3];\n}\n");
         cs.ShouldContain("internal static unsafe byte* rev__4(ConstSlice<byte> a)");
-        cs.ShouldContain("byte* r = rev__4(new ConstSlice<byte>(src, 4UL));");
+        cs.ShouldContain("byte* r = rev__4(new ConstSlice<byte>(root__anon0, 4UL));");
     }
 
     [Fact]
@@ -1541,13 +1541,14 @@ public sealed class ZigFrontendTests
     [Fact]
     public void Lowers_addr_of_typed_struct_literal_via_a_temp()
     {
-        // `&Point{ … }` — address of a temporary. C# forbids `&new T{…}` (CS0211), so the
-        // literal is materialized to a block-local temp and ITS address is taken — the same
-        // shared-backend path C compound literals `&(T){…}` use. Here as a `*Point` argument.
+        // `&Point{ … }` with a runtime field: the address of a temporary. C# forbids `&new T{…}` (CS0211), so the
+        // literal is materialized to a block-local temp and ITS address is taken, the same shared-backend path C
+        // compound literals `&(T){…}` use. (A comptime-known literal is a static: ZigConstStorageTests.)
         var cs = EmitZig(
             "const Point = struct { x: i32, y: i32 };\n" +
             "fn sum(p: *const Point) i32 { return p.x + p.y; }\n" +   // &literal is *const T in Zig
-            "pub fn main() u8 { return @as(u8, sum(&Point{ .x = 40, .y = 2 })); }\n");
+            "fn at(x: i32) i32 { return sum(&Point{ .x = x, .y = 2 }); }\n" +
+            "pub fn main() u8 { return @as(u8, at(40)); }\n");
         cs.ShouldContain("new Point {");   // literal materialized…
         cs.ShouldContain("__cl");          // …into a block-local temp
         cs.ShouldContain("&__cl");         // address of the temp (not `&new T{…}`)
@@ -3250,7 +3251,7 @@ public sealed class ZigFrontendTests
             "}\n");
         cs.ShouldContain("ZigMem.Eql<byte>(");
         cs.ShouldContain("ZigMem.CopyForwards<byte>(");
-        cs.ShouldContain("new ConstSlice<byte>(a,");   // &array → []const u8 coercion
+        cs.ShouldContain("new ConstSlice<byte>(root__anon0,");   // &array → []const u8 coercion
     }
 
     [Fact]
@@ -3284,7 +3285,7 @@ public sealed class ZigFrontendTests
             "    const a = [_]u8{ 1, 2, 3 };\n" +
             "    return @intCast(n(&a));\n" +
             "}\n");
-        cs.ShouldContain("new ConstSlice<byte>(a,");
+        cs.ShouldContain("n(new ConstSlice<byte>(root__anon0,");
     }
 
     [Fact]

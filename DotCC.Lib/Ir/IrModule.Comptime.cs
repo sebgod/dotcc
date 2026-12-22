@@ -126,15 +126,18 @@ internal sealed partial class IrModule
         _constGlobalValues[sym] = null;
         var saved = _comptimeFrame;
         _comptimeFrame = null;   // an initializer reads no caller's locals
+        ComptimeValue? value = null;
         try
         {
-            var value = EvalComptime(init);
-            _constGlobalValues[sym] = value;
+            value = EvalComptime(init);
             return value;
         }
         finally
         {
             _comptimeFrame = saved;
+            // Only a value is remembered. A miss may be this evaluation's own (ConstEval runs no calls, and `builtin.cpu`
+            // holds one), so the next reader asks again.
+            if (value is null) { _constGlobalValues.Remove(sym); } else { _constGlobalValues[sym] = value; }
         }
     }
 

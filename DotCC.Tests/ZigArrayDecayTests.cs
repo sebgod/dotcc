@@ -47,7 +47,7 @@ public sealed class ZigArrayDecayTests
                 return h.first() + q[0];
             }
             """);
-        cs.ShouldContain("byte* q = arr;");
+        cs.ShouldContain("byte* q = root__anon0;");   // a const array's address is its static (GH #163)
         cs.ShouldContain("byte* p = self->vals;");
         cs.ShouldNotContain("= &arr;");
         cs.ShouldNotContain("= &self->marks;");

@@ -25,6 +25,7 @@ internal sealed class ZigFrontend : IFrontend
         var names = request.Names ?? new Backends.CSharpNameLegalizer();
         var ir = new IrModule();
         AddUnits(ir, request.InputPaths, names, request.TestMode);
+        if (request.ObjectKey is { } key) { ir.QualifyTuLocals(key); }
 
         var errors = ir.Diagnostics.Where(d => d.Severity == Severity.Error).ToList();
         if (errors.Count > 0)

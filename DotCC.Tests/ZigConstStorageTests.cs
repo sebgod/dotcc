@@ -1,0 +1,225 @@
+#nullable enable
+
+using System;
+using System.IO;
+using Shouldly;
+using Xunit;
+
+namespace DotCC.Tests;
+
+/// <summary>
+/// Where a zig compile-time constant lives when something takes its address (GH #163). zig keeps it in static memory;
+/// dotcc had put it on the reading function's frame, so <c>return &amp;.{ 1, 2, 3 };</c> handed out dead stack memory and
+/// <c>&amp;builtin.cpu</c> a dangling pointer. End to end in the <c>const_literals_outlive_the_frame</c>,
+/// <c>const_locals_outlive_the_frame</c> and <c>module_const_address</c> zig-oracle programs, and the real-std
+/// <c>builtincpuvalue</c> differential.
+/// </summary>
+[Collection("ZigFrontend")]
+public sealed class ZigConstStorageTests
+{
+    private static string EmitZig(string body) => EmitZigWithSibling(body, null, "");
+
+    /// <summary>The C# emitted for <paramref name="main"/>, next to an optional module it imports.</summary>
+    private static string EmitZigWithSibling(string main, string? siblingName, string sibling)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"dotcc-zigcs-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "main.zig");
+            File.WriteAllText(path, main);
+            if (siblingName is not null) { File.WriteAllText(Path.Combine(dir, siblingName), sibling); }
+            return Compiler.EmitCSharp(new[] { path });
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void The_address_of_a_comptime_known_literal_is_a_static()
+    {
+        var cs = EmitZig("""
+            const P = struct { x: u8, y: u8 = 4 };
+            fn list() []const u8 { return &.{ 1, 2, 3 }; }
+            fn typed() []const u8 { return &[_]u8{ 4, 5 }; }
+            fn array() *const [2]u8 { return &.{ 6, 7 }; }
+            fn one() *const P { return &P{ .x = 8 }; }
+            pub fn main() u8 { return list()[2] + typed()[1] + array()[0] + one().x; }
+            """);
+        cs.ShouldNotContain("stackalloc byte[]{");
+        cs.ShouldContain("return new ConstSlice<byte>(root__anon0, 3UL);");
+        cs.ShouldContain("return new ConstSlice<byte>(root__anon1, 2UL);");
+        cs.ShouldContain("return root__anon2;");
+        cs.ShouldContain("return (P*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref root__anon3);");
+        cs.ShouldContain("(new byte[]{ 1, 2, 3 });");
+    }
+
+    [Fact]
+    public void A_literal_with_a_runtime_element_stays_on_the_frame()
+    {
+        var cs = EmitZig("""
+            fn first(xs: []const u8) u8 { return xs[0]; }
+            fn wrap(x: u8) u8 { return first(&.{ x, 2 }); }
+            pub fn main() u8 { return wrap(42); }
+            """);
+        cs.ShouldContain("stackalloc byte[]{ x, 2 }");
+        cs.ShouldNotContain("root__anon");
+    }
+
+    [Theory]
+    [InlineData("?[]const u8", "return new ConstSlice<byte>(root__anon0, 2UL);")]
+    [InlineData("anyerror![]const u8", "return ErrUnion<ConstSlice<byte>>.Ok(new ConstSlice<byte>(root__anon0, 2UL));")]
+    [InlineData("?*const [2]u8", "return root__anon0;")]
+    public void An_anonymous_list_address_is_result_located_through_a_wrapper(string result, string emitted)
+    {
+        var cs = EmitZig($$"""
+            fn make() {{result}} { return &.{ 4, 5 }; }
+            pub fn main() u8 { _ = make() {{(result.StartsWith("anyerror", StringComparison.Ordinal) ? "catch return 1" : "orelse return 1")}}; return 0; }
+            """);
+        cs.ShouldContain(emitted);
+    }
+
+    [Fact]
+    public void A_const_local_whose_address_is_taken_is_read_from_a_static()
+    {
+        var cs = EmitZig("""
+            fn number() *const u32 { const x: u32 = 5; return &x; }
+            fn tail() []const u8 { const digits = [_]u8{ 7, 8, 9 }; return digits[1..]; }
+            fn count(n: u32) *const u32 { const twice = n * 2; return if (twice == 0) &twice else number(); }
+            pub fn main() u8 { return tail()[0] + @as(u8, @intCast(number().* + count(1).*)); }
+            """);
+        cs.ShouldContain("return (uint*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref root__anon0);");
+        cs.ShouldContain("new Slice<byte>(root__anon1 + 1,");
+        cs.ShouldContain("&twice");   // not comptime-known: the frame's own variable, as in zig
+    }
+
+    [Fact]
+    public void A_module_const_has_one_static_every_address_of_it_shares()
+    {
+        const string Lib = """
+            pub const Opt = struct { items: []const u8, n: u8 = 0 };
+            pub const rich: Opt = .{ .items = &.{ 1, 2, 3 }, .n = 9 };
+            pub const Pair = struct { a: *const Opt, sum: u8 };
+            fn total(xs: []const u8) u8 { var t: u8 = 0; for (xs) |x| t += x; return t; }
+            pub const pair: Pair = .{ .a = &rich, .sum = total(&.{ 4, 5 }) };
+            pub const ns = struct { pub const deep: Opt = .{ .items = "xy" }; };
+            pub const unread: Pair = .{ .a = &rich, .sum = total(&.{ 200, 1 }) };
+            """;
+        var cs = EmitZigWithSibling("""
+            const lib = @import("lib.zig");
+            fn addr() *const lib.Opt { return &lib.rich; }
+            fn deep() *const lib.Opt { return &lib.ns.deep; }
+            pub fn main() u8 { return addr().n + lib.pair.sum + @as(u8, @intCast(deep().items.len)); }
+            """, "lib.zig", Lib);
+        cs.ShouldContain("return (lib__Opt*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref lib__rich);");
+        cs.ShouldContain("__o->a = (lib__Opt*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref lib__rich);");
+        cs.ShouldContain("lib__pair.sum");           // a computed const is evaluated once, not at each read
+        cs.ShouldContain("ref lib__ns__deep__static");
+        cs.ShouldNotContain("lib__unread");          // and only a const the program reads is emitted
+        cs.ShouldNotContain("new byte[]{ 200, 1 }");
+    }
+
+    [Fact]
+    public void Constant_statics_initialize_before_a_global_whose_initializer_reads_one()
+    {
+        var cs = EmitZig("""
+            const T = struct { xs: []const u8, next: ?*const T = null };
+            fn total(t: *const T) u8 { return t.xs[0] + if (t.next) |n| total(n) else 0; }
+            fn compute() u8 { return total(&.{ .xs = &.{40}, .next = &.{ .xs = &.{2} } }); }
+            var answer: u8 = compute();
+            pub fn main() u8 { return answer; }
+            """);
+        cs.IndexOf("byte answer = compute()", StringComparison.Ordinal)
+            .ShouldBeGreaterThan(cs.LastIndexOf("__filled = root__anon", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_computed_const_still_folds_after_a_read_that_ran_no_calls()
+    {
+        // std.crypto's Sha2 round: the switch's subject is tried without running calls, which `cpu`'s initializer needs,
+        // and that miss had been remembered for good, so the `comptime` guard no longer folded and its dead arm was lowered.
+        var cs = EmitZigWithSibling("""
+            const lib = @import("lib.zig");
+            pub fn main() u8 { return lib.Round(1).go(41); }
+            """, "lib.zig", """
+            const Arch = enum { one, two };
+            const Cpu = struct {
+                arch: Arch,
+                bits: u8,
+                fn has(c: Cpu, bit: u8) bool { return c.bits & bit != 0; }
+            };
+            fn features() u8 { return 2; }
+            const cpu: Cpu = .{ .arch = .one, .bits = features() };
+            pub fn Round(comptime n: u8) type {
+                return struct {
+                    pub fn go(x: u8) u8 {
+                        switch (cpu.arch) {
+                            .one => if (comptime cpu.has(1)) { @compileError("the dead arm"); },
+                            else => {},
+                        }
+                        return x + n;
+                    }
+                };
+            }
+            """);
+        cs.ShouldContain("return (byte)(x + 1);");
+    }
+
+    private const string ListRoot = """
+        extern fn other() u8;
+        fn list() []const u8 { return &.{ 1, 2, 3 }; }
+        pub fn main() u8 { return list()[2] + other(); }
+        """;
+
+    private const string OtherRoot = """
+        fn list2() []const u8 { return &.{ 30, 39 }; }
+        export fn other() u8 { return list2()[1]; }
+        """;
+
+    /// <summary>Run <paramref name="body"/> over two root units on disk, each holding a literal of its own.</summary>
+    private static void WithTwoRoots(Action<string, string> body)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"dotcc-zigcs-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var (a, b) = (Path.Combine(dir, "a.zig"), Path.Combine(dir, "b.zig"));
+            File.WriteAllText(a, ListRoot);
+            File.WriteAllText(b, OtherRoot);
+            body(a, b);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void Two_root_units_number_their_literals_together()
+        => WithTwoRoots((a, b) =>
+        {
+            var cs = Compiler.EmitCSharp(new[] { a, b });
+            cs.ShouldContain("return new ConstSlice<byte>(root__anon0, 3UL);");
+            cs.ShouldContain("return new ConstSlice<byte>(root__anon1, 2UL);");
+        });
+
+    [Fact]
+    public void An_object_qualifies_the_statics_of_its_constants()
+        => WithTwoRoots((a, b) =>
+        {
+            // Linked together, both had defined `root__anon0`: a "multiple definition" error.
+            foreach (var path in new[] { a, b })
+            {
+                var fragment = Compiler.EmitObject(path);
+                fragment.ShouldContain($"root__anon0__{Path.GetFileNameWithoutExtension(path)}_");
+                fragment.ShouldNotContain("(root__anon0, ");
+            }
+        });
+
+    [Fact]
+    public void A_store_through_a_module_const_is_rejected()
+        => Should.Throw<CompileException>(() => EmitZigWithSibling("""
+            const lib = @import("lib.zig");
+            pub fn main() u8 { lib.box.n = 1; return 0; }
+            """, "lib.zig", """
+            fn three() u8 { return 3; }
+            pub const Box = struct { v: []const u8, n: u8 };
+            pub const box: Box = .{ .v = &.{ 1, 2 }, .n = three() };
+            """)).Message.ShouldContain("cannot assign to constant");
+}

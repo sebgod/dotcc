@@ -677,7 +677,11 @@ internal sealed partial class WatBackend
         foreach (var init in inits)
         {
             var g = init.Global;
-            if (reached.Globals is { } gs && Unit.LibraryGlobals.Contains(g.Sym) && !gs.Contains(GlobalKey(g.Sym))) { continue; }
+            if (reached.Globals is { } gs && (Unit.LibraryGlobals.Contains(g.Sym) || Unit.ConstStatics.Contains(g.Sym))
+                && !gs.Contains(GlobalKey(g.Sym)))
+            {
+                continue;
+            }
             if (init.Image is { } image) { AddImageSegments(init.Addr, image); }
             foreach (var (addr, bytes) in init.Literals ?? []) { AddImageSegments(addr, bytes); }
             initBody.Append(init.Text);

@@ -2107,6 +2107,17 @@ internal sealed partial class ZigLowering
                 _pendingComptimeFolds.Add(fold);
                 return fold;
             }
+            // `&.{ … }` at a `?[]const T` / `![]const T` / `?*const S` sink: result-located through the wrapper, as zig does.
+            case Zig.PreAddrOf { Arg1.Content: Zig.AnonStructInit or Zig.AnonStructInitEmpty }
+                when sink?.Unqualified is CType.Optional { Inner: var optionalTarget } && optionalTarget.Unqualified is CType.Slice or CType.Pointer:
+                return LowerExprSink(expr, optionalTarget);
+            case Zig.PreAddrOf { Arg1.Content: Zig.AnonStructInit or Zig.AnonStructInitEmpty }
+                when sink?.Unqualified is CType.ErrorUnion { Payload: var unionTarget } targetUnion:
+                return new ErrUnionOk(LowerExprSink(expr, unionTarget)) { Type = targetUnion };
+            // `&.{ 1, 2, 3 }` at a `*const [3]u8` sink: the array literal, which renders as the pointer to its elements.
+            case Zig.PreAddrOf arrayAddr when arrayAddr.Arg1.Content is Zig.AnonStructInit
+                                           && sink?.Unqualified is CType.Pointer { Pointee.Unqualified: CType.Array pointedArray }:
+                return InStaticStorage(LowerExprSink(arrayAddr.Arg1, pointedArray)) with { Type = sink };
             // `&.{}` / `&[_]T{}` at a slice sink is the EMPTY slice (array_list's `pub const empty: Self =
             // .{ .items = &.{}, .capacity = 0 }`, AlignedManaged's `.items = &[_]T{}`): the address of a
             // zero-length array, a null pointer with length 0.
@@ -2118,7 +2129,7 @@ internal sealed partial class ZigLowering
             // literal of the slice's element type, so each element is result-located, viewed as the slice.
             case Zig.PreAddrOf listAddr when sink?.Unqualified is CType.Slice listSlice
                                           && listAddr.Arg1.Content is Zig.AnonStructInit:
-                return CoerceToSlice(LowerExprSink(listAddr.Arg1, new CType.Array(listSlice.Element, null)), listSlice);
+                return CoerceToSlice(InStaticStorage(LowerExprSink(listAddr.Arg1, new CType.Array(listSlice.Element, null))), listSlice);
             // `&.{ … }` at a `*const S` sink (std.Io.Writer.fixed's `.vtable = &.{ .drain = fixedDrain, … }`):
             // the literal is result-located at `S`, and a comptime-known one lives in static storage.
             case Zig.PreAddrOf pa when pa.Arg1.Content is Zig.AnonStructInit
@@ -2156,6 +2167,12 @@ internal sealed partial class ZigLowering
                 if (sink?.Unqualified is CType.Slice slc && lowered.Type?.Unqualified is not CType.Slice)
                 {
                     return CoerceToSlice(lowered, slc);
+                }
+                // `&[_]u8{ 1, 2 }` or `&arr` at a `?[]const T` sink: the slice is the payload.
+                if (sink?.Unqualified is CType.Optional { Inner.Unqualified: CType.Slice optionalSlice }
+                    && (lowered.Type?.Unqualified is CType.Array || PointedArray(lowered) is ({ }, _)))
+                {
+                    return CoerceToSlice(lowered, optionalSlice);
                 }
                 if (WidenToOptionalPayload(lowered, sink) is { } widened) { return widened; }
                 // An untyped float literal (zig's comptime_float) takes the float type it lands at, so an `f32` one renders
@@ -2425,6 +2442,8 @@ internal sealed partial class ZigLowering
         // task #168) is a usize index, as zig coerces it: an `Int128` neither adds to a pointer nor subtracts from a length.
         lo = AsUsizeBound(lo);
         if (hi is not null) { hi = AsUsizeBound(hi); }
+        // A slice of a const array is a view of its static (`&digits` is the same memory).
+        if (baseExpr.Type.Unqualified is CType.Array) { baseExpr = InStaticStorage(baseExpr); }
         CExpr basePtr;
         CType element;
         CExpr? sourceLen;   // the known source length, used for an open-ended high bound
