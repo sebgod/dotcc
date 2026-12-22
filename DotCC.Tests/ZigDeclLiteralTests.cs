@@ -37,6 +37,30 @@ public sealed class ZigDeclLiteralTests
         finally { Directory.Delete(dir, recursive: true); }
     }
 
+    [Fact]
+    public void A_decl_literal_of_a_generic_function_is_instantiated()
+    {
+        // GH #131: the call went straight to the template, which has no parameters of its own, so it was "expected 0
+        // argument(s), got 2" (std.enums.EnumMultiset's `.initDefault(c, .{})`).
+        var cs = EmitZig("""
+            fn Box(comptime V: type) type {
+                return struct {
+                    v: V,
+                    fn times(comptime n: V, x: V) @This() { return .{ .v = n * x }; }
+                    fn of(x: anytype) @This() { return .{ .v = @intCast(x) }; }
+                };
+            }
+            pub fn main() u8 {
+                const a: Box(u8) = .times(2, 4);
+                const r: u16 = 6;
+                const b: Box(u8) = .of(r);
+                return a.v + b.v;
+            }
+            """);
+        cs.ShouldContain("Box__u8 a = Box__u8_times__2(4);");
+        cs.ShouldMatch(@"Box__u8 b = Box__u8_of__\w+\(r\);");
+    }
+
     private const string Counter = """
         const Counter = struct {
             n: u8,

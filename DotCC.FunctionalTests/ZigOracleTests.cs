@@ -2900,6 +2900,44 @@ public sealed class ZigOracleTests
         // `.name(args)` / `.name()` call and a bare `.name` value at a struct result location name the
         // RESULT type's own declaration — at a typed `var`/`const`, a parameter, and a `return`.
         // 10 + 0 (take) + 2 + 0 + 30 = 42.
+        // GH #131: a decl literal names a GENERIC container function (`.times(3, x)` with a comptime or `anytype` parameter), which is
+        // instantiated as `T.times(3, x)` is.
+        new object[] { "decl_literal_generic", """
+            fn Box(comptime V: type) type {
+                return struct {
+                    const Self = @This();
+                    v: V,
+                    fn withDefault(comptime d: ?V, extra: V) Self {
+                        return .{ .v = (d orelse 0) + extra };
+                    }
+                    fn times(comptime n: V, x: V) Self {
+                        return .{ .v = n * x };
+                    }
+                    fn of(x: anytype) Self {
+                        return .{ .v = @intCast(x) };
+                    }
+                };
+            }
+            const Pair = struct {
+                a: u8,
+                b: u8,
+                fn both(comptime n: u8, x: u8) Pair {
+                    return .{ .a = n, .b = n * x };
+                }
+            };
+            const Outer = struct { p: Pair };
+            fn scaled(x: u32) Box(u32) {
+                return .times(3, x);
+            }
+            pub fn main() u8 {
+                const b: Box(u32) = .withDefault(5, 2);
+                const c: Box(u8) = .times(2, 4);
+                const r: u16 = 6;
+                const d: Box(u32) = .of(r);
+                const o: Outer = .{ .p = .both(3, 4) };
+                return @intCast(b.v + c.v + d.v + scaled(2).v + o.p.a + o.p.b);
+            }
+            """, 42, "" },
         new object[] { "decl_literals",
             "const Counter = struct {\n" +
             "    n: u8,\n" +
@@ -13304,6 +13342,23 @@ public sealed class ZigOracleTests
             "    const total: u32 = weight * 10 + @as(u32, @intCast(u.count())) * 3 + @as(u32, @intCast(x.count())) + a.get(.blue) + a.get(.red) + a.get(.cyan) + mv;\n" +
             "    return @intCast(total % 256);\n" +
             "}\n", 194);
+
+    // GH #131: std.enums.EnumMultiset from real std. Its `initWithCount` is a decl literal of a generic container function,
+    // `.{ .counts = .initDefault(c, .{}) }`.
+    [Fact]
+    public void Dotcc_matches_zig_std_enums_enum_multiset() =>
+        MatchesZigWithRealStd("enums_enum_multiset", """
+            const std = @import("std");
+            const Fruit = enum { apple, pear, plum };
+            pub fn main() u8 {
+                var m = std.enums.EnumMultiset(Fruit).initWithCount(0);
+                m.add(.apple, 5) catch return 1;
+                m.addAssertSafe(.plum, 1);
+                m.remove(.apple, 2);
+                const seen: u8 = @as(u8, @intFromBool(m.contains(.pear))) * 100 + @as(u8, @intFromBool(m.contains(.plum))) * 20;
+                return @intCast(m.count() * 10 + m.getCount(.apple) + seen);
+            }
+            """, 63);
 
     // Task #89: std.enums.EnumIndexer, dense (identity layout) and sparse (sorted by value in the type body, `min` bound as
     // a comptime local and read through an alias in another module).

@@ -1851,10 +1851,9 @@ internal sealed partial class ZigLowering
 
     /// <summary>Lower a decl-literal CALL <c>.name(args)</c> at a sink of container type
     /// <paramref name="container"/>: zig resolves <c>name</c> as a declaration of the RESULT type, so this
-    /// is exactly the associated call <c>Container.name(args)</c>. The function is found through the shared
-    /// method registry (<see cref="EnsureMethodDeclared"/>), so a container another module declares —
-    /// <c>std.Io.Writer</c>'s <c>fixed</c> — declares and lowers in its own module. Its return type is not
-    /// checked against the sink here; the ordinary store coercion does that.</summary>
+    /// is exactly the associated call <c>Container.name(args)</c> (<see cref="TryCallContainerFn"/>), a generic
+    /// function included (std.enums.EnumMultiset's <c>.counts = .initDefault(c, .{})</c>, GH #131). Its return type is
+    /// not checked against the sink here; the ordinary store coercion does that.</summary>
     private CExpr LowerDeclLiteralCall(string container, string name, IReadOnlyList<Item> argItems)
     {
         // A curated container (the `std.mem.Alignment` carrier: `.fromByteUnits(n)`, `.of(T)`) models its statics as registry rows.
@@ -1863,10 +1862,8 @@ internal sealed partial class ZigLowering
         {
             return LowerCuratedMember(staticRow, new CuratedMemberCall(name, argItems));
         }
-        var fn = EnsureMethodDeclared(container, name)
-            ?? throw new IrUnsupportedException(
-                $"decl literal `.{name}(…)`: '{container}' has no function '{name}'");
-        return BuildCall(fn, argItems, receiver: null);
+        return TryCallContainerFn(container, name, argItems)
+            ?? throw new IrUnsupportedException($"decl literal `.{name}(…)`: '{container}' has no function '{name}'");
     }
 
     /// <summary>The container const <paramref name="name"/> of <paramref name="container"/>, lowered by the module that
