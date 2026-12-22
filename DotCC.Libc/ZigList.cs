@@ -2,6 +2,11 @@
 
 namespace DotCC.Libc;
 
+// A `T` here is any blittable type, a value optional (`Nullable<T>`) included. C#'s `unmanaged` constraint refuses that
+// one, although C# has pointers to it and its layout is blittable, so there is no constraint (GH #130); CS8500 is the
+// warning that a pointer to an unconstrained `T` might be one to a managed type, which the lowering never makes.
+#pragma warning disable CS8500
+
 /// <summary>
 /// The runtime backing for the Zig front-end's curated <c>std.ArrayList(T)</c> (wall-plan W0) —
 /// the modern UNMANAGED array list (zig 0.15+ re-pointed <c>std.ArrayList</c> at the unmanaged
@@ -33,7 +38,7 @@ namespace DotCC.Libc;
 /// <c>usize</c> on dotcc's LP64 target).
 /// </para>
 /// </remarks>
-public struct ZigList<T> where T : unmanaged
+public struct ZigList<T>
 {
     private nint _ptr;
 
@@ -157,15 +162,6 @@ public struct ZigList<T> where T : unmanaged
         return ErrUnion<Unit>.Ok(default);
     }
 
-    /// <summary>zig <c>list.pop()</c> — remove and return the last element, or <c>null</c> when
-    /// the list is empty (zig 0.15+ changed pop's return to <c>?T</c>).</summary>
-    public unsafe T? Pop()
-    {
-        if (Len == 0) { return null; }
-        Len -= 1;
-        return ((T*)_ptr)[Len];
-    }
-
     /// <summary>zig <c>list.clearRetainingCapacity()</c> — drop the elements, keep the store.</summary>
     public void ClearRetainingCapacity() => Len = 0;
 
@@ -259,10 +255,6 @@ public struct ZigList<T> where T : unmanaged
         return removed;
     }
 
-    /// <summary>zig <c>list.getLast()</c> — the last element, or <c>null</c> when the list is empty (zig 0.17-dev returns
-    /// <c>?T</c>).</summary>
-    public unsafe T? GetLast() => Len == 0 ? null : ((T*)_ptr)[Len - 1];
-
     /// <summary>zig <c>list.ensureTotalCapacity(alloc, n)</c> — capacity for at least <paramref name="n"/> elements.</summary>
     public ErrUnion<Unit> EnsureTotalCapacity(Allocator a, ulong n, ushort oom) => EnsureCap(a, n, oom);
 
@@ -296,3 +288,25 @@ public struct ZigList<T> where T : unmanaged
         Cap = 0;
     }
 }
+
+/// <summary>The list calls whose result is <c>?T</c>. They are extension methods because the result is a
+/// <c>Nullable&lt;T&gt;</c>, which needs a non-optional element where the list itself does not: zig's <c>??T</c> (a pop from
+/// a <c>std.ArrayList(?u8)</c>) has no C# type, and the lowering rejects it.</summary>
+public static class ZigListOptionals
+{
+    /// <summary>zig <c>list.pop()</c>: remove and return the last element, or <c>null</c> when
+    /// the list is empty (zig 0.15+ changed pop's return to <c>?T</c>).</summary>
+    public static unsafe T? Pop<T>(this ref ZigList<T> list) where T : unmanaged
+    {
+        if (list.Len == 0) { return null; }
+        list.Len -= 1;
+        return list.Ptr[list.Len];
+    }
+
+    /// <summary>zig <c>list.getLast()</c>: the last element, or <c>null</c> when the list is empty (zig 0.17-dev returns
+    /// <c>?T</c>).</summary>
+    public static unsafe T? GetLast<T>(this ref ZigList<T> list) where T : unmanaged
+        => list.Len == 0 ? null : list.Ptr[list.Len - 1];
+}
+
+#pragma warning restore CS8500

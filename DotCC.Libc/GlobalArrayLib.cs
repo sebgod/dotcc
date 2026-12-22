@@ -7,6 +7,11 @@ using System.Runtime.InteropServices;
 
 namespace DotCC.Libc;
 
+// A `T` here is any blittable type, a value optional (`Nullable<T>`) included. C#'s `unmanaged` constraint refuses that
+// one, although C# has pointers to it and its layout is blittable, so there is no constraint (GH #130); CS8500 is the
+// warning that a pointer to an unconstrained `T` might be one to a managed type, which the lowering never makes.
+#pragma warning disable CS8500
+
 // File-scope ("global") C array storage. A C file-scope array — `int t[8];`,
 // `const char s[] = "..."`, `static const lu_byte tab[N] = {...}` — has static
 // storage duration (it lives for the whole program) and decays to a pointer.
@@ -21,7 +26,7 @@ public static unsafe partial class Libc
 {
     private static readonly List<object> _globalArrayRoots = new();
 
-    private static T* PinAndRoot<T>(T[] arr) where T : unmanaged
+    private static T* PinAndRoot<T>(T[] arr)
     {
         lock (_globalArrayRoots) { _globalArrayRoots.Add(arr); }
         // The array is on the Pinned Object Heap (GC.AllocateArray(pinned:true)),
@@ -34,7 +39,7 @@ public static unsafe partial class Libc
     /// elements and return a stable <c>T*</c> into it. Lowering for a file-scope
     /// <c>T a[N];</c> (no initializer — C zero-initializes static storage).
     /// </summary>
-    public static T* GlobalArrayZeroed<T>(int length) where T : unmanaged =>
+    public static T* GlobalArrayZeroed<T>(int length) =>
         PinAndRoot(GC.AllocateArray<T>(length, pinned: true));
 
     /// <summary>
@@ -43,7 +48,7 @@ public static unsafe partial class Libc
     /// <c>T a[] = { … }</c> / <c>char s[] = "…"</c>; the emitted code passes the
     /// already-flattened element values as a <c>new T[]{ … }</c> literal.
     /// </summary>
-    public static T* GlobalArrayFrom<T>(ReadOnlySpan<T> init) where T : unmanaged
+    public static T* GlobalArrayFrom<T>(ReadOnlySpan<T> init)
     {
         var arr = GC.AllocateUninitializedArray<T>(init.Length, pinned: true);
         init.CopyTo(arr);
@@ -57,7 +62,7 @@ public static unsafe partial class Libc
     /// addresses, run once all static storage exists. Returns true, for the field
     /// initializer that runs it.
     /// </summary>
-    public static bool GlobalArrayFill<T>(T* dst, ReadOnlySpan<T> init) where T : unmanaged
+    public static bool GlobalArrayFill<T>(T* dst, ReadOnlySpan<T> init)
     {
         init.CopyTo(new Span<T>(dst, init.Length));
         return true;
@@ -93,3 +98,5 @@ public static unsafe partial class Libc
     /// </summary>
     public static readonly void* OffsetOfBase = NativeMemory.AllocZeroed(64);
 }
+
+#pragma warning restore CS8500

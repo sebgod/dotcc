@@ -10310,6 +10310,49 @@ public sealed class ZigOracleTests
             "    }\n" +
             "    return i + n + v + k + sum;\n" +
             "}\n", 42, "" },
+        // GH #130: optionals as slice elements, in every place a slice of them comes from.
+        new object[] { "optional_slice_elements", """
+            const std = @import("std");
+            const Rec = struct { cells: []const ?u8, tag: ?u16 = null };
+            const table = [_]?u8{ 1, null, 3 };
+            fn present(cells: []const ?u8) u8 {
+                var n: u8 = 0;
+                for (cells) |cell| {
+                    if (cell) |v| n += v;
+                }
+                return n;
+            }
+            fn fill(cells: []?u8, v: ?u8) void {
+                for (cells) |*cell| cell.* = v;
+            }
+            fn at(cells: []const ?u8, i: usize) error{OutOfRange}!?u8 {
+                return if (i < cells.len) cells[i] else error.OutOfRange;
+            }
+            pub fn main() !u8 {
+                var buf: [256]u8 = undefined;
+                var fba = std.heap.FixedBufferAllocator.init(&buf);
+                const a = fba.allocator();
+                const r = Rec{ .cells = &.{ 4, null } };
+                var local = [_]?u8{ null, null, 9 };
+                fill(local[0..2], 2);
+                const m = try a.alloc(?u8, 3);
+                @memset(m, null);
+                m[1] = 5;
+                const d = try a.dupe(?u8, m);
+                const same = std.mem.eql(?u8, m, d);
+                try std.testing.expectEqual(@as(?u8, null), m[0]);
+                try std.testing.expectEqual(@as(?u8, 5), m[1]);
+                try std.testing.expectEqualSlices(?u8, m, d);
+                try std.testing.expectError(error.OutOfRange, at(m, 3));
+                d[1] = null;
+                const differ = !std.mem.eql(?u8, m, d);
+                var list: std.ArrayList(?u8) = .empty;
+                try list.append(a, 6);
+                try list.append(a, null);
+                return present(&table) + present(r.cells) + present(&local) + present(m) + present(list.items) +
+                    @intFromBool(same) + @as(u8, @intFromBool(differ)) + @as(u8, @intFromBool(r.tag == null));
+            }
+            """, 35, "" },
     };
 
     private static string Norm(string s) => s.ReplaceLineEndings("\n").TrimEnd('\n');

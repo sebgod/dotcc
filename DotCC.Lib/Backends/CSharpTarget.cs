@@ -45,6 +45,9 @@ internal sealed class CSharpTarget : ITarget
         CType.Optional { Inner.Unqualified: CType.Array optionalArray } => OptionalArrayName(optionalArray),
         // A Zig value optional `?T` → C# Nullable<T> (`T?`): null = none, `.?` = .Value,
         // `orelse` = `??`. (An optional POINTER `?*T` is a bare nullable `T*`, never this.)
+        // C# has no Nullable of a Nullable, so zig's `??T` (an optional whose payload may itself be null) is a loud cut.
+        CType.Optional { Inner.Unqualified: CType.Optional } nested => throw new IrUnsupportedException(
+            $"zig `{nested.Describe()}`: an optional of an optional"),
         CType.Optional o => RenderType(o.Inner) + "?",
         // A Zig error union `E!T` → the runtime `ErrUnion<Payload>` value type. A `void`
         // payload (`!void`) has no generic-over-void in C#, so it uses the `Unit` payload.

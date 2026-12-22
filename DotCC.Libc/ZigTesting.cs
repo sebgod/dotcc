@@ -47,10 +47,17 @@ public static class ZigTesting
     public static ErrUnion<Unit> expectEqual<T>(T expected, T actual) where T : unmanaged, System.IEquatable<T> =>
         expected.Equals(actual) ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestExpectedEqual);
 
+    /// <summary><c>std.testing.expectEqual</c> of two optionals (<c>expectEqual(@as(?u8, null), it.next())</c>): equal when
+    /// both are null, or both present and equal. An overload, since a C# <c>T?</c> meets neither constraint of the one
+    /// above.</summary>
+    public static ErrUnion<Unit> expectEqual<T>(System.Nullable<T> expected, System.Nullable<T> actual)
+        where T : unmanaged, System.IEquatable<T> =>
+        System.Nullable.Equals(expected, actual) ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestExpectedEqual);
+
     /// <summary><c>std.testing.expectError(expected, actual)</c> — <c>Ok</c> when <paramref name="actual"/>
     /// is an error whose code equals <paramref name="expected"/> (an <c>error.X</c> code); else an error
     /// union carrying <see cref="TestUnexpectedError"/>. As in real Zig, a non-error result also fails.</summary>
-    public static ErrUnion<Unit> expectError<T>(ushort expected, ErrUnion<T> actual) where T : unmanaged =>
+    public static ErrUnion<Unit> expectError<T>(ushort expected, ErrUnion<T> actual) =>
         actual.IsErr && actual.Code == expected ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestUnexpectedError);
 
     /// <summary><c>std.testing.expectEqualStrings(expected, actual)</c> — byte-slice (<c>[]const u8</c>)
@@ -64,4 +71,8 @@ public static class ZigTesting
     public static ErrUnion<Unit> expectEqualSlices<T>(ConstSlice<T> expected, ConstSlice<T> actual)
         where T : unmanaged, System.IEquatable<T> =>
         expected.AsSpan().SequenceEqual(actual.AsSpan()) ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestExpectedEqualSlices);
+
+    /// <summary><c>std.testing.expectEqualSlices</c> over optional elements, compared as <c>std.mem.eql</c> does.</summary>
+    public static ErrUnion<Unit> expectEqualSlices<T>(ConstSlice<T?> expected, ConstSlice<T?> actual) where T : unmanaged =>
+        ZigMem.Eql<T?>(expected, actual) ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestExpectedEqualSlices);
 }

@@ -451,12 +451,22 @@ internal sealed partial class ZigLowering
             throw new IrUnsupportedException($"zig allocator `.dupe` expects (type, slice); got {c.Args.Count} argument(s)");
         }
         var elem = LowerType(c.Args[0]);
-        // At a `[]const T` sink, so C# infers Dupe's `T` from the argument (no Slice to ConstSlice step).
-        var src = LowerExprSink(c.Args[1], new CType.Slice(elem.WithQuals(TypeQual.Const)));
-        return new Call("ZigAlloc.Dupe", new List<CExpr> { AllocatorValue(c), src, OomLit() })
+        return new Call("ZigAlloc.Dupe", new List<CExpr> { AllocatorValue(c), ConstSliceArg(c.Args[1], elem), OomLit() })
         {
             Type = new CType.ErrorUnion(new CType.Slice(elem)),
         };
+    }
+
+    /// <summary>Lower an argument at a <c>[]const T</c> sink for a runtime helper whose C# type parameter is inferred from it
+    /// (<c>Dupe&lt;T&gt;(…, ConstSlice&lt;T&gt;)</c>). A <c>[]T</c> argument is converted by a cast: C# infers through no implicit
+    /// conversion (CS0411), so the argument has to be the ConstSlice already.</summary>
+    private CExpr ConstSliceArg(Item argument, CType elem)
+    {
+        var constSlice = new CType.Slice(elem.WithQuals(TypeQual.Const));
+        var lowered = LowerExprSink(argument, constSlice);
+        return lowered.Type.Unqualified is CType.Slice { Element.IsConst: false }
+            ? new Cast(constSlice, lowered) { Type = constSlice }
+            : lowered;
     }
 
     /// <summary>Lower <c>a.dupeSentinel(T, slice, s)</c> or <c>a.allocSentinel(T, n, s)</c> (a registry row; task #107): one
