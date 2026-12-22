@@ -304,7 +304,8 @@ internal sealed partial class ZigLowering
     /// <summary>Compare two TYPE operands at comptime, or null when either is not a type (so the caller
     /// keeps looking). Types compare by their resolved <see cref="CType"/> AND their declared integer
     /// width: dotcc widens <c>u21</c> and <c>u32</c> to the same C# <c>uint</c>, but they are different
-    /// types in zig, and <c>T == u32</c> must say so.</summary>
+    /// types in zig, and <c>T == u32</c> must say so. A pointer's size class and sentinel are compared the same way
+    /// (<see cref="SamePointerKind"/>).</summary>
     /// <summary>True when an expression is a member access or method call whose innermost base names a comptime
     /// aggregate the interpreter holds (<see cref="IrModule.ComptimeGlobals"/>): <c>cpu.has(…)</c>, <c>cpu.arch</c>; or the
     /// synthetic <c>builtin</c> module itself (<c>builtin.cpu.arch.endian()</c>).</summary>
@@ -366,8 +367,21 @@ internal sealed partial class ZigLowering
         // A side with no recorded width is its carrier's (an alias whose width was never tracked); comparing the raw null
         // against `u64`'s 64 had made `DT == u64` false for `const DT = if (…) u64 else u128;`, silently (task #77).
         static int? Carrier(CType t) => t.Unqualified is CType.Prim { Integer: true, Bytes: var bytes } ? bytes * 8 : null;
-        return lt.Unqualified.Equals(rt.Unqualified) && (lb ?? Carrier(lt)) == (rb ?? Carrier(rt));
+        return lt.Unqualified.Equals(rt.Unqualified) && (lb ?? Carrier(lt)) == (rb ?? Carrier(rt))
+            && SamePointerKind(left, lt, right, rt);
     }
+
+    /// <summary>Do two types of one lowered shape agree in what a <see cref="CType"/> does not say about a pointer or an
+    /// array: its size class (<c>*T</c>, <c>[*]T</c>, <c>[*c]T</c>) and its sentinel (<c>[*:0]T</c>, <c>[N:0]T</c>)? zig
+    /// tells all of them apart (GH #379). A side whose spelling is not known answers nothing, and matches.</summary>
+    private bool SamePointerKind(Item left, CType leftType, Item right, CType rightType)
+    {
+        if (leftType.Unqualified is not (CType.Pointer or CType.Array)) { return true; }
+        return Agree(PointerSizeOfTypeArg(left), PointerSizeOfTypeArg(right)) && Agree(SentinelOfTypeArg(left), SentinelOfTypeArg(right));
+
+        static bool Agree<T>(T? a, T? b) where T : class => a is null || b is null || a.Equals(b);
+    }
+
     /// <summary>True for the bare names <c>comptime_int</c> / <c>comptime_float</c> — zig's untyped
     /// compile-time number types, which dotcc never binds a type parameter to.</summary>
     private static bool IsComptimeNumberTypeName(Item item)

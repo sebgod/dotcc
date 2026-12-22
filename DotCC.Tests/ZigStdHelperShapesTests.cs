@@ -2933,10 +2933,10 @@ public sealed class ZigStdHelperShapesTests
         // pointer, so the class is read from the spelling (`&x`, a typed local, a parameter, a slice's `.ptr`) and each class
         // keys its own instance of a generic that reads it. zig returns 116.
         cs.ShouldContain("classify__p_S(S* p)");
-        cs.ShouldContain("classify__p_u8pm(byte* p)");
-        cs.ShouldContain("classify__p_u8pc(byte* p)");
+        cs.ShouldContain("classify__pc_u8pm(byte* p)");
+        cs.ShouldContain("classify__pc_u8pc(byte* p)");
         cs.ShouldContain("isOne__p_S(S* p)");
-        cs.ShouldContain("isOne__p_u8pm(byte* p)");
+        cs.ShouldContain("isOne__pc_u8pm(byte* p)");
     }
 
     [Fact]
@@ -4473,7 +4473,7 @@ public sealed class ZigStdHelperShapesTests
         // `@typeInfo(T).pointer.size` folds in a function body and in a reified struct's const; `*T` and `[*]T` lower to
         // one C pointer yet key distinct instances. zig returns 78.
         cs.ShouldContain("return (byte)(1 + 2 * 3 + 3 * 7 + kind__p_u16() + kind__p_u16_many() * 2);");
-        cs.ShouldContain("struct Kind__p_u8_many");
+        cs.ShouldContain("struct Kind__pc_u8_many");
     }
 
     [Fact]

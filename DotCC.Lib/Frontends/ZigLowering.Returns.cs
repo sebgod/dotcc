@@ -470,7 +470,7 @@ internal sealed partial class ZigLowering
         // task #195) is a `?usize` whose prong may be `null`, not the `usize` payload. Only an optional sink over the payload
         // widens it; any other declared type keeps the payload's (the binding coerces it as before).
         if (resultSink?.Unqualified is CType.Optional { Inner: var sinkInner }
-            && sinkInner.Unqualified.Equals(payload.Type.Unqualified)
+            && sinkInner.SameLayout(payload.Type)
             && arm.Content is Zig.SwitchExpr or Zig.LabeledBlock or Zig.LabeledSwitch)
         {
             payload = new Cast(resultSink, payload) { Type = resultSink };

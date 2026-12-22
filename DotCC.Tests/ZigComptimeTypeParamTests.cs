@@ -133,4 +133,51 @@ public sealed class ZigComptimeTypeParamTests
         cs.ShouldNotContain("unused__");    // no specialized instance
         cs.ShouldNotContain(" unused(");     // no template body either
     }
+
+    [Fact]
+    public void Types_that_differ_in_sentinel_pointer_size_or_const_key_their_own_instances()
+    {
+        // GH #379: `*const u8` and `*u8` had shared one instance, and a sentinel or a pointer size was not compared.
+        var cs = EmitZig("""
+            fn kind(comptime T: type) u8 {
+                return switch (T) {
+                    *u8 => 1,
+                    [*]u8 => 2,
+                    [*:0]u8 => 3,
+                    *const u8 => 4,
+                    []const u8 => 5,
+                    [:0]const u8 => 6,
+                    else => 9,
+                };
+            }
+            pub fn main() u8 {
+                const same: u8 = if ([:0]const u8 == []const u8 or *u8 == [*]u8 or [3:0]u8 == [3]u8) 100 else 7;
+                return same + kind(*u8) + kind([*]u8) + kind([*:0]u8) + kind(*const u8) + kind([]const u8) + kind([:0]const u8);
+            }
+            """);
+        cs.ShouldContain("same = 7;");
+        cs.ShouldMatch(@"byte kind__p_u8\(\)\s*\{\s*return 1;");
+        cs.ShouldMatch(@"byte kind__p_u8_many\(\)\s*\{\s*return 2;");
+        cs.ShouldMatch(@"byte kind__p_u8_many_s0\(\)\s*\{\s*return 3;");
+        cs.ShouldMatch(@"byte kind__pc_u8\(\)\s*\{\s*return 4;");
+        cs.ShouldMatch(@"byte kind__\w+\(\)\s*\{\s*return 5;");
+        cs.ShouldMatch(@"byte kind__\w+\(\)\s*\{\s*return 6;");
+    }
+
+    [Fact]
+    public void A_sentinel_slice_and_a_plain_one_share_a_capture_and_a_concatenation()
+    {
+        // GH #379: two types, whose common one is the plain slice. The capture binds the variant that has it.
+        var cs = EmitZig("""
+            const U = union(enum) { ended: [:0]const u8, plain: []const u8 };
+            const joined = [_][:0]const u8{"ab"} ++ [_][]const u8{"cde"};
+            fn len(u: U) usize {
+                switch (u) {
+                    .ended, .plain => |text| return text.len,
+                }
+            }
+            pub fn main() u8 { return @truncate(len(.{ .ended = "abc" }) + joined[1].len); }
+            """);
+        cs.ShouldContain("ConstSlice<byte> text = u.__payload.plain;");
+    }
 }

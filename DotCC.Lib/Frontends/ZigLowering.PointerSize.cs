@@ -106,6 +106,11 @@ internal sealed partial class ZigLowering
         _ => running,
     };
 
+    /// <summary>The type two values share when nothing but a slice's sentinel tells theirs apart (the elements of two arrays
+    /// joined by <c>++</c>, the payloads one capture stands for), or null when more does.</summary>
+    private static CType? CommonType(CType? left, CType? right)
+        => left is not null && right is not null && PeerSentinel(left, right) is var peer && PeerSentinel(right, peer).Equals(peer) ? peer : null;
+
     /// <summary>The whole allocation behind a slice, as real std's <c>mem.absorbSentinel</c> gives it to an allocator: a
     /// <c>[:s]T</c> owns its sentinel too, so it is the <c>[]T</c> one element longer; a plain slice is itself.</summary>
     private static CExpr AbsorbSentinel(CExpr slice) => slice.Type.Unqualified is CType.Slice { Sentinel: not null } type
