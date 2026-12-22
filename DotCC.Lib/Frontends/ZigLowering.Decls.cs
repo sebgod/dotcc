@@ -666,18 +666,6 @@ internal sealed partial class ZigLowering
     /// the type it lowers to (std.hash_map's <c>Metadata = packed struct { fingerprint: u7, used: u1 }</c>, one byte in
     /// zig, which <c>@bitCast</c>s to a <c>u8</c>): the backend packs a run of bit-fields into shared storage units, so
     /// the struct's size and bit positions match zig's for these byte-sized runs.</summary>
-    /// <summary>The byte count of <paramref name="count"/> elements of <paramref name="element"/>, as a <c>memcpy</c>
-    /// argument: a literal when the element's size is known here, else <c>count * sizeof(T)</c>. A struct element's size
-    /// is the C# compiler's to settle (<see cref="CType.Named"/> reports 0), so a literal would copy nothing (an array of
-    /// structs initialized from a tuple, <c>.rows = .{ .{ .a = 1 }, .{ .a = 3 } }</c>).</summary>
-    private static CExpr ElementBytes(CType element, long count)
-    {
-        var known = count * element.SizeOf;
-        if (known > 0 || count == 0) { return new LitInt(known.ToString(CultureInfo.InvariantCulture), known) { Type = CType.Int }; }
-        var size = new Cast(CType.Int, new SizeOfExpr(element.Unqualified) { Type = CType.ULong }) { Type = CType.Int };
-        return new Binary(BinOp.Mul, new LitInt(count.ToString(CultureInfo.InvariantCulture), count) { Type = CType.Int }, size) { Type = CType.Int };
-    }
-
     private StructField PackedAwareField(string name, Item typeAst, AggregateLayout layout)
     {
         var type = LowerType(typeAst);
@@ -1560,15 +1548,12 @@ internal sealed partial class ZigLowering
     /// required-field rule).</summary>
     private CExpr BuildStructInit(IReadOnlyList<Item> fieldInitItems, CType.Named named)
     {
-        // The impurity watermark BEFORE this literal: its own members' side effects move with it into the hoisted temp.
-        var savedImpure = _hoistImpureSeen;
         var members = new List<FieldInit>();
         var written = new HashSet<string>(System.StringComparer.Ordinal);
-        var arrayInits = new List<(string Name, CType.Array Type, Item Value)>();
         // A later field that hoists spills the earlier impure ones ahead of itself (task #195). Only when nothing impure
         // precedes the literal in its statement: then spilling reorders nothing.
         var outerSpill = _siblingSpill;
-        var spill = _hoist is { } spillBuffer && !savedImpure ? new SiblingSpillFrame(outerSpill, spillBuffer, members) : null;
+        var spill = _hoist is { } spillBuffer && !_hoistImpureSeen ? new SiblingSpillFrame(outerSpill, spillBuffer, members) : null;
         if (spill is not null) { _siblingSpill = spill; }
         try
         {
@@ -1581,16 +1566,11 @@ internal sealed partial class ZigLowering
                 written.Add(fname);   // set before the array check, so the defaults pass doesn't re-add it
                 // A zero-length array field (`.data = .{}`, task #197) has no storage to fill.
                 if (ftype.Unqualified is CType.Array { Count: 0 }) { continue; }
-                // An array field with a real value (task #78) is filled after the literal, below, when the position hoists.
-                if (ftype.Unqualified is CType.Array arrField && _hoist is not null && !IsZeroArrayValue(fi.Arg3))
-                {
-                    arrayInits.Add((fname, arrField, fi.Arg3));
-                    continue;
-                }
-                if (IsInlineArrayMember(named.Name, fname, ftype, fi.Arg3)) { continue; }
+                // C#'s zero-init is what an all-zero array field needs.
+                if (ftype.Unqualified is CType.Array && IsZeroArrayValue(fi.Arg3)) { continue; }
                 // Within the frame the watermark counts this field alone; an earlier field's impurity is held in the frame.
                 if (spill is not null) { _hoistImpureSeen = false; }
-                members.Add(new FieldInit(fname, ftype, LowerExprSink(fi.Arg3, ftype)));
+                members.Add(new FieldInit(fname, ftype, FieldValue(LowerExprSink(fi.Arg3, ftype), ftype)));
                 if (spill is not null && _hoistImpureSeen) { spill.ImpureUnspilled.Add(members.Count - 1); }
             }
         }
@@ -1613,8 +1593,8 @@ internal sealed partial class ZigLowering
                 if (written.Contains(f.Name)) { continue; }
                 if (owner._structFieldDefaults.TryGetValue((named.Name, f.Name), out var defItem))
                 {
-                    if (IsInlineArrayMember(named.Name, f.Name, f.Type, defItem)) { continue; }
-                    members.Add(new FieldInit(f.Name, f.Type, owner.LowerFieldDefault(named.Name, f.Type, defItem)));
+                    if (f.Type.Unqualified is CType.Array && IsZeroArrayValue(defItem)) { continue; }
+                    members.Add(new FieldInit(f.Name, f.Type, FieldValue(owner.LowerFieldDefault(named.Name, f.Type, defItem), f.Type)));
                 }
                 // A `@Struct`-built field's default is already a literal (task #93).
                 else if (owner._reifiedFieldDefaults.TryGetValue((named.Name, f.Name), out var reifiedDefault))
@@ -1623,30 +1603,17 @@ internal sealed partial class ZigLowering
                 }
             }
         }
-        var init = new StructInit(members) { Type = named };
-        if (arrayInits.Count == 0) { return init; }
-        // `Outer{ .arr = .{ 4, 5, 6 } }` (task #78): an array field is inline storage a C# object initializer cannot
-        // set, so the literal becomes a hoisted temp whose array fields are copied in after it, element bytes and all,
-        // and the expression is that temp. Each array value is evaluated after the other fields, in field order.
-        var pre = new List<CStmt>();
-        var temp = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = named });
-        pre.Add(new DeclStmt(new List<LocalDecl> { new(temp, init) }));
-        foreach (var (fname, ftype, valueItem) in arrayInits)
-        {
-            var value = LowerExprSink(valueItem, ftype);
-            var count = ftype.Count ?? throw new IrUnsupportedException($"struct '{named.Name}': field '{fname}' has no comptime length");
-            var dest = new Member(new VarRef(temp) { Type = named, IsLValue = true }, fname, false) { Type = ftype, IsLValue = true };
-            pre.Add(new ExprStmt(new Call("memcpy", new List<CExpr>
-            {
-                dest,
-                value,
-                ElementBytes(ftype.Element, count),
-            }) { Type = new CType.Pointer(CType.Void) }));
-        }
-        _hoistImpureSeen = savedImpure;
-        RequireHoistable("zig struct literal with an array field").AddRange(pre);
-        return new VarRef(temp) { Type = named };
+        return new StructInit(members) { Type = named };
     }
+
+    /// <summary>A lowered value as the one a struct literal gives a field of type <paramref name="fieldType"/>. An array
+    /// literal is the field's contents (<see cref="ArrayValue"/>), as in a C initializer; an array that lives somewhere is
+    /// copied from there. Either way the literal stays one expression, so a constant one can be static data (GH #374).</summary>
+    private static CExpr FieldValue(CExpr value, CType fieldType) => value switch
+    {
+        StackArray literal when fieldType.Unqualified is CType.Array => new ArrayValue(literal.Element, literal.Elems) { Type = fieldType },
+        _ => value,
+    };
 
     /// <summary>True for an array field value that C#'s zero-init already is: <c>undefined</c> or <c>@splat(0)</c>.</summary>
     private static bool IsZeroArrayValue(Item valueItem)
@@ -1664,33 +1631,6 @@ internal sealed partial class ZigLowering
         using var constContainer = EnterConstContainer(structName);
         using var container = EnterContainer(structName);
         return LowerExprSink(defaultItem, fieldType);
-    }
-
-    /// <summary>True when a struct-literal member targets an ARRAY field and must be DROPPED from the
-    /// initializer. An array field is INLINE storage — the C# backend renders it as a <c>fixed</c> buffer
-    /// (or an <c>[InlineArray]</c> wrapper), neither of which can be assigned inside an object
-    /// initializer: <c>new B { items = … }</c> is <b>CS1666</b> ("cannot use fixed size buffers contained
-    /// in unfixed expressions"), which dotcc used to emit silently — a bad emit, the worst failure class.
-    /// Zig's <c>undefined</c> asks for no particular contents, so the member is simply dropped and C#'s
-    /// zero-init stands (a zeroed over-approximation, exactly as for <c>var x: T = undefined</c>); an all-zero
-    /// <c>@splat(0)</c> is exactly that zero-init. Any
-    /// other value would need element-wise stores into a pinned buffer, which an initializer EXPRESSION
-    /// cannot express, so it is a precise loud cut naming the workaround.</summary>
-    private static bool IsInlineArrayMember(string structName, string fieldName, CType fieldType, Item valueItem)
-    {
-        if (fieldType.Unqualified is not CType.Array) { return false; }
-        if (valueItem.Content is Zig.UndefinedLit) { return true; }
-        // `@splat(0)` (std.Target.Cpu.Feature.Set's `empty = .{ .ints = @splat(0) }`): all zeros, which C#'s
-        // zero-init of the buffer already is.
-        if (valueItem.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var splatTok } splat && Tok(splatTok) == "@splat"
-            && Flatten(splat.Arg2) is [{ Content: Zig.IntLit { Arg0: var zeroTok } }] && Tok(zeroTok) == "0")
-        {
-            return true;
-        }
-        throw new IrUnsupportedException(
-            $"struct '{structName}': field '{fieldName}' is an array — inline array storage can't be "
-            + "initialized from a struct literal (only `undefined` can); build the value first and assign "
-            + $"the elements (`var v: {structName} = undefined; v.{fieldName}[0] = …;`)");
     }
 
     /// <summary>The field types of the runtime <c>AllocatorVTable</c> — Zig's

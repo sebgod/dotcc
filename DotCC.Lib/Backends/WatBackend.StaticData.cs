@@ -145,7 +145,7 @@ internal sealed partial class WatBackend
             case DefaultLit:
                 return true;
         }
-        if (IsAggregate(type)) { return false; }
+        if (IsAggregate(type) || type.Unqualified is CType.Array) { return false; }
         // The store's own instructions before the store itself (a pointer's widening to the
         // eight bytes it takes in memory), then the store's width.
         var store = StoreInstr(type).Split(' ');

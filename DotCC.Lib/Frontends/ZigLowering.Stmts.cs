@@ -340,8 +340,9 @@ internal sealed partial class ZigLowering
         e is VarRef or Member or DotCC.Ir.Index or CondExpr or Unary { Op: UnOp.Deref } || e is Paren p && IsArrayLvalue(p.Inner);
     /// <summary>Declare <paramref name="sym"/> as a fresh <c>[N]T</c> local and copy <paramref name="source"/>'s elements
     /// into it.</summary>
-    private static CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, long count, CExpr source)
+    private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, long count, CExpr source)
     {
+        _arrayCopySources[sym] = source;
         // A multi-dimensional array (`const plane = cube[1];` of a `[2][2][2]u8`, task #152) is one flat run: its storage
         // and its copy count the innermost elements.
         var flatCount = count * RowFlatCount(arr);
@@ -353,6 +354,9 @@ internal sealed partial class ZigLowering
             new ExprStmt(ArrayElementCopy(target, source, arr, count)),
         });
     }
+    /// <summary>The array each local that <see cref="ArrayValueCopyDecl"/> declared is a copy of: a <c>const</c> copy of a constant
+    /// is that constant's value (<see cref="StaticValue"/>).</summary>
+    private readonly Dictionary<Symbol, CExpr> _arrayCopySources = new();
     /// <summary>The innermost elements per outer element of <paramref name="arr"/>: 1 for a plain array, the row's flat
     /// count for a multi-dimensional one.</summary>
     private static long RowFlatCount(CType.Array arr) => arr.Element.Unqualified is CType.Array row ? FlatElementCount(row) : 1;
@@ -705,8 +709,8 @@ internal sealed partial class ZigLowering
         var local = Unparen(operand) is VarRef { Sym: { IsGlobal: false } s } ? s : null;
         if (local is not null && _constLocalStatics.TryGetValue(local, out var known)) { return new VarRef(known) { Type = known.Type, IsLValue = true }; }
         var value = local is null ? operand : _constLocalValues.GetValueOrDefault(local);
-        if (value is null || local is null && value is not (StackArray { Elems.Count: > 0 } or StructInit) || !IsStaticInitializer(value)
-            || ConstStatic($"{_modulePrefix ?? "root"}__anon{_ir.AnonStaticCount++}", value, [], local?.Type) is not { } sym)
+        if (value is null || local is null && value is not (StackArray { Elems.Count: > 0 } or StructInit) || StaticValue(value) is not { } constant
+            || ConstStatic($"{_modulePrefix ?? "root"}__anon{_ir.AnonStaticCount++}", constant, [], local?.Type) is not { } sym)
         {
             return operand;
         }
@@ -762,6 +766,77 @@ internal sealed partial class ZigLowering
         return new Unary(UnOp.AddrOf, global) { Type = new CType.Pointer(pointee) };
     }
 
+    /// <summary>The comptime-known data <paramref name="e"/> gives, as the initializer of a static, or null when it is not
+    /// known at compile time. A <c>const</c> it reads by value (<c>S{ .x = n, .k = table }</c>) is replaced by that const's own
+    /// value: a local is gone when the static is filled, and a root global may not be filled yet (GH #374).</summary>
+    private CExpr? StaticValue(CExpr e)
+    {
+        switch (e)
+        {
+            case VarRef { Sym.IsConstexpr: true } v:
+                return _ir.SpliceComptimeValue(new IrModule.CtInt(IsUnsignedInteger(v.Type) ? (ulong)v.Sym.ConstValue : v.Sym.ConstValue, v.Type));
+            case VarRef v when !_ir.ConstStatics.Contains(v.Sym) && ConstValue(v) is { } value:
+                return StaticValue(value);
+            case Ir.Index { Base: var row, Idx: LitInt { Value: { } k } } when ConstValue(row) is StackArray { Elems: var cells }
+                && row.Type.Unqualified is CType.Array { Element.Unqualified: not CType.Array } && k >= 0 && k < cells.Count:
+                return StaticValue(cells[(int)k]);
+            case Member { Arrow: false } field when ConstValue(field.Base) is StructInit whole:
+                return whole.Members.FirstOrDefault(m => m.Name == field.Field) is { } given ? StaticValue(given.Value) : null;
+            case StructInit si:
+            {
+                var members = new List<FieldInit>(si.Members.Count);
+                foreach (var m in si.Members)
+                {
+                    if (StaticValue(m.Value) is not { } value) { return null; }
+                    members.Add(m with { Value = FieldValue(value, m.FieldType) });
+                }
+                return si with { Members = members };
+            }
+            case StackArray sa:
+                return StaticValues(sa.Elems) is { } items ? sa with { Elems = items } : null;
+            case ArrayValue av:
+                return StaticValues(av.Elems) is { } contents ? av with { Elems = contents } : null;
+            case Paren p:
+                return StaticValue(p.Inner) is { } inner ? p with { Inner = inner } : null;
+            case Cast c:
+                return StaticValue(c.Operand) is { } operand ? c with { Operand = operand } : null;
+            case Unary { Op: UnOp.Neg or UnOp.BitNot or UnOp.LogNot } u:
+                return StaticValue(u.Operand) is { } of ? u with { Operand = of } : null;
+            case Binary b:
+                return StaticValue(b.Left) is { } left && StaticValue(b.Right) is { } right ? b with { Left = left, Right = right } : null;
+            default:
+                return IsStaticInitializer(e) ? e : null;
+        }
+    }
+
+    /// <summary><see cref="StaticValue"/> of each of <paramref name="elems"/>, or null when one has none.</summary>
+    private List<CExpr>? StaticValues(IReadOnlyList<CExpr> elems)
+    {
+        var values = new List<CExpr>(elems.Count);
+        foreach (var e in elems)
+        {
+            if (StaticValue(e) is not { } value) { return null; }
+            values.Add(value);
+        }
+        return values;
+    }
+
+    /// <summary>Is <paramref name="type"/> an unsigned integer?</summary>
+    private static bool IsUnsignedInteger(CType type) => type.Unqualified is CType.Prim { Integer: true, Signed: false };
+
+    /// <summary>The initializer of the <c>const</c> that <paramref name="e"/> names, or null: a local's, or a root global's
+    /// aggregate.</summary>
+    private CExpr? ConstValue(CExpr e) => Unparen(e) is not VarRef { Sym: var s } ? null
+        : _constLocalValues.GetValueOrDefault(s) ?? _ir.ConstGlobalInits.GetValueOrDefault(s) switch
+        {
+            PinnedArray { Elems: { } elems } table when s.Type.Unqualified is CType.Array => new StackArray(table.Element, elems) { Type = s.Type },
+            var init => init,
+        };
+
+    /// <summary>Is <paramref name="e"/> a struct literal that spells out an array, in a field of its own or of a nested
+    /// literal?</summary>
+    private static bool HoldsArrayLiteral(CExpr e) => e is StructInit si && si.Members.Any(m => m.Value is ArrayValue || HoldsArrayLiteral(m.Value));
+
     /// <summary>True when <paramref name="e"/> is comptime-known data a static initializer can hold: a
     /// literal, an enum constant, a function address, a default, the address of a static (or a slice over one), or a
     /// struct or array literal of those.</summary>
@@ -782,6 +857,7 @@ internal sealed partial class ZigLowering
         ComptimeFold { Resolved: { } r } => IsStaticInitializer(r),
         StructInit si => si.Members.All(m => IsStaticInitializer(m.Value)),
         StackArray sa => sa.Elems.All(IsStaticInitializer),
+        ArrayValue av => av.Elems.All(IsStaticInitializer),
         _ => false,
     };
     /// <summary>Lower an assignment statement <c>lhs = rhs;</c> (also a prong body <c>v =&gt; lhs = rhs</c>): a

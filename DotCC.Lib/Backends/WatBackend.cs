@@ -1521,7 +1521,8 @@ internal sealed partial class WatBackend
             case DefaultLit:
                 return;   // the storage is already zero
         }
-        if (IsAggregate(type))
+        // An array here is one that lives somewhere: its value is its address, as a struct's is.
+        if (IsAggregate(type) || type.Unqualified is CType.Array)
         {
             EmitCopyInto(() => EmitInitAddr(at), value, type);
             return;

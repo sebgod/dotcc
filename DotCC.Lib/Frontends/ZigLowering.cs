@@ -884,7 +884,7 @@ internal sealed partial class ZigLowering
             if (vc.rhs.Content is Zig.LabeledBlock)
             {
                 var qualifiedBlock = QualifyTypeName(name);
-                var (blockType, blockInit) = ComptimeLabeledBlockInit($"'{name}'", qualifiedBlock, vc.rhs, vc.typeItem is null ? null : sink);
+                var (blockType, blockInit) = ComptimeLabeledBlockInit($"'{name}'", vc.rhs, vc.typeItem is null ? null : sink);
                 var blockSym = _symbols.Declare(new Symbol
                 {
                     Name = qualifiedBlock + "__static", Kind = SymKind.Var, Type = blockType, Storage = Storage.Static, IsGlobal = true,
@@ -895,17 +895,17 @@ internal sealed partial class ZigLowering
                 return new VarRef(blockSym) { Type = blockType, IsLValue = true };
             }
             // Lowered under a fresh hoist of its own: this module's lowering has no statement in progress at a use site
-            // in another module. A value that needed statements first (std.base64's `standard = Codecs{ … }`, whose array
-            // fields are copied in after the literal, task #78) becomes a static global with a synthesized initializer.
+            // in another module. A value that needed statements first becomes a static global with a synthesized initializer.
             var (value, pre) = LowerConstValue(() => LowerExprSink(vc.rhs, sink));
             var qualified = QualifyTypeName(name);
             // An array LITERAL (std.fmt.float's `FLOAT64_POW5_INV_SPLIT: [326][2]u64 = .{ … }`) is one program-lifetime table,
             // as a root global is: it had been rebuilt as a `stackalloc` on every call of every function that read it. So is a
-            // struct whose fields take computing (`builtin.cpu`, whose feature set is a call), evaluated once as zig does. An
+            // struct with such a table in it (std.base64's `standard = Codecs{ … }`, task #78), and a struct whose fields take
+            // computing (`builtin.cpu`, whose feature set is a call), evaluated once as zig does. An
             // untyped `.{ … }` struct is left out: each reader gives it its type.
             var computedStruct = value is StructInit && !IsStaticInitializer(value)
                 && (vc.typeItem is not null || vc.rhs.Content is not (Zig.AnonStructInit or Zig.AnonStructInitEmpty));
-            if ((value is StackArray || computedStruct || pre.Count > 0) && ConstStatic(qualified, value, pre) is { } constSym)
+            if ((value is StackArray || HoldsArrayLiteral(value) || computedStruct || pre.Count > 0) && ConstStatic(qualified, value, pre) is { } constSym)
             {
                 _lazyConstStatics[name] = constSym;
                 return new VarRef(constSym) { Type = constSym.Type, IsLValue = true };
@@ -1935,7 +1935,7 @@ internal sealed partial class ZigLowering
         if (rhsItem.Content is Zig.LabeledBlock)
         {
             var (blockType, blockValue) = ComptimeLabeledBlockInit(
-                $"the global '{Tok(nameTok)}'", QualifyTypeName(Tok(nameTok)), rhsItem, typeItem is not null ? LowerType(typeItem) : null);
+                $"the global '{Tok(nameTok)}'", rhsItem, typeItem is not null ? LowerType(typeItem) : null);
             if (blockType.Unqualified is CType.Array blockArray)
             {
                 AddArrayGlobal(Tok(nameTok), blockArray, blockValue);
@@ -2223,7 +2223,7 @@ internal sealed partial class ZigLowering
                 if (_foldedContainerConsts.TryGetValue((container, name), out var foldedConst)) { return foldedConst; }
                 if (!_staticContainerConsts.TryGetValue((container, name), out var blockSym))
                 {
-                    var (blockType, blockInit) = ComptimeLabeledBlockInit($"'{container}.{name}'", $"{container}__{name}", rhs, sink);
+                    var (blockType, blockInit) = ComptimeLabeledBlockInit($"'{container}.{name}'", rhs, sink);
                     // A `comptime_int` (std.MultiArrayList's `const init_capacity: comptime_int = init: { … }`, task #108) is
                     // the literal itself, which meets a typed peer at that peer's width (`minimum +| (… + init_capacity)`
                     // stays a usize); a static would carry it at the 128-bit comptime width.
@@ -2271,7 +2271,7 @@ internal sealed partial class ZigLowering
     {
         var key = (labeled, _currentFnName);
         if (_comptimeBlockStatics.TryGetValue(key, out var memo)) { return new VarRef(memo) { Type = memo.Type, IsLValue = true }; }
-        var (type, init) = ComptimeLabeledBlockInit("a `comptime` block", "__ctblk" + _comptimeBlockStatics.Count, labeled, sink);
+        var (type, init) = ComptimeLabeledBlockInit("a `comptime` block", labeled, sink);
         if (init is not PinnedArray) { return init; }
         var sym = _symbols.Declare(new Symbol
         {
@@ -2289,10 +2289,8 @@ internal sealed partial class ZigLowering
     /// <c>const lookup_table = blk: { var table: [256]I = undefined; for (&amp;table, 0..) |*e, i| { … } break :blk table; };</c>).
     /// zig runs the block at compile time, so it is lowered into a throwaway scope, run by the comptime interpreter,
     /// and its value spliced back: a pinned array for a <c>[N]T</c> result, a literal otherwise. None of the block's
-    /// statements reach an emitted body. A block the interpreter cannot run is a loud cut that says why. A struct
-    /// with array fields (std.bit_set's <c>full</c>) is built by a synthesized <c>__init_</c><paramref name="initName"/>
-    /// that copies them in after the literal.</summary>
-    private (CType Type, CExpr Init) ComptimeLabeledBlockInit(string what, string initName, Item labeled, CType? declared)
+    /// statements reach an emitted body. A block the interpreter cannot run is a loud cut that says why.</summary>
+    private (CType Type, CExpr Init) ComptimeLabeledBlockInit(string what, Item labeled, CType? declared)
     {
         Symbol? result = null;
         CStmt lowered;
@@ -2332,26 +2330,7 @@ internal sealed partial class ZigLowering
             return (arrayType, _ir.SplicePinnedArray(array with { Element = arrayType.Element }) ?? throw Unspliceable());
         }
         if (_ir.SpliceComptimeValue(value) is { } spliced) { return (type, spliced); }
-        if (_ir.SpliceStructDeferringArrays(value) is not var (structInit, arrays) || type.Unqualified is not CType.Named)
-        {
-            throw Unspliceable();
-        }
-        Symbol temp;
-        _symbols.EnterScope();
-        try { temp = _symbols.Declare(new Symbol { Name = "__ctv", Kind = SymKind.Var, Type = type }); }
-        finally { _symbols.ExitScope(); }
-        var pre = new List<CStmt> { new DeclStmt(new List<LocalDecl> { new(temp, structInit) }) };
-        foreach (var (field, fieldArray, arrayValue) in arrays)
-        {
-            if (_ir.SplicePinnedArray(arrayValue with { Element = fieldArray.Element }) is not { Elems: { } cells } pinned) { throw Unspliceable(); }
-            pre.Add(new ExprStmt(new Call("memcpy", new List<CExpr>
-            {
-                new Member(new VarRef(temp) { Type = type, IsLValue = true }, field, false) { Type = fieldArray, IsLValue = true },
-                pinned,
-                ElementBytes(pinned.Element, cells.Count),
-            }) { Type = new CType.Pointer(CType.Void) }));
-        }
-        return (type, InitFunctionCall(initName, pre, new VarRef(temp) { Type = type }));
+        throw Unspliceable();
     }
 
     /// <summary>Tag a pass-1 function entry with the container it belongs to (null for a free

@@ -3352,7 +3352,7 @@ internal sealed partial class CSharpBackend
         {
             var m = si.Members[i];
             if (m.FieldType.Unqualified is CType.VoidType) { continue; }   // a `void` field has no storage (see the layout)
-            if (m.Value is ArrayValue) { continue; }   // an array member goes through the init helper below
+            if (m.FieldType.Unqualified is CType.Array) { continue; }   // an array member goes through the init helper below
             if (written++ > 0) { sb.Append(", "); }
             sb.Append(DotCC.EmitHelpers.Id(m.Name)).Append(" = ").Append(Coerced(m.Value, m.FieldType));
         }
@@ -3367,15 +3367,25 @@ internal sealed partial class CSharpBackend
         {
             throw new IrUnsupportedException("initialized flexible array member outside a static object");
         }
-        var arrays = si.Members.Where(m => m.Value is ArrayValue && FlatCount(m.FieldType) > 0).ToList();
+        var arrays = si.Members.Where(m => m.FieldType.Unqualified is CType.Array && FlatCount(m.FieldType) > 0).ToList();
         if (arrays.Count == 0) { return obj; }
         if (si.Type.Unqualified is CType.Named named) { _arrayInitTypes.Add(named.Name); }
-        var spans = arrays.Select(m =>
-        {
-            var av = (ArrayValue)m.Value;
-            return $"{DotCC.EmitHelpers.Id(m.Name)}: [{string.Join(", ", av.Elems.Select(e => ArrayMemberElem(e, av.Element)))}]";
-        });
+        var spans = arrays.Select(m => $"{DotCC.EmitHelpers.Id(m.Name)}: {ArrayMemberSpan(m)}");
         return $"{Cs(si.Type)}.{ArrayInitHelper}({obj}, {string.Join(", ", spans)})";
+    }
+
+    /// <summary>The contents an array member is given, as the span its init helper copies in: the elements of an
+    /// <see cref="ArrayValue"/>, or, for an array that lives somewhere (zig copies one by value, <c>.k = table</c>), a view
+    /// of its storage.</summary>
+    private string ArrayMemberSpan(FieldInit member)
+    {
+        if (member.Value is ArrayValue av)
+        {
+            return $"[{string.Join(", ", av.Elems.Select(e => ArrayMemberElem(e, av.Element)))}]";
+        }
+        var flat = ((CType.Array)member.FieldType.Unqualified).FlatElement;
+        var elem = IsPointerType(flat) ? "nint" : Cs(flat);
+        return $"new System.ReadOnlySpan<{elem}>({Expr(member.Value)}, {FlatCount(member.FieldType)})";
     }
 
     /// <summary>The runtime's <c>terminator</c> argument for a slice that owns an element past its length.</summary>
@@ -3514,6 +3524,12 @@ internal sealed partial class CSharpBackend
                         if (e is StructInit esi) { StoreMembers(stores, $"{slot}[{i}].", esi); }
                         else if (!IsZeroStore(e)) { stores.Add($"{slot}[{i}] = {StaticInit(e, av.Element)};"); }
                     }
+                    break;
+                // An array that lives somewhere (a zig constant's static), copied as `ArrayMemberSpan` copies one.
+                case var source when m.FieldType.Unqualified is CType.Array { FlatElement: var cell }:
+                    var cellCs = Cs(cell);
+                    var into = IsFixedBufferType(cellCs) ? at : $"&{at}";
+                    stores.Add($"System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned({into}, {StaticInit(source, source.Type)}, {FlatCount(m.FieldType)} * (uint)sizeof({cellCs}));");
                     break;
                 default:
                     if (!IsZeroStore(m.Value)) { stores.Add($"{at} = {StaticInit(m.Value, m.FieldType)};"); }

@@ -220,7 +220,9 @@ public sealed record StructInit(IReadOnlyList<FieldInit> Members) : CExpr;
 /// <see cref="Element"/> type; the rest of the member zero-fills. Its
 /// <see cref="CExpr.Type"/> is the member's array type. An array member is inline
 /// storage the backend can't assign in an object initializer, so it renders through
-/// the struct's init helper rather than as a value of its own.</summary>
+/// the struct's init helper rather than as a value of its own. A zig literal may also
+/// give the member an array that lives somewhere, an ordinary expression of array type,
+/// whose elements the helper copies.</summary>
 public sealed record ArrayValue(CType Element, IReadOnlyList<CExpr> Elems) : CExpr;
 
 /// <summary>One member of a <see cref="StructInit"/>: the field name, its
