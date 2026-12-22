@@ -98,18 +98,14 @@ internal sealed partial class ZigLowering
         var rIsArr = TryArrayOperand(rightItem, out var rElem, out var rItems);
         if (lIsArr && rIsArr)
         {
-            var elem = lElem ?? rElem;
-            if (elem is null)
+            if ((lElem ?? rElem) is not { } known)
             {
                 throw new IrUnsupportedException(
                     "zig `a ++ b`: both operands are untyped anon `.{…}` — the common element/tuple type needs the "
                     + "comptime aggregate engine (road-to-zig-std S5); give one operand an explicit `[_]T{…}` type");
             }
-            if (lElem is not null && rElem is not null && !lElem.Equals(rElem))
-            {
-                throw new IrUnsupportedException(
-                    $"zig `a ++ b`: array element types differ ({lElem.Describe()} vs {rElem.Describe()})");
-            }
+            var elem = CommonType(lElem ?? known, rElem ?? known) ?? throw new IrUnsupportedException(
+                $"zig `a ++ b`: array element types differ ({lElem?.Describe()} vs {rElem?.Describe()})");
             var merged = new List<Item>(lItems.Count + rItems.Count);
             merged.AddRange(lItems);
             merged.AddRange(rItems);
@@ -125,7 +121,7 @@ internal sealed partial class ZigLowering
             catch (IrUnsupportedException) { leftProbe = null; }
         }
         if (leftProbe?.Unqualified is CType.Array { Count: int ln } la && rightProbe?.Unqualified is CType.Array { Count: int rn } ra
-            && la.Element.Equals(ra.Element) && ln + rn <= MaxRepeat)
+            && CommonType(la.Element, ra.Element) is { } element && ln + rn <= MaxRepeat)
         {
             var left = LowerExpr(leftItem);
             var right = LowerExpr(rightItem);
@@ -136,9 +132,9 @@ internal sealed partial class ZigLowering
             IEnumerable<CExpr> Elems(CExpr arr, int n) => arr is StackArray sa
                 ? sa.Elems
                 : Enumerable.Range(0, n).Select(k => (CExpr)new DotCC.Ir.Index(arr,
-                    new LitInt(k.ToString(System.Globalization.CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = la.Element });
+                    new LitInt(k.ToString(System.Globalization.CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = element });
             var joined = Elems(left, ln).Concat(Elems(right, rn)).ToList();
-            return new StackArray(la.Element, joined) { Type = new CType.Array(la.Element, ln + rn) };
+            return new StackArray(element, joined) { Type = new CType.Array(element, ln + rn) };
         }
         throw new IrUnsupportedException(
             "zig `a ++ b`: only string / array-literal concatenation (incl. a `const` bound to a comptime string/array, "

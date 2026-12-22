@@ -61,6 +61,23 @@ public abstract record CType
     /// <summary>Drop all qualifiers (the unqualified shape, for comparisons/casts).</summary>
     public CType Unqualified => Quals == TypeQual.None ? this : this with { Quals = TypeQual.None };
 
+    /// <summary>Is a value of this type one of <paramref name="other"/> as it stands? The types are equal up to qualifiers
+    /// and the sentinels of slices, which change the type and not the value.</summary>
+    public bool SameLayout(CType other) => Unterminated(this).Equals(Unterminated(other));
+
+    /// <summary>This type without qualifiers of its own, and without the sentinel of any slice it is or holds.</summary>
+    private static CType Unterminated(CType type) => type.Unqualified switch
+    {
+        Slice s => new Slice(Kept(s.Element)),
+        Optional o => new Optional(Kept(o.Inner)),
+        Array a => new Array(Kept(a.Element), a.Count),
+        Pointer p => new Pointer(Kept(p.Pointee)),
+        var other => other,
+    };
+
+    /// <summary><see cref="Unterminated"/>, with the qualifiers <paramref name="part"/> has.</summary>
+    private static CType Kept(CType part) => Unterminated(part).WithQuals(part.Quals);
+
     /// <summary>A human-readable source-C spelling of this type, for diagnostics.
     /// Target-neutral — built from the type's own canonical names, NOT from any
     /// output-language projection (that is the backend's <see cref="ITarget.RenderType"/>).</summary>
@@ -324,16 +341,10 @@ public abstract record CType
         public override int SizeOf => 16;
 
         /// <summary>The terminator of a <c>[:s]T</c>, which is one element past the <c>len</c>; null for a plain
-        /// <c>[]T</c>. The representation is the same, so it takes no part in equality and a <c>[:0]T</c> coerces to a
-        /// <c>[]T</c> as it is. What it decides is how much memory the slice owns: an allocator is given
-        /// <c>len + 1</c> elements back (GH #138).</summary>
+        /// <c>[]T</c>. The representation is the same, so a <c>[:0]T</c> coerces to a <c>[]T</c> as it is (<see
+        /// cref="SameLayout"/>), but they are two types (GH #379), and it decides how much memory the slice owns: an
+        /// allocator is given <c>len + 1</c> elements back (GH #138).</summary>
         public SliceSentinel? Sentinel { get; init; }
-
-        /// <inheritdoc/>
-        public bool Equals(Slice? other) => base.Equals(other) && Element.Equals(other.Element);
-
-        /// <inheritdoc/>
-        public override int GetHashCode() => System.HashCode.Combine(base.GetHashCode(), Element);
     }
 
     /// <summary>A sentinel-terminated slice's terminator: its value, or null for one that is not an integer

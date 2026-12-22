@@ -1220,7 +1220,7 @@ internal sealed partial class ZigLowering
 
     /// <summary>Mangle a resolved comptime TYPE argument into an identifier-safe, structurally-unique
     /// token for the instance name (wall-plan W3b) — <c>i32</c>/<c>u32</c>/<c>f64</c>/<c>bool</c> for
-    /// primitives, the type name for a container/enum, <c>p_&lt;pointee&gt;</c> for a pointer, and a
+    /// primitives, the type name for a container/enum, <c>p_&lt;pointee&gt;</c> for a pointer (<c>pc_</c> to const), and a
     /// sanitized <see cref="CType.Describe"/> as a catch-all. Keyed by the RESOLVED type (not the source
     /// spelling), so an alias for <c>i32</c> and <c>i32</c> itself key the same instance.</summary>
     private static string MangleType(CType t)
@@ -1235,7 +1235,7 @@ internal sealed partial class ZigLowering
             CType.VoidType => "void",
             CType.Named n => n.Name,
             CType.Enum e => e.Name,
-            CType.Pointer ptr => "p_" + MangleType(ptr.Pointee),
+            CType.Pointer ptr => (ptr.Pointee.IsConst ? "pc_" : "p_") + MangleType(ptr.Pointee),   // `*const T` is not `*T`
             CType.Slice { Sentinel: { } end } s => MangleType(s with { Sentinel = null }) + SentinelMangle(new ZigSentinel(true, end.Value)),
             CType.Vector v => "v" + v.Count.ToString(CultureInfo.InvariantCulture) + "_" + MangleType(v.Element),
             _ => SanitizeIdent(t.Describe()),

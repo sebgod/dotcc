@@ -11004,6 +11004,79 @@ public sealed class ZigOracleTests
                 return @as(u8, @intCast(z.x)) + I.cb(&q, 1, 2, 30) + v({}, {}, 3) + one(9) + dis(1, 2);
             }
             """, 42, "" },
+        // GH #379: a type is told from the same type with a sentinel, another pointer size or a const pointee, by `==`, by
+        // a type switch and as the key of a generic instance.
+        new object[] { "pointer_and_sentinel_types_are_distinct", """
+            const std = @import("std");
+            fn kind(comptime T: type) u8 {
+                return switch (T) {
+                    *u8 => 1,
+                    [*]u8 => 2,
+                    [*:0]u8 => 3,
+                    *const u8 => 4,
+                    [*]const u8 => 5,
+                    ?[]const u8 => 6,
+                    ?[:0]const u8 => 7,
+                    []const u8 => 8,
+                    [:0]const u8 => 9,
+                    else => 0,
+                };
+            }
+            fn same(comptime T: type, comptime U: type) bool {
+                return T == U;
+            }
+            fn as(comptime T: type, x: T) T {
+                return x;
+            }
+            pub fn main() void {
+                const z: [:0]const u8 = "hey";
+                const s: []const u8 = z;
+                const o: ?[]const u8 = z;
+                std.debug.print("{} {} {} {} {}\n", .{ *u8 == [*]u8, [*:0]u8 == [*]u8, ?[:0]u8 == ?[]u8, *const u8 == *u8, [:0]const u8 == []const u8 });
+                std.debug.print("{} {} {} {}\n", .{ [:0]u8 == [:1]u8, [3:0]u8 == [3]u8, []const [:0]const u8 == []const []const u8, []u8 == []const u8 });
+                std.debug.print("{} {} {} {}\n", .{ [:0]u8 == [:0]u8, [*:0]const u8 == [*:0]const u8, [3:0]u8 == [3:0]u8, ?*u8 == ?*u8 });
+                std.debug.print("{} {} {} {} {} {} {}\n", .{ kind(*u8), kind([*]u8), kind([*:0]u8), kind(*const u8), kind([*]const u8), kind(?[]const u8), kind(?[:0]const u8) });
+                std.debug.print("{} {} {} {} {}\n", .{ kind(@TypeOf(z)), kind(@TypeOf(s)), same(@TypeOf(z), []const u8), same(@TypeOf(s), []const u8), same(*u8, *const u8) });
+                const list = [_][]const u8{ z, "b" };
+                var n: usize = 0;
+                for (list) |q| n += q.len;
+                const c = if (n > 3) z else s;
+                const w = switch (n) {
+                    4 => z,
+                    else => s,
+                };
+                std.debug.print("{} {} {} {} {s} {s}\n", .{ o.?.len, n, c.len, w.len, as([]const u8, z), as([:0]const u8, z) });
+            }
+            """, 0, "false false false false false\nfalse false false false\ntrue true true true\n1 2 3 4 5 6 7\n9 8 false true false\n3 4 3 3 hey hey" },
+        // GH #379: a slice with a sentinel and one without are two types, and still share a capture and a `++`, whose type
+        // is the plain slice.
+        new object[] { "sentinel_and_plain_slices_meet", """
+            const std = @import("std");
+            const U = union(enum) { a: []const u8, b: [:0]const u8, c: u8 };
+            fn len(u: U) usize {
+                switch (u) {
+                    .b, .a => |s| return s.len,
+                    .c => |n| return n,
+                }
+            }
+            fn value(u: U) usize {
+                return switch (u) {
+                    .a, .b => |s| s.len * 10,
+                    .c => |n| n,
+                };
+            }
+            const ended_one: [:0]const u8 = "zed";
+            const plain_one: []const u8 = "ess!";
+            const plain = [_][]const u8{plain_one};
+            const ended = [_][:0]const u8{ended_one};
+            const literals = [_][:0]const u8{ended_one} ++ [_][]const u8{plain_one};
+            const values = ended ++ plain;
+            pub fn main() void {
+                std.debug.print("{} {} {}\n", .{ len(.{ .a = "ab" }), len(.{ .b = "abc" }), len(.{ .c = 9 }) });
+                std.debug.print("{} {} {}\n", .{ value(.{ .a = "ab" }), value(.{ .b = "abc" }), value(.{ .c = 9 }) });
+                std.debug.print("{} {s} {s}\n", .{ @TypeOf(values[0]) == []const u8, literals[0], values[1] });
+            }
+            """, 0, "2 3 9\n20 30 9\ntrue zed ess!" },
         // GH #130: optionals as slice elements, in every place a slice of them comes from.
         new object[] { "optional_slice_elements", """
             const std = @import("std");

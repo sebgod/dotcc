@@ -1457,7 +1457,7 @@ internal sealed partial class ZigLowering
                 // per element, so only a pure one, and the length must be the row's.
                 if (row is SliceNew { Ptr: var rowPtr, Len: var rowLen, Element: var rowElem }
                     && _ir.ConstEval(rowLen) == rowCount && IsPureRowPointer(rowPtr)
-                    && (rowElem.Unqualified.Equals(arr.FlatElement.Unqualified)
+                    && (rowElem.SameLayout(arr.FlatElement)
                         // A string literal's bytes are C `char`, a `u8` row's `unsigned char`: both are a C# `byte`.
                         || rowElem.Unqualified is CType.Prim { Integer: true, Bytes: 1 } && arr.FlatElement.Unqualified is CType.Prim { Integer: true, Bytes: 1 }))
                 {
@@ -2159,7 +2159,7 @@ internal sealed partial class ZigLowering
                 // element pointer), C's array decay. `&arr` would instead be a pointer to that pointer.
                 if (sink?.Unqualified is CType.Pointer { Pointee: var sinkElem }
                     && PointedArray(lowered) is ({ } arrOperand, { Element: var arrElem })
-                    && arrElem.Unqualified.Equals(sinkElem.Unqualified))
+                    && arrElem.SameLayout(sinkElem))
                 {
                     return arrOperand;
                 }
@@ -2287,7 +2287,7 @@ internal sealed partial class ZigLowering
         // `&copy` of a slice's array copy (see the `.*` lowering): the slice itself.
         if (value is Unary { Op: UnOp.AddrOf, Operand: { Type: var copyType } copy }
             && copyType.Unqualified is CType.Slice copySlice
-            && copySlice.Element.Unqualified.Equals(sliceType.Element.Unqualified))
+            && copySlice.Element.SameLayout(sliceType.Element))
         {
             return copy;
         }

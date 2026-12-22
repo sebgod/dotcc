@@ -560,8 +560,9 @@ internal sealed partial class ZigLowering
     }
     /// <summary>The payload <c>.variant</c> a tagged-union capture prong binds. A single-variant prong
     /// (<c>.a =&gt; |x|</c>) returns that variant. A MULTI-variant capture prong (<c>.a, .b =&gt; |x|</c>,
-    /// Milestone Z) is allowed only when every listed variant shares the SAME payload type — then the
-    /// FIRST variant's payload field is bound: in the explicit-layout payload union every variant
+    /// Milestone Z) is allowed only when every listed variant shares the SAME payload type, slices with and without a
+    /// sentinel counting as the plain slice they have in common. Then the FIRST variant of that type is
+    /// bound: in the explicit-layout payload union every variant
     /// overlaps at offset 0, so reading one (the field of the same type) aliases whichever variant
     /// actually matched. An <c>else</c>, an unknown variant, or variants with differing payload types is
     /// rejected (a capture binds to one <c>|x|</c>, so one payload type).</summary>
@@ -589,20 +590,18 @@ internal sealed partial class ZigLowering
             variants.Add(name);
         }
         // A multi-variant capture binds to a single `|x|`, so every listed variant must carry the
-        // same payload type. The first variant's payload field aliases the rest (all at offset 0).
+        // same payload type. One variant's payload field aliases the rest (all at offset 0).
         var first = variants[0];
-        var firstType = info.Variants[first];
+        if (variants.Count == 1) { return first; }
+        var shared = info.Variants[first]?.Unqualified;
         for (var i = 1; i < variants.Count; i++)
         {
-            var ti = info.Variants[variants[i]];
-            if (firstType is null || ti is null || !firstType.Unqualified.Equals(ti.Unqualified))
-            {
-                throw new IrUnsupportedException(
-                    $"a multi-variant capture prong `.{first}, .{variants[i]} => |{captureName}|` requires every " +
-                    "listed variant to share the same payload type");
-            }
+            shared = CommonType(shared, info.Variants[variants[i]]?.Unqualified) ?? throw new IrUnsupportedException(
+                $"a multi-variant capture prong `.{first}, .{variants[i]} => |{captureName}|` requires every " +
+                "listed variant to share the same payload type");
         }
-        return first;
+        return variants.Find(v => shared is not null && shared.Equals(info.Variants[v]?.Unqualified)) ?? throw new IrUnsupportedException(
+            $"a multi-variant capture prong `.{first}, … => |{captureName}|` over slices with different sentinels is not supported");
     }
     /// <summary>Lower a prong's case values to switch labels: <c>else</c> → the single null
     /// (default) label; otherwise each comma-separated element → one label, lowered against the
