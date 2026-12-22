@@ -714,7 +714,7 @@ internal sealed partial class ZigLowering
         {
             return null;
         }
-        using var seeds = EnterReifiedSeeds(container);
+        using var seeds = EnterMemberScope(container);
         using var scope = EnterContainer(container);
         var fn = TryResolveComptimeFnValue(entry.rhs, this)?.Fn;
         _containerFnConsts[(container, name)] = fn;
@@ -830,7 +830,7 @@ internal sealed partial class ZigLowering
             // Spelled `std.ArrayList(u8)` or through an alias (`const ArrayList = std.ArrayList;` in Writer.zig): either way
             // the std root module this unit imports.
             if (methodName != "init"
-                && _imports.FirstOrDefault(kv => kv.Value == "std").Key is { } stdName
+                && _imports.NameOf("std") is { } stdName
                 && ResolveImport(stdName) is { Lowering: { } listNav }
                 && listNav.TryEvalExportedTypeReturningCall("ArrayList", Flatten(mca.Arg2), caller: this) is { Type: var realList }
                 && ContainerTypeName(realList) is { } realListName)

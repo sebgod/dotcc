@@ -55,15 +55,16 @@ internal sealed partial class ZigLowering
     /// path, or the absolute <c>std.zig</c> path for <c>@import("std")</c>), recorded WITHOUT resolving —
     /// so std.zig's 66 re-exports don't fan out at prepare time. The target module is resolved + prepared
     /// LAZILY on first navigation/use (<see cref="ResolveImport"/>). Road-to-zig-std S1/S2.</summary>
-    private readonly Dictionary<string, string> _importSpecs = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<string> _importSpecs;
 
     /// <summary>Names this module declares as <c>extern var</c> (data a linked library defines). dotcc binds
     /// no extern data, so the declaration is inert and only a reference to one is rejected, by name.</summary>
     private readonly HashSet<string> _externVars = new(System.StringComparer.Ordinal);
 
-    /// <summary>Memo of a bound import name → the resolved+prepared <see cref="ZigModule"/> (populated by
+    /// <summary>Memo of an import spec → the resolved+prepared <see cref="ZigModule"/> (populated by
     /// <see cref="ResolveImport"/> on first use), so <c>X.func(…)</c> / a <c>X.sub</c> navigation resolves
-    /// the module without re-loading.</summary>
+    /// the module without re-loading. By spec, not by the bound name: two functions may each have a
+    /// <c>const util = @import("…");</c> of their own.</summary>
     private readonly Dictionary<string, ZigModule> _importModules = new(System.StringComparer.Ordinal);
 
     /// <summary>Resolve an import bound in THIS unit by <paramref name="name"/> to its module, loading +
@@ -71,8 +72,8 @@ internal sealed partial class ZigLowering
     /// bound file import (e.g. an unconfigured <c>std</c>, or a plain value const).</summary>
     internal ZigModule? ResolveImport(string name)
     {
-        if (_importModules.TryGetValue(name, out var existing)) { return existing; }
         if (!_importSpecs.TryGetValue(name, out var spec) || _moduleGraph is null) { return null; }
+        if (_importModules.TryGetValue(spec, out var existing)) { return existing; }
         // A SYNTHETIC module (`builtin` / `root` — road-to-zig-std S3): generated as Zig source and
         // prepared exactly like a file module, so navigation into it needs no second rule. Checked
         // BEFORE the importer-directory requirement below — a generated module has no directory to
@@ -80,7 +81,7 @@ internal sealed partial class ZigLowering
         if (ZigSyntheticModules.IsSyntheticSpec(spec) && _moduleGraph.LoadSynthetic(spec) is { } synth)
         {
             EnsureModulePrepared(synth);
-            _importModules[name] = synth;
+            _importModules[spec] = synth;
             return synth;
         }
         if (_importerDir is not null)
@@ -95,7 +96,7 @@ internal sealed partial class ZigLowering
             }
             var mod = _moduleGraph.Load(spec, _importerDir);
             EnsureModulePrepared(mod);
-            _importModules[name] = mod;
+            _importModules[spec] = mod;
             return mod;
         }
         return null;
@@ -196,7 +197,7 @@ internal sealed partial class ZigLowering
     private ZigModule? ResolveInlineImport(string spec)
     {
         var name = "@import:" + spec;
-        _importSpecs.TryAdd(name, spec);
+        _importSpecs.BindAtFileScope(name, spec);
         return ResolveImport(name);
     }
 
@@ -383,7 +384,7 @@ internal sealed partial class ZigLowering
     {
         type = CType.Int;
         if (!_deferredTypeCalls.Remove(name, out var rhs) || !TryTypeAliasRhs(rhs, out type)) { return false; }
-        _typeAliases[name] = type;
+        _typeAliases.BindAtFileScope(name, type);
         SetDeclaredIntBits(name, DeclaredBitsOfTypeArg(rhs));
         SetDeclaredPtrSize(name, type.Unqualified is CType.Pointer ? PointerSizeOfTypeArg(rhs) : null);
         return true;
@@ -958,7 +959,7 @@ internal sealed partial class ZigLowering
     /// module does not fan out into every module it aliases). A type position that names one resolves it
     /// on demand (<see cref="TryResolveModuleTypeAlias"/>): when the path lands on a file-as-struct module,
     /// the name is that module's type.</summary>
-    private readonly Dictionary<string, Item> _moduleAliasPaths = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<Item> _moduleAliasPaths;
 
     /// <summary>Each TOP-LEVEL <c>const NAME = &lt;name or dotted path&gt;;</c> → its RHS, unresolved: a
     /// candidate DECLARATION alias (road-to-zig-std G3/G5). std re-exports constantly, 633 times in the
@@ -966,7 +967,7 @@ internal sealed partial class ZigLowering
     /// <c>pub const AutoHashMap = hash_map.AutoHashMap;</c> in <c>std.zig</c>. A lookup of NAME that finds no
     /// declaration of its own follows the RHS (<see cref="ResolveExportedDecl"/>); recording resolves
     /// nothing, so preparing a module never fans out into what it re-exports. Top-level only, unlike the
-    /// function-flat comptime maps, so a body's <c>const y = x;</c> can never pose as a re-export.</summary>
+    /// comptime name facts, so a body's <c>const y = x;</c> can never pose as a re-export.</summary>
     private readonly Dictionary<string, Item> _declAliases = new(System.StringComparer.Ordinal);
 
     /// <summary>How many re-export hops a lookup follows before giving up: std's deepest chain is two
@@ -1096,7 +1097,9 @@ internal sealed partial class ZigLowering
             // Or a NESTED type further down (`const CpuModel = std.Target.Cpu.Model;` in std/Target/x86.zig).
             ?? (module is null && path is { Content: Zig.Field } ? TryResolveModuleNestedType(path)?.Type : null);
         if (fileType is null) { return false; }
-        _typeAliases[name] = fileType;
+        // A function's own path binds for as long as the path itself does.
+        if (_moduleAliasPaths.IsLocal(name) || _importSpecs.IsLocal(name)) { _typeAliases.Bind(name, fileType); }
+        else { _typeAliases.BindAtFileScope(name, fileType); }
         type = fileType;
         return true;
     }
@@ -1147,11 +1150,10 @@ internal sealed partial class ZigLowering
     /// side effect of <see cref="TryComptimeConstBinding"/> (the runtime decl still emits, so a runtime
     /// use of the name is unaffected); consulted by <see cref="EvalComptimeValue"/> so a comptime context
     /// — today only a <c>++</c>/<c>**</c> operand or repeat count — resolves the name to its literal and
-    /// folds (<c>const p = "a"; const m = p ++ "b";</c>, <c>const n = 3; const r = s ** n;</c>). Keyed by
-    /// NAME (function-flat, like <see cref="_typeAliases"/> — the W1 leniency); a later re-binding
-    /// overwrites, which matches the sequential monomorphization drain. Scalar/string only in V1 — an
+    /// folds (<c>const p = "a"; const m = p ++ "b";</c>, <c>const n = 3; const r = s ** n;</c>). Scoped
+    /// like the <c>const</c> it comes from (<see cref="ZigNameFacts{T}"/>). Scalar/string only in V1 — an
     /// aggregate (array/struct) comptime value is the next S5 sub-brick.</summary>
-    private readonly Dictionary<string, CExpr> _comptimeValues = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<CExpr> _comptimeValues;
 
     /// <summary>The comptime ARRAY value of each <c>const</c> bound to a typed array literal
     /// (<c>const a = [_]u8{1,2};</c> — road-to-zig-std S5) — stored as its RAW element-type item + raw
@@ -1160,18 +1162,8 @@ internal sealed partial class ZigLowering
     /// <see cref="BuildArrayInit"/> at the merged extent exactly like a direct <c>[_]T{…}</c> operand —
     /// preserving every element form (char/enum-lit/nested) that <see cref="LowerArrayElems"/> handles.
     /// Separate from <see cref="_comptimeValues"/> (scalar/string) because the array fold works on raw
-    /// AST items, not a lowered <see cref="StackArray"/>. Name-keyed, same leniency.</summary>
-    private readonly Dictionary<string, (Item ElemTypeItem, IReadOnlyList<Item> Items)> _comptimeArrayConsts = new(System.StringComparer.Ordinal);
-
-    /// <summary>Alias-name → previous <see cref="_typeAliases"/> binding shadowed by a comptime-TYPE
-    /// parameter seed while lowering a generic instance's signature / body (wall-plan W3b), restored so
-    /// a type param <c>T ↦ i32</c> does not leak into the next drained instance / a sibling function,
-    /// and a nested instantiation whose type param shares the name <c>T</c> does not clobber the outer
-    /// one. The proven W2 shadow pattern (<see cref="_localContainerShadows"/>), applied to the
-    /// function-flat type-alias map; reset per body / per instantiation signature. Carries the
-    /// previous <see cref="_declaredIntBits"/> entry too, so the declared width that rides alongside
-    /// a type binding is saved and restored in lockstep with the binding itself.</summary>
-    private readonly List<(string Name, CType? Prev, int? PrevBits)> _typeAliasShadows = new();
+    /// AST items, not a lowered <see cref="StackArray"/>. Scoped the same way.</summary>
+    private readonly ZigNameFacts<(Item ElemTypeItem, IReadOnlyList<Item> Items)> _comptimeArrayConsts;
 
     /// <summary>Per container name, each <c>const Self = @This();</c> alias → the container's own
     /// type. A container-scoped self alias is the ubiquitous Zig idiom for naming the receiver type
@@ -1307,9 +1299,8 @@ internal sealed partial class ZigLowering
     /// @import("std");</c> → the module string (<c>"std"</c>). Comptime — no runtime decl is
     /// emitted; the alias roots a dotted-path resolution (<see cref="TryResolveStdPath"/>) so
     /// <c>X.heap.page_allocator</c> / <c>X.mem.Allocator</c> resolve. Only <c>"std"</c> is
-    /// modeled; any other module errors. Function-flat (no nested-scope shadowing), like the
-    /// self-alias / container-const tracking.</summary>
-    private readonly Dictionary<string, string> _imports = new(System.StringComparer.Ordinal);
+    /// modeled; any other module errors.</summary>
+    private readonly ZigNameFacts<string> _imports;
 
     /// <summary>Type-as-value aliases (wall-plan W1 — the comptime-type foundation): the bound name
     /// of a <c>const T = &lt;type&gt;;</c> → the resolved <see cref="CType"/>. Zig's "types are values"
@@ -1318,10 +1309,10 @@ internal sealed partial class ZigLowering
     /// / <c>const T = @TypeOf(x);</c> already PARSE — this map is the lowering-side recognition
     /// (<see cref="TryComptimeConstBinding"/>). Comptime — no runtime decl (<see cref="IsComptimeBound"/>);
     /// a later use of the alias in a type position resolves here through <see cref="LowerTypeName"/>, so
-    /// <c>var x: T = 5;</c> / <c>*T</c> / <c>[]T</c> compose over the aliased element for free. Function-flat
-    /// (no nested-scope shadowing), like the import / self-alias tracking; a comptime-type-valued
+    /// <c>var x: T = 5;</c> / <c>*T</c> / <c>[]T</c> compose over the aliased element for free. Scoped like the
+    /// <c>const</c> it comes from (<see cref="ZigNameFacts{T}"/>); a comptime-type-valued
     /// interpreter <c>TypeVal</c> arrives with W3 (a comptime FUNCTION returning a type).</summary>
-    private readonly Dictionary<string, CType> _typeAliases = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<CType> _typeAliases;
 
     /// <summary><c>anytype</c>-parameter name → its inferred concrete type (wall-plan W5), seeded
     /// (shadow-saved) only while lowering a generic instance's SIGNATURE at the call site
@@ -1339,26 +1330,22 @@ internal sealed partial class ZigLowering
     /// Comptime — no runtime decl; a use of <c>a</c> as a VALUE materializes the matching fat pointer
     /// (<c>ZigAlloc.CHeap()</c> / <c>ZigAlloc.FbaAllocator(&amp;fba)</c>). An opaque
     /// <c>std.mem.Allocator</c> parameter is never recorded here (→ indirect dispatch).</summary>
-    private readonly Dictionary<string, AllocKind> _defaultAllocatorBindings = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<AllocKind> _defaultAllocatorBindings;
 
     /// <summary>For each <c>Fba</c>-kind binding in <see cref="_defaultAllocatorBindings"/> (a
     /// devirtualized <c>const a = fba.allocator();</c>, Milestone U), the backing
     /// <c>FixedBufferAllocator</c> symbol — so a devirtualized <c>a.alloc(…)</c> can build the
     /// <c>&amp;fba</c> context and a value use can materialize <c>ZigAlloc.FbaAllocator(&amp;fba)</c>.</summary>
-    private readonly Dictionary<string, Symbol> _fbaAllocatorSites = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<Symbol> _fbaAllocatorSites;
 
-    /// <summary>Names bound to an explicit error-set declaration (Milestone N, part 5): a
-    /// <c>const E = error{A, B};</c> records <c>E</c> here. dotcc erases the set, so <c>E</c> carries
-    /// no runtime value (it is used only as the ignored set in an <c>E!T</c> return type) — recording
-    /// it makes the top-level global pass skip its (non-existent) decl, exactly like the comptime
-    /// allocator/import bindings.</summary>
-    private readonly HashSet<string> _errorSets = new(System.StringComparer.Ordinal);
+    /// <summary>Each name bound to an error set (<c>const E = error{A, B};</c>, Milestone N, part 5) and its members, or
+    /// null for a merge (<c>A || B</c>), whose members dotcc does not collect. The runtime code is flat, so a set has no
+    /// value and no declaration of its own; the members are what lets dotcc REJECT an <c>E.member</c> that is not one, and
+    /// a <c>return</c> of an error outside a function's declared set (Milestone X, part 3).</summary>
+    private readonly ZigNameFacts<ErrorSetInfo> _errorSets;
 
-    /// <summary>Each declared error set's member names (Milestone X, part 3) — <c>const E = error{A, B}</c>
-    /// records <c>E → {A, B}</c>. The runtime code stays flat (membership is NOT a runtime concept),
-    /// but the table lets dotcc be a good compiler and REJECT illegal programs: an <c>E.member</c>
-    /// where <c>member ∉ E</c>, and a <c>return</c> of an error outside a function's declared set.</summary>
-    private readonly Dictionary<string, HashSet<string>> _errorSetMembers = new(System.StringComparer.Ordinal);
+    /// <summary>What dotcc knows about a declared error set: its members, or null when any may be in it.</summary>
+    private sealed record ErrorSetInfo(HashSet<string>? Members);
 
     /// <summary>An error-union function's RAW return-type AST, recorded in <see cref="DeclareFn"/>
     /// (pass 1) and resolved to its declared set LAZILY in <see cref="LowerFnBody"/> (pass 2) for the
@@ -1430,6 +1417,40 @@ internal sealed partial class ZigLowering
         _testMode = testMode;
         _moduleGraph = moduleGraph;
         _importerDir = importerDir;
+
+        _importSpecs = Facts<string>();
+        _imports = Facts<string>();
+        _moduleAliasPaths = Facts<Item>();
+        _typeAliases = Facts<CType>();
+        _declaredIntBits = Facts<int>();
+        _declaredPtrSize = Facts<string>();
+        _declaredSentinel = Facts<ZigSentinel>();
+        _errorSets = Facts<ErrorSetInfo>();
+        _fnAliases = Facts<(ZigLowering Owner, Symbol Sym)>();
+        _poisonedConsts = Facts<string>();
+        _comptimeValues = Facts<CExpr>();
+        _comptimeArrayConsts = Facts<(Item ElemTypeItem, IReadOnlyList<Item> Items)>();
+        _comptimeAggregates = Facts<ZigComptimeAggregate>();
+        _comptimeEnumLits = Facts<string>();
+        _comptimeStrings = Facts<string>();
+        _comptimeAttrs = Facts<ZigFieldAttr>();
+        _comptimeTagBindings = Facts<string>();
+        _typeInfoBindings = Facts<ZigTypeInfo>();
+        _typeInfoLists = Facts<ZigComptimeList>();
+        // A FixedBufferAllocator is a runtime local, which a struct declared in the function cannot reach.
+        _defaultAllocatorBindings = Facts<AllocKind>(kind => kind != AllocKind.Fba);
+        _fbaAllocatorSites = Facts<Symbol>(_ => false);
+    }
+
+    /// <summary>Every map of compile-time facts about names (<see cref="ZigNameFacts{T}"/>).</summary>
+    private readonly List<IZigNameFacts> _nameFacts = new();
+
+    /// <summary>A map of facts about names, scoped with this unit's symbols and counted among <see cref="_nameFacts"/>.</summary>
+    private ZigNameFacts<T> Facts<T>(System.Func<T, bool>? outlivesFunction = null) where T : notnull
+    {
+        var facts = new ZigNameFacts<T>(_symbols, outlivesFunction);
+        _nameFacts.Add(facts);
+        return facts;
     }
 
     /// <summary>Prepare an <c>@import</c>ed module for LAZY lowering (road-to-zig-std S2): give it its own
@@ -2211,7 +2232,7 @@ internal sealed partial class ZigLowering
         // A reified struct's const may read its comptime params (`pub const max = if (cap) |n| n else 0;`),
         // and any const is evaluated in its container's scope (`pub const empty: Self = .{ … };`, read as a
         // decl literal from another module).
-        using var seeds = EnterReifiedSeeds(container);
+        using var seeds = EnterMemberScope(container);
         using var scope = EnterContainer(container);
         try
         {

@@ -414,13 +414,10 @@ internal sealed partial class ZigLowering
     /// (wall-plan W3a) — declares each <c>comptime</c>-value parameter as an in-scope symbol with NO
     /// runtime decl and records its resolved value in <see cref="_comptimeVars"/>, so body references
     /// substitute the literal (the <c>comptime var</c> mechanism). <paramref name="typeSeeds"/> —
-    /// non-null only for a comptime-TYPE-param instance (wall-plan W3b) — seeds each <c>T ↦ concrete</c>
-    /// into <see cref="_typeAliases"/>, SHADOW-SAVED via <see cref="_typeAliasShadows"/> and restored at
-    /// body exit, so the body resolves <c>T</c> (in a local type / <c>@sizeOf(T)</c> / cast) through
-    /// <see cref="LowerTypeName"/> without leaking the binding into the next drained instance or a nested
-    /// instantiation whose type param shares the name. Because each instance seeds FRESH bindings and
-    /// draining is sequential, no per-instance frame stack is needed (see the class doc's scoping
-    /// note).</summary>
+    /// non-null only for a comptime-TYPE-param instance (wall-plan W3b) — binds each <c>T ↦ concrete</c>
+    /// in the body's scope (<see cref="BindTypeAlias"/>), so the body resolves <c>T</c> (in a local type /
+    /// <c>@sizeOf(T)</c> / cast) through <see cref="LowerTypeName"/>, and neither the next drained instance nor a
+    /// nested instantiation whose type param shares the name sees it.</summary>
     private void LowerFnBodyCore(Symbol funcSym, IReadOnlyList<(string name, CType type)> paramInfos, Item body,
         IReadOnlyList<ValueSeed>? comptimeSeeds,
         IReadOnlyList<TypeSeed>? typeSeeds = null,
@@ -436,7 +433,6 @@ internal sealed partial class ZigLowering
         _currentFnName = funcSym.Name;   // the mangle prefix for an in-function container (wall-plan W2)
         _currentFnSym = funcSym;         // the caller of this body's runtime calls (task #92)
         _localContainerShadows.Clear();  // per-function: local containers scope to this body
-        _typeAliasShadows.Clear();       // per-function: comptime-type-param seeds scope to this body
         _bodyTypeAliases.Clear();        // per-function: the aliases this body declares (task #124)
         _currentFnHasErrdefer = false;   // set lazily as `errdefer`s are encountered (Milestone H)
         // The declared error set for the foreign-error return check (Milestone X, part 3); resolved
@@ -456,31 +452,14 @@ internal sealed partial class ZigLowering
         {
             foreach (var rootFn in rootGraph.RootFunctionTargetNames()) { _symbols.Reserve(rootFn); }
         }
+        // A method of a struct declared in a function sees that function's compile-time names, from outside its own.
+        using var enclosing = EnterSymbolScope();
+        BindEnclosingNames(_currentContainer);
         using var symbolScope = EnterSymbolScope();
-        var ptrSizeShadows = new List<(string name, string? prev, ZigSentinel? prevSentinel)>();
-        // Seed comptime-TYPE parameters (wall-plan W3b): `T ↦ concrete` into _typeAliases, shadow-saved
-        // so a colliding outer/sibling alias name is restored at body exit — the instance body then
-        // resolves `T` (in a local type / cast / @sizeOf(T)) to the concrete type through LowerTypeName.
-        if (typeSeeds is not null)
-        {
-            foreach (var (name, type, bits) in typeSeeds)
-            {
-                _typeAliasShadows.Add((name,
-                                       _typeAliases.TryGetValue(name, out var prev) ? prev : (CType?)null,
-                                       _declaredIntBits.TryGetValue(name, out var pb) ? pb : (int?)null));
-                _typeAliases[name] = type;
-                // The DECLARED width rides with the type (see _declaredIntBits) so the body's
-                // `@typeInfo(T).int.bits` answers what the caller spelled, not the widened lowering.
-                SetDeclaredIntBits(name, bits);
-            }
-            // So does a pointer's size class; a seed without one CLEARS the name's, so a stale class never answers.
-            foreach (var seed in typeSeeds)
-            {
-                ptrSizeShadows.Add((seed.Name, _declaredPtrSize.GetValueOrDefault(seed.Name), _declaredSentinel.GetValueOrDefault(seed.Name)));
-                SetDeclaredPtrSize(seed.Name, seed.PointerSize);
-                SetDeclaredSentinel(seed.Name, seed.Sentinel);
-            }
-        }
+        // Seed comptime-TYPE parameters (wall-plan W3b): `T ↦ concrete`, for the instance body to resolve `T` (in a local
+        // type / cast / @sizeOf(T)) through LowerTypeName. The declared width, pointer size class and sentinel ride along,
+        // so the body's `@typeInfo(T).int.bits` answers what the caller spelled, not the widened lowering.
+        foreach (var seed in typeSeeds ?? []) { BindTypeAlias(seed); }
         // Seed comptime-value parameters BEFORE the runtime params + body (wall-plan W3a): a fresh
         // in-scope symbol per seed, its value in _comptimeVars, no runtime decl — references fold to
         // the literal. (A runtime param and a comptime param never share a name in valid Zig.)
@@ -501,14 +480,8 @@ internal sealed partial class ZigLowering
         }
         // Seed comptime STRING parameters (road-to-zig-std G3 — `comptime fmt: []const u8`): the name binds
         // the literal in _comptimeValues with no runtime symbol, so a reference substitutes the string and
-        // a comptime use (`fmt ++ "!"`, a nested generic call passing `fmt` on) folds. Shadow-saved,
-        // since the map is function-flat; restored at body exit below.
-        var stringShadows = new List<(string name, CExpr? prev)>();
-        foreach (var (name, value) in stringSeeds ?? [])
-        {
-            stringShadows.Add((name, _comptimeValues.TryGetValue(name, out var prevValue) ? prevValue : null));
-            _comptimeValues[name] = value;
-        }
+        // a comptime use (`fmt ++ "!"`, a nested generic call passing `fmt` on) folds.
+        foreach (var (name, value) in stringSeeds ?? []) { _comptimeValues.Bind(name, value); }
         var paramSyms = paramInfos.Select(p => new Symbol { Name = p.name, Kind = SymKind.Param, Type = p.type }).ToList();
         // A named parameter keeps its own spelling, so the unnamed ones are given theirs after it.
         foreach (var named in paramSyms.Where(p => !p.Name.StartsWith(UnnamedParam, System.StringComparison.Ordinal))) { _symbols.Declare(named); }
@@ -540,26 +513,6 @@ internal sealed partial class ZigLowering
             if (prev is { } p) { _containerTypes[nm] = p; } else { _containerTypes.Remove(nm); }
         }
         _localContainerShadows.Clear();
-        // Un-seed the comptime-type-param aliases (wall-plan W3b), reverse order, so a type param `T`
-        // does not leak into the next drained instance / a sibling function (see the value-param note).
-        for (int i = _typeAliasShadows.Count - 1; i >= 0; i--)
-        {
-            var (nm, prev, prevBits) = _typeAliasShadows[i];
-            SetDeclaredIntBits(nm, prevBits);
-            if (prev is { } p) { _typeAliases[nm] = p; } else { _typeAliases.Remove(nm); }
-        }
-        _typeAliasShadows.Clear();
-        for (int i = ptrSizeShadows.Count - 1; i >= 0; i--)
-        {
-            SetDeclaredPtrSize(ptrSizeShadows[i].name, ptrSizeShadows[i].prev);
-            SetDeclaredSentinel(ptrSizeShadows[i].name, ptrSizeShadows[i].prevSentinel);
-        }
-        for (int i = stringShadows.Count - 1; i >= 0; i--)
-        {
-            var (nm, prev) = stringShadows[i];
-            if (prev is { } p) { _comptimeValues[nm] = p; } else { _comptimeValues.Remove(nm); }
-        }
-
         _ir.Functions.Add(new FuncDef(funcSym, paramSyms, blk, false));
     }
 
@@ -722,7 +675,7 @@ internal sealed partial class ZigLowering
             var inst = _currentInstantiation;
             // The enclosing body's own type aliases are seeds too (task #124): std.Random.init's `const Ptr =
             // @TypeOf(pointer);` is what its local `gen.fill` casts to, and the deferred method body lowers after
-            // every instance has rebound the function-flat alias, so it must carry THIS instance's binding.
+            // this body's scope has closed, so it must carry THIS instance's binding.
             IReadOnlyList<TypeSeed> typeSeeds = [.. inst?.TypeSeeds ?? System.Array.Empty<TypeSeed>(),
                                                  .. BodyAliasSeeds()];
             // A comptime-selected struct's capture (`|vec_size|`) is one more value seed of the struct's members.
@@ -733,6 +686,7 @@ internal sealed partial class ZigLowering
             // The mangled name is the container a method's `@This()` / `Self` resolves to (the plain name is only
             // the body's alias, withdrawn at its exit, while the deferred method bodies lower later).
             _containerTypes[mangled] = new CType.Named(mangled);
+            CaptureEnclosingNames(mangled);
             using var container = EnterContainer(mangled);
             RegisterContainerConsts(mangled, consts);
             foreach (var methodDef in methods)
@@ -745,6 +699,23 @@ internal sealed partial class ZigLowering
         }
         return new Seq(new List<CStmt>());   // no runtime decl — mirrors a top-level container
     }
+
+    /// <summary>Remember the compile-time names (<c>const n = 3;</c>, a type alias, an import) bound in the current function
+    /// for the members of the struct <paramref name="container"/> declared in it: zig lets them use those, and they lower
+    /// after the function's scopes have closed (<see cref="BindEnclosingNames"/>).</summary>
+    private void CaptureEnclosingNames(string container)
+        => _enclosingNames[container] = _nameFacts.Select(facts => facts.CaptureLocal()).OfType<System.Action>().ToList();
+
+    /// <summary>Bind, in the innermost scope, what <see cref="CaptureEnclosingNames"/> remembered for
+    /// <paramref name="container"/>; nothing for a container that was not declared in a function.</summary>
+    private void BindEnclosingNames(string? container)
+    {
+        if (container is null || !_enclosingNames.TryGetValue(container, out var bindings)) { return; }
+        foreach (var bind in bindings) { bind(); }
+    }
+
+    /// <summary>Per struct declared in a function: the bindings <see cref="CaptureEnclosingNames"/> made.</summary>
+    private readonly Dictionary<string, List<System.Action>> _enclosingNames = new(System.StringComparer.Ordinal);
 
     /// <summary>The type aliases the body being lowered has declared so far (<see cref="_bodyTypeAliases"/>), each as a
     /// <see cref="TypeSeed"/> of its current binding: its type, declared width and pointer size class.</summary>
@@ -1627,7 +1598,7 @@ internal sealed partial class ZigLowering
     /// the caller runs this on the module that declares the struct.</summary>
     private CExpr LowerFieldDefault(string structName, CType fieldType, Item defaultItem)
     {
-        using var seeds = EnterReifiedSeeds(structName);
+        using var seeds = EnterMemberScope(structName);
         using var constContainer = EnterConstContainer(structName);
         using var container = EnterContainer(structName);
         return LowerExprSink(defaultItem, fieldType);

@@ -34,17 +34,11 @@ internal sealed partial class ZigLowering
     /// value position needs the encoded <see cref="LitStr"/>, while <c>@field(x, name)</c> /
     /// <c>@hasField(T, name)</c> need the member name as text. Populated only by a comptime capture
     /// today (a source string literal is read straight off its AST).</summary>
-    private readonly Dictionary<string, string> _comptimeStrings = new(System.StringComparer.Ordinal);
-
-    /// <summary>What a comptime capture displaced when it bound its name, so the binding can be
-    /// undone after the copy. <c>null</c> means "the name was not bound in that domain" — no
-    /// separate presence flag is needed, since neither map can hold a null.</summary>
-    private readonly record struct ComptimeCaptureShadow(
-        string Name, CExpr? Value, string? Text, CType? Alias, int? Bits, ZigFieldAttr? Attr, ZigSentinel? Sentinel);
+    private readonly ZigNameFacts<string> _comptimeStrings;
 
     /// <summary>Each name bound to one <c>field_attrs</c> entry by a comptime <c>for</c> capture (task #108), whose member
-    /// reads fold (<see cref="FieldAttrMember"/>). Name-keyed and shadow-saved like the other capture domains.</summary>
-    private readonly Dictionary<string, ZigFieldAttr> _comptimeAttrs = new(System.StringComparer.Ordinal);
+    /// reads fold (<see cref="FieldAttrMember"/>).</summary>
+    private readonly ZigNameFacts<ZigFieldAttr> _comptimeAttrs;
 
     /// <summary>Is <paramref name="operand"/> a comptime-iterable list — a <c>@typeInfo</c> member
     /// list (or a name bound to one), or a <c>[_]type{…}</c> literal? Returns false for anything
@@ -93,67 +87,42 @@ internal sealed partial class ZigLowering
     private static ZigComptimeList IndexList(int count)
         => new() { Label = "0..", Ints = Enumerable.Range(0, count).Select(i => (long)i).ToList() };
 
-    /// <summary>Bind one capture to element <paramref name="k"/> of <paramref name="list"/> and return
-    /// what it displaced. The list is homogeneous, so the capture binds in exactly ONE domain — a
+    /// <summary>Bind one capture to element <paramref name="k"/> of <paramref name="list"/> for as long as the innermost
+    /// scope, the copy's, is open. The list is homogeneous, so the capture binds in exactly ONE domain — a
     /// string in <see cref="_comptimeValues"/> + <see cref="_comptimeStrings"/>, a type in
-    /// <see cref="_typeAliases"/>, an integer in <see cref="_comptimeValues"/>. Every domain is
-    /// cleared first: the maps are name-keyed and function-flat, so an unrelated outer binding of the
-    /// same name in a DIFFERENT domain would otherwise stay visible inside the body and answer a
-    /// lookup the capture should have shadowed.</summary>
-    private ComptimeCaptureShadow SeedComptimeCapture(string name, ZigComptimeList list, int k)
+    /// <see cref="_typeAliases"/>, an integer in <see cref="_comptimeValues"/>. The name is hidden in the others, so an
+    /// outer binding of it in a DIFFERENT domain cannot answer a lookup the capture should have shadowed.</summary>
+    private void BindComptimeCapture(string name, ZigComptimeList list, int k)
     {
-        var shadow = new ComptimeCaptureShadow(
-            name,
-            _comptimeValues.TryGetValue(name, out var prevValue) ? prevValue : null,
-            _comptimeStrings.TryGetValue(name, out var prevText) ? prevText : null,
-            _typeAliases.TryGetValue(name, out var prevAlias) ? prevAlias : null,
-            _declaredIntBits.TryGetValue(name, out var prevBits) ? prevBits : null,
-            _comptimeAttrs.TryGetValue(name, out var prevAttr) ? prevAttr : null,
-            _declaredSentinel.GetValueOrDefault(name));
-
-        _comptimeAttrs.Remove(name);
-        _declaredSentinel.Remove(name);
-        _comptimeValues.Remove(name);
-        _comptimeStrings.Remove(name);
-        _typeAliases.Remove(name);
-        _declaredIntBits.Remove(name);
+        _comptimeAttrs.Hide(name);
+        _comptimeValues.Hide(name);
+        _comptimeStrings.Hide(name);
+        _typeAliases.Hide(name);
+        _declaredIntBits.Hide(name);
+        _declaredPtrSize.Hide(name);
+        _declaredSentinel.Hide(name);
 
         if (list.Strings is { } strings)
         {
-            _comptimeValues[name] = ZigStringLiteral(strings[k]);
-            _comptimeStrings[name] = strings[k];
+            _comptimeValues.Bind(name, ZigStringLiteral(strings[k]));
+            _comptimeStrings.Bind(name, strings[k]);
         }
         else if (list.Types is { } types)
         {
-            _typeAliases[name] = types[k];
-            SetDeclaredSentinel(name, list.TypeSentinels?[k]);
+            BindTypeAlias(new TypeSeed(name, types[k], null, Sentinel: list.TypeSentinels?[k]));
         }
         else if (list.Attrs is { } attrs)
         {
-            _comptimeAttrs[name] = attrs[k];
+            _comptimeAttrs.Bind(name, attrs[k]);
         }
         else if (list.Ints is { } ints)
         {
             // `int`, not the element's own width — the same choice `.len` and `bits` made in S5c: a
             // bare `int` literal converts implicitly into any integer sink, while a suffixed one
             // (`4UL`) fails CS0266 into a narrower one.
-            _comptimeValues[name] = new LitInt(
-                ints[k].ToString(System.Globalization.CultureInfo.InvariantCulture), ints[k]) { Type = CType.Int };
+            _comptimeValues.Bind(name, new LitInt(
+                ints[k].ToString(System.Globalization.CultureInfo.InvariantCulture), ints[k]) { Type = CType.Int });
         }
-        return shadow;
-    }
-
-    /// <summary>Undo <see cref="SeedComptimeCapture"/>: restore each domain to what it held, or remove
-    /// the name where it held nothing. Seed and restore are exact inverses, so nested
-    /// <c>inline for</c>s over the same capture name nest correctly.</summary>
-    private void RestoreComptimeCapture(ComptimeCaptureShadow shadow)
-    {
-        if (shadow.Value is { } v) { _comptimeValues[shadow.Name] = v; } else { _comptimeValues.Remove(shadow.Name); }
-        if (shadow.Text is { } t) { _comptimeStrings[shadow.Name] = t; } else { _comptimeStrings.Remove(shadow.Name); }
-        if (shadow.Alias is { } a) { _typeAliases[shadow.Name] = a; } else { _typeAliases.Remove(shadow.Name); }
-        if (shadow.Attr is { } fa) { _comptimeAttrs[shadow.Name] = fa; } else { _comptimeAttrs.Remove(shadow.Name); }
-        SetDeclaredIntBits(shadow.Name, shadow.Bits);
-        SetDeclaredSentinel(shadow.Name, shadow.Sentinel);
     }
 
     /// <summary>Unroll an <c>inline for</c> over one or more index-parallel comptime lists: for each
@@ -185,17 +154,13 @@ internal sealed partial class ZigLowering
         var unroll = new InlineUnroll(_blockLabelCounter++);
         for (var k = 0; k < count; k++)
         {
-            var shadows = new List<ComptimeCaptureShadow>(binds.Count);
-            foreach (var (list, capture) in binds) { shadows.Add(SeedComptimeCapture(capture, list, k)); }
             using var symbolScope = EnterSymbolScope();
+            foreach (var (list, capture) in binds) { BindComptimeCapture(capture, list, k); }
             _inlineUnrollDepth++;   // a copy is analysed with its capture comptime-known
             CStmt body;
             try { body = LowerStmt(bodyItem); }
             finally { _inlineUnrollDepth--; }
             symbolScope.Dispose();
-            // Restore innermost-first, so two captures sharing a name (`|x, x|`, which zig rejects but
-            // which must not corrupt the maps here) unwind in the order they were seeded.
-            for (var i = shadows.Count - 1; i >= 0; i--) { RestoreComptimeCapture(shadows[i]); }
             if (!unroll.Add(new Block(new List<CStmt> { body }))) { break; }
         }
         return unroll.Finish(elseItem is null ? null : () => LowerStmt(elseItem));
@@ -270,12 +235,11 @@ internal sealed partial class ZigLowering
         var unroll = new InlineUnroll(_blockLabelCounter++);
         for (var i = 0; i < total; i++)
         {
-            var shadows = new List<ComptimeCaptureShadow>();
+            using var symbolScope = EnterSymbolScope();
             for (var k = 0; k < objects.Count; k++)
             {
-                if (lists[k] is { } list) { shadows.Add(SeedComptimeCapture(captures[k].Name, list, i)); }
+                if (lists[k] is { } list) { BindComptimeCapture(captures[k].Name, list, i); }
             }
-            using var symbolScope = EnterSymbolScope();
             var decls = new List<CStmt>();
             for (var k = 0; k < objects.Count; k++)
             {
@@ -292,7 +256,6 @@ internal sealed partial class ZigLowering
             try { body = LowerStmt(bodyItem); }
             finally { _inlineUnrollDepth--; }
             symbolScope.Dispose();
-            for (var s = shadows.Count - 1; s >= 0; s--) { RestoreComptimeCapture(shadows[s]); }
             if (!unroll.Add(new Block([.. decls, body]))) { break; }
         }
         return unroll.Finish(elseItem is null ? null : () => LowerStmt(elseItem));

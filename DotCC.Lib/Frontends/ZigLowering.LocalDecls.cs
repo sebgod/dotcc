@@ -72,7 +72,7 @@ internal sealed partial class ZigLowering
         // instantiates the function it names (see the bare-call path).
         if (typeItem is null && TryResolveFnAlias(initExpr) is { } fnAlias)
         {
-            _fnAliases[Tok(nameTok)] = fnAlias;
+            _fnAliases.Bind(Tok(nameTok), fnAlias);
             return new Seq(new List<CStmt>());
         }
         if (TryComptimeConstBinding(Tok(nameTok), initExpr)) { return new Seq(new List<CStmt>()); }
@@ -98,7 +98,7 @@ internal sealed partial class ZigLowering
         // tag test) is a comptime bool with no runtime operands to hold, so it binds the folded literal.
         if (typeItem is null && TryFoldComptimeCondition(initExpr) is { } flag)
         {
-            _comptimeValues[Tok(nameTok)] = new LitBool(flag) { Type = CType.Bool };
+            _comptimeValues.Bind(Tok(nameTok), new LitBool(flag) { Type = CType.Bool });
             return new Seq(new List<CStmt>());
         }
         // `const init_capacity: comptime_int = @max(1, std.atomic.cache_line / @sizeOf(T));` (array_list): a
@@ -110,7 +110,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     $"zig `const {Tok(nameTok)}: comptime_int` must be initialized with a compile-time-known integer");
             }
-            _comptimeValues[Tok(nameTok)] = new LitInt(ctValue.ToString(CultureInfo.InvariantCulture), ctValue) { Type = CType.Long };
+            _comptimeValues.Bind(Tok(nameTok), new LitInt(ctValue.ToString(CultureInfo.InvariantCulture), ctValue) { Type = CType.Long });
             return new Seq(new List<CStmt>());
         }
         return DeclOf(nameTok, typeItem, initExpr, isConst: true);
@@ -201,8 +201,8 @@ internal sealed partial class ZigLowering
         return true;
     }
     /// <summary>Local comptime aliases of a function (see <see cref="DeclOrComptime"/>): name → the
-    /// module that owns the function and its symbol. Function-flat, like the other comptime bindings.</summary>
-    private readonly Dictionary<string, (ZigLowering Owner, Symbol Sym)> _fnAliases = new(System.StringComparer.Ordinal);
+    /// module that owns the function and its symbol.</summary>
+    private readonly ZigNameFacts<(ZigLowering Owner, Symbol Sym)> _fnAliases;
     /// <summary>The function a comptime <c>const</c> initializer names, or null: a module-qualified
     /// GENERIC function (<c>math.add</c>), or a <c>switch</c> / <c>if</c> whose comptime-known subject
     /// selects an arm that names one. A non-generic function is left to the ordinary path, where it is a
@@ -270,7 +270,7 @@ internal sealed partial class ZigLowering
         var owner = $"{_currentFnName}__L{_closureSites.Count}";
         var sym = ReifyClosureStruct(owner, sme.Arg2, Tok(sme.Arg5),
             System.Array.Empty<TypeSeed>(), System.Array.Empty<ValueSeed>(),
-            System.Array.Empty<(string, bool, long, CType)>());
+            System.Array.Empty<(string, bool, long, CType)>(), inBody: true);
         _closureSites[site] = sym;
         return sym;
     }

@@ -25,8 +25,7 @@ namespace DotCC.Frontends;
 ///
 /// <para><b>Only a MODULE-QUALIFIED read folds</b> — <c>builtin.cpu.arch</c>, not a same-file
 /// <c>cpu.arch</c>. That is a deliberate line, not an oversight. Every other name-keyed comptime map
-/// here is guarded on the name NOT resolving to a runtime symbol, which is what keeps a
-/// function-flat map from answering for an unrelated local of the same name; a constant that also
+/// here is guarded on the name NOT resolving to a runtime symbol; a constant that also
 /// emits its declaration always HAS such a symbol, so the same guard would (correctly) refuse it.
 /// Reaching through an import has no such ambiguity: the module qualifies the name, and a
 /// cross-module constant had no lowering before this at all, so nothing that worked changes shape.
@@ -47,12 +46,11 @@ internal sealed partial class ZigLowering
     /// model.</summary>
     private sealed record ZigComptimeAggregate(Dictionary<string, ZigAggField> Fields);
 
-    /// <summary>Each name bound to a comptime aggregate. Name-keyed and function-flat like
-    /// <see cref="_comptimeValues"/> / <see cref="_typeAliases"/> — the W1 leniency — and read only
+    /// <summary>Each name bound to a comptime aggregate. Scoped like
+    /// every name fact (<see cref="ZigNameFacts{T}"/>), and read only
     /// through guards that require the ordinary symbol resolution to have run first, so a runtime
     /// local never resolves here by accident.</summary>
-    private readonly Dictionary<string, ZigComptimeAggregate> _comptimeAggregates =
-        new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<ZigComptimeAggregate> _comptimeAggregates;
 
     /// <summary>Read a struct-literal RHS as a comptime aggregate, or null when any field is not
     /// comptime-readable (then it is an ordinary runtime literal and nothing is recorded). Both
@@ -133,8 +131,7 @@ internal sealed partial class ZigLowering
             case Zig.Grouped g:
                 return TryEvalComptimeAggregate(g.Arg1);
 
-            // Guarded on the name NOT resolving to a real symbol, for the reason every name-keyed
-            // comptime lookup here is: the map is function-flat.
+            // Guarded on the name NOT resolving to a real symbol, as every name-keyed comptime lookup here is.
             case Zig.Ident id when _symbols.Resolve(Tok(id.Arg0)) is null
                                    && _comptimeAggregates.TryGetValue(Tok(id.Arg0), out var bound):
                 return bound;
@@ -201,7 +198,7 @@ internal sealed partial class ZigLowering
     /// not a value — it has no type until it reaches a sink — so it cannot live in
     /// <see cref="_comptimeValues"/>; this is its own small domain, feeding the same
     /// <see cref="TryEvalComptimeTag"/> path a <c>@typeInfo</c> tag does.</summary>
-    private readonly Dictionary<string, string> _comptimeEnumLits = new(System.StringComparer.Ordinal);
+    private readonly ZigNameFacts<string> _comptimeEnumLits;
 
     /// <summary>Record what a <c>const</c> RHS contributes to the comptime AGGREGATE / TAG domains,
     /// as a SIDE EFFECT of binding it — the runtime decl still emits, because a struct constant and
@@ -213,9 +210,9 @@ internal sealed partial class ZigLowering
         // same shapes (an aggregate, an enum literal, a scalar, a bool), so a `pub const link_libc =
         // true;` in the synthetic `builtin` module records exactly as `.{ .link_libc = true }` would.
         if (ReadComptimeAggField(rhs) is not { } field) { return; }
-        if (field.Nested is { } agg) { _comptimeAggregates[name] = agg; }
-        else if (field.Tag is { } tag) { _comptimeEnumLits[name] = tag; }
-        else if (field.Value is { } value) { _comptimeValues[name] = value; }
+        if (field.Nested is { } agg) { _comptimeAggregates.Bind(name, agg); }
+        else if (field.Tag is { } tag) { _comptimeEnumLits.Bind(name, tag); }
+        else if (field.Value is { } value) { _comptimeValues.Bind(name, value); }
     }
 
     /// <summary>Fold a comptime aggregate field used as a VALUE — <c>builtin.link_libc</c> in an

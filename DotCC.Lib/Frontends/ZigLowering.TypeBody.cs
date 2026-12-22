@@ -97,7 +97,7 @@ internal sealed partial class ZigLowering
         }
         // A body's `const info = @typeInfo(T);` binds for the walk only (a reflection value has no runtime
         // and must not leak into whatever lowering resumes after this instance is evaluated).
-        var outerTypeInfos = new Dictionary<string, ZigTypeInfo>(_typeInfoBindings, System.StringComparer.Ordinal);
+        var outerTypeInfos = _typeInfoBindings.Save();
         var outerDefaultPtrs = new Dictionary<string, CExpr?>(_typeBodyDefaultPtrs, System.StringComparer.Ordinal);
         _comptimeDepth++;   // a type body is evaluated at compile time (task #92)
         try
@@ -110,8 +110,7 @@ internal sealed partial class ZigLowering
         finally
         {
             _comptimeDepth--;
-            _typeInfoBindings.Clear();
-            foreach (var (infoName, info) in outerTypeInfos) { _typeInfoBindings[infoName] = info; }
+            _typeInfoBindings.Restore(outerTypeInfos);
             _typeBodyDefaultPtrs.Clear();
             foreach (var (ptrName, pointee) in outerDefaultPtrs) { _typeBodyDefaultPtrs[ptrName] = pointee; }
         }

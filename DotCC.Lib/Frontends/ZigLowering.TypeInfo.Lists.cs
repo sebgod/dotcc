@@ -50,9 +50,8 @@ internal sealed partial class ZigLowering
 
     /// <summary>Each name bound to a folded member list (<c>const names = @typeInfo(T).@"struct"
     /// .field_names;</c>). No runtime decl is emitted, exactly as for
-    /// <see cref="_typeInfoBindings"/>: a comptime list has no runtime representation. Same
-    /// function-flat leniency, same symbol guard.</summary>
-    private readonly Dictionary<string, ZigComptimeList> _typeInfoLists = new(System.StringComparer.Ordinal);
+    /// <see cref="_typeInfoBindings"/>: a comptime list has no runtime representation. Same symbol guard.</summary>
+    private readonly ZigNameFacts<ZigComptimeList> _typeInfoLists;
 
     /// <summary>Enum names whose tag type the SOURCE spelled (<c>enum(u8) {…}</c>), as opposed to
     /// leaving it inferred. Only these answer <c>@typeInfo(E).@"enum".tag_type</c>: zig infers the
@@ -164,8 +163,8 @@ internal sealed partial class ZigLowering
     {
         list = null!;
         if (expr.Content is Zig.Grouped gl) { return TryFoldTypeInfoList(gl.Arg1, out list); }
-        // A name bound to a list — guarded on the name NOT naming a real symbol, for the same reason
-        // TryEvalTypeInfo guards its binding lookup: the map is function-flat.
+        // A name bound to a list — guarded on the name NOT naming a real symbol, as in
+        // TryEvalTypeInfo.
         if (expr.Content is Zig.Ident lid
             && _symbols.Resolve(Tok(lid.Arg0)) is null
             && _typeInfoLists.TryGetValue(Tok(lid.Arg0), out var bound))
