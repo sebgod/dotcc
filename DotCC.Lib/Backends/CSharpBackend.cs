@@ -154,25 +154,58 @@ internal sealed partial class CSharpBackend
         // constant then sees its object's storage whatever order the objects are defined
         // or linked in (parking_lot.c's `buckets[]` pointing into itself, import.c's
         // `PyImport_Inittab = _PyImport_Inittab` defined in another object).
+        // The statics holding a zig program's compile-time constants (IrModule.ConstStatics) come between the two: they
+        // need the storage and nothing else, and a global's initializer may call a function that reads one.
         var storage = new StringBuilder();
+        var constants = new StringBuilder();
         var globals = new StringBuilder();
-        foreach (var g in unit.Globals)
+        var globalTexts = new (string Storage, string Init)?[unit.Globals.Count];
+        for (var i = 0; i < globalTexts.Length; i++)
         {
-            if (unreached.Contains(g.Sym)) { continue; }
-            var storageStart = storage.Length;
-            var globalStart = globals.Length;
-            AppendGlobal(g);
-            if (storage.Length > storageStart)
+            var g = unit.Globals[i];
+            if (!unreached.Contains(g.Sym) && !unit.ConstStatics.Contains(g.Sym)) { globalTexts[i] = GlobalText(g); }
+        }
+        // A constant static is emitted only when something emitted names it. Rendering one names the others it points at,
+        // so this repeats until nothing new is reached; the output keeps list order.
+        bool reachedConstant;
+        do
+        {
+            reachedConstant = false;
+            for (var i = 0; i < globalTexts.Length; i++)
             {
-                records.Add(new LinkRecord(LinkRecordKind.Storage, g.Sym.TargetName, g.Sym.IsTuLocal,
-                    storage.ToString(storageStart, storage.Length - storageStart)));
+                var g = unit.Globals[i];
+                if (globalTexts[i] is not null || !cg._namedConstStatics.Contains(g.Sym)) { continue; }
+                globalTexts[i] = GlobalText(g);
+                reachedConstant = true;
             }
-            records.Add(new LinkRecord(LinkRecordKind.Global, g.Sym.TargetName, g.Sym.IsTuLocal,
-                globals.ToString(globalStart, globals.Length - globalStart)));
+        }
+        while (reachedConstant);
+        for (var i = 0; i < globalTexts.Length; i++)
+        {
+            if (globalTexts[i] is not var (storageText, initText)) { continue; }
+            var sym = unit.Globals[i].Sym;
+            storage.Append(storageText);
+            if (unit.ConstStatics.Contains(sym))
+            {
+                constants.Append(initText);
+                records.Add(new LinkRecord(LinkRecordKind.Storage, sym.TargetName, sym.IsTuLocal, storageText + initText));
+                continue;
+            }
+            globals.Append(initText);
+            if (storageText.Length > 0) { records.Add(new LinkRecord(LinkRecordKind.Storage, sym.TargetName, sym.IsTuLocal, storageText)); }
+            records.Add(new LinkRecord(LinkRecordKind.Global, sym.TargetName, sym.IsTuLocal, initText));
         }
 
-        // One global's field (or property) text, appended to `globals`.
-        void AppendGlobal(GlobalVar g)
+        // One global's text: the storage it points at, and its field (or property) with the initializer.
+        (string Storage, string Init) GlobalText(GlobalVar g)
+        {
+            var storageText = new StringBuilder();
+            var fieldText = new StringBuilder();
+            AppendGlobal(g, storageText, fieldText);
+            return (storageText.ToString(), fieldText.ToString());
+        }
+
+        void AppendGlobal(GlobalVar g, StringBuilder storage, StringBuilder globals)
         {
             // A pointer/fn-ptr global whose address is taken is stored as `nint` so
             // Unsafe.AsPointer / Volatile.* accept it (CS0306) — the init pointer
@@ -309,7 +342,7 @@ internal sealed partial class CSharpBackend
 
         // The [[gnu::constructor]] functions, which the program's entry calls before main.
         var ctors = unit.Constructors.Select(s => (s.ConstructorPriority ?? Ir.IrModule.DefaultConstructorPriority, s.TargetName)).ToList();
-        return new CSharpBackendResult(fns, structs.ToString(), Aliases: "", storage.ToString() + globals.ToString(), mainArity, exports, mainReturnsVoid, mainReturnsErrUnion, mainErrPayloadIsVoid, tests, records, ctors);
+        return new CSharpBackendResult(fns, structs.ToString(), Aliases: "", storage.ToString() + constants + globals, mainArity, exports, mainReturnsVoid, mainReturnsErrUnion, mainErrPayloadIsVoid, tests, records, ctors);
     }
 
     // ---- type declarations -----------------------------------------------
@@ -1633,10 +1666,16 @@ internal sealed partial class CSharpBackend
 
     /// <summary>The spelling of a variable reference: the bare TargetName, or
     /// <c>DotCcGlobals.</c>-qualified when an emitted type name shadows it.</summary>
-    private string GlobalName(Symbol s) =>
-        s.IsGlobal && _typeShadowedGlobals.Contains(s.TargetName)
+    private string GlobalName(Symbol s)
+    {
+        if (s.IsGlobal && _module is { } unit && unit.ConstStatics.Contains(s)) { _namedConstStatics.Add(s); }
+        return s.IsGlobal && _typeShadowedGlobals.Contains(s.TargetName)
             ? "DotCcGlobals." + s.TargetName
             : s.TargetName;
+    }
+
+    /// <summary>The constant statics (<see cref="IrModule.ConstStatics"/>) the emitted text names so far.</summary>
+    private readonly HashSet<Symbol> _namedConstStatics = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>Render <paramref name="value"/> for storage into a
     /// <paramref name="target"/>-typed sink, inserting any cast C# needs.</summary>
@@ -2352,9 +2391,12 @@ internal sealed partial class CSharpBackend
             // pointer type. Assignment targets / `&` / ref-args use BareLValue (raw
             // field), so they never hit this read-cast.
             case VarRef v when NintStorage(v.Sym):
-                return v.Type.IsAtomic ? ($"({Cs(v.Type)})Atomic.Load(ref {v.Sym.TargetName})", PUnary)
-                     : v.Type.IsVolatile ? ($"({Cs(v.Type)}){VolatileRead(v.Sym.TargetName)}", PUnary)
-                     : ($"({Cs(v.Type)}){v.Sym.TargetName}", PUnary);
+            {
+                var nintField = GlobalName(v.Sym);
+                return v.Type.IsAtomic ? ($"({Cs(v.Type)})Atomic.Load(ref {nintField})", PUnary)
+                     : v.Type.IsVolatile ? ($"({Cs(v.Type)}){VolatileRead(nintField)}", PUnary)
+                     : ($"({Cs(v.Type)}){nintField}", PUnary);
+            }
             case VarRef v: return v.Sym.Kind == SymKind.Func
                 ? ($"&{v.Sym.TargetName}", PUnary)
                 : QualifiedRead(v, GlobalName(v.Sym), PPrimary);

@@ -92,6 +92,7 @@ internal sealed partial class ZigLowering
             // takes the payload type; anything else keeps its own (a call may return the error union itself).
             // So does a result-location cast builtin (`return @intCast(total % 251);` in a `!u8` main).
             var v = valueItem.Content is Zig.AnonStructInit or Zig.AnonStructInitEmpty or Zig.EnumLit
+                        or Zig.PreAddrOf { Arg1.Content: Zig.AnonStructInit or Zig.AnonStructInitEmpty }
                     || valueItem.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var castTok }
                        && Tok(castTok) is "@intCast" or "@truncate" or "@ptrCast" or "@bitCast" or "@floatCast"
                           or "@intFromFloat" or "@floatFromInt" or "@enumFromInt" or "@alignCast"

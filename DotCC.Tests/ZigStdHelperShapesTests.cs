@@ -156,8 +156,7 @@ public sealed class ZigStdHelperShapesTests
     public void Dupe_and_an_empty_array_at_an_error_union_slice_return()
     {
         var cs = EmitZig(Program);
-        cs.ShouldContain("byte* __cl0 = stackalloc byte[]{ 7 };");
-        cs.ShouldContain("return ErrUnion<Slice<byte>>.Ok((Cond.B(z) ? ErrUnion.Try(ZigAlloc.Dupe(a, new ConstSlice<byte>(__cl0, 1UL), 1)) : new Slice<byte>(null, 0UL)));");
+        cs.ShouldContain("return ErrUnion<Slice<byte>>.Ok((Cond.B(z) ? ErrUnion.Try(ZigAlloc.Dupe(a, new ConstSlice<byte>(root__anon0, 1UL), 1)) : new Slice<byte>(null, 0UL)));");
     }
 
     [Fact]
@@ -2494,9 +2493,10 @@ public sealed class ZigStdHelperShapesTests
                 return nums.vals[1] + direct[2];
             }
             """);
-        // Task #115: a static field's initializer cannot hold a `stackalloc` (CS1503), and the array outlives every frame.
-        cs.ShouldContain("vals = new ConstSlice<byte>(Libc.GlobalArrayFrom<byte>(new byte[]{ 7, 9 }), 2UL)");
-        cs.ShouldContain("direct = new ConstSlice<byte>(Libc.GlobalArrayFrom<byte>(new byte[]{ 1, 2, 3 }), 3UL)");
+        // Task #115: a static field's initializer cannot hold a `stackalloc` (CS1503), and the array outlives every frame:
+        // each literal is a static of its own (GH #163).
+        cs.ShouldContain("vals = new ConstSlice<byte>(root__anon0, 2UL)");
+        cs.ShouldContain("direct = new ConstSlice<byte>(root__anon1, 3UL)");
     }
 
     [Fact]
@@ -3795,7 +3795,7 @@ public sealed class ZigStdHelperShapesTests
         // length is `bytes.len / @sizeOf(T)`, and a slice built in place gives its own parts. zig returns 49.
         cs.ShouldContain("Slice<ushort> words = new Slice<ushort>((ushort*)raw, 8UL / ((ulong)(sizeof(ushort))));");
         cs.ShouldContain("Slice<uint> view = new Slice<uint>((uint*)(raw + 0), (8UL - (ulong)0) / ((ulong)(sizeof(uint))));");
-        cs.ShouldContain("ConstSlice<ushort> s = new ConstSlice<ushort>((ushort*)b, 6UL / ((ulong)(sizeof(ushort))));");
+        cs.ShouldContain("ConstSlice<ushort> s = new ConstSlice<ushort>((ushort*)(byte*)root__anon0, 6UL / ((ulong)(sizeof(ushort))));");
     }
 
     [Fact]
@@ -3887,8 +3887,8 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #138: `list.insertSlice(gpa, i, items)` maps onto the runtime ZigList, its slice argument coerced as
         // appendSlice's is (an anonymous list literal's address, `&arr`). zig returns 175.
-        cs.ShouldContain("_ = ErrUnion.Try(l.InsertSlice(ZigAlloc.FbaAllocator(&fba), 1, new Slice<ushort>(__cl1, 3UL), 1));");
-        cs.ShouldContain("_ = ErrUnion.Try(l.InsertSlice(ZigAlloc.FbaAllocator(&fba), l.Items.Len, new Slice<ushort>(__cl3, 2UL), 1));");
+        cs.ShouldContain("_ = ErrUnion.Try(l.InsertSlice(ZigAlloc.FbaAllocator(&fba), 1, new Slice<ushort>(root__anon1, 3UL), 1));");
+        cs.ShouldContain("_ = ErrUnion.Try(l.InsertSlice(ZigAlloc.FbaAllocator(&fba), l.Items.Len, new Slice<ushort>(root__anon3, 2UL), 1));");
     }
 
     [Fact]
@@ -4027,7 +4027,7 @@ public sealed class ZigStdHelperShapesTests
         // zig returns 42.
         cs.ShouldContain("public unsafe fixed byte buf[4];");
         cs.ShouldContain("byte* q = p + 2;");
-        cs.ShouldContain("Slice<byte> tail = new Slice<byte>(bytes + (ulong)n, 5UL - (ulong)(ulong)n);");
+        cs.ShouldContain("Slice<byte> tail = new Slice<byte>(root__anon0 + (ulong)n, 5UL - (ulong)(ulong)n);");
         cs.ShouldContain("byte* t = stackalloc byte[3];");
     }
 
@@ -5463,8 +5463,8 @@ public sealed class ZigStdHelperShapesTests
         // Task #172: `appendNTimes` / `replaceRange` (and their AssumeCapacity forms) map onto the runtime ZigList, the
         // replacement slice coerced as insertSlice's is (`&.{}` an empty one). zig returns 83.
         cs.ShouldContain("_ = ErrUnion.Try(l.AppendNTimes(ZigAlloc.FbaAllocator(&fba), 7, 3, 1));");
-        cs.ShouldContain("l.ReplaceRangeAssumeCapacity(0, 1, new Slice<byte>(__cl1, 1UL));");
-        cs.ShouldContain("_ = ErrUnion.Try(l.ReplaceRange(ZigAlloc.FbaAllocator(&fba), 2, 2, new Slice<byte>(__cl2, 3UL), 1));");
+        cs.ShouldContain("l.ReplaceRangeAssumeCapacity(0, 1, new Slice<byte>(root__anon1, 1UL));");
+        cs.ShouldContain("_ = ErrUnion.Try(l.ReplaceRange(ZigAlloc.FbaAllocator(&fba), 2, 2, new Slice<byte>(root__anon2, 3UL), 1));");
         cs.ShouldContain("l.AppendNTimesAssumeCapacity(3, 2);");
     }
 
@@ -6228,7 +6228,7 @@ public sealed class ZigStdHelperShapesTests
         // Task #194 (std.Deque's `@memcpy(deque.buffer[deque.head..], items.ptr)`): a many-item pointer takes the other
         // operand's length, through the runtime's pointer overloads. zig returns 40.
         cs.ShouldContain("ZigMem.CopyForwards<byte>(new Slice<byte>(dst + 0, (ulong)(3 - 0)), p);");
-        cs.ShouldContain("ZigMem.CopyForwards<byte>(q, new Slice<byte>(src + 1, (ulong)(3 - 1)));");
+        cs.ShouldContain("ZigMem.CopyForwards<byte>(q, new Slice<byte>(root__anon0 + 1, (ulong)(3 - 1)));");
         cs.ShouldContain("ZigMem.Move<byte>(new Slice<byte>(dst + 1, 4UL - (ulong)1), p);");
     }
 

@@ -90,10 +90,11 @@ internal sealed partial class ZigLowering
             // single-site rule). `try` still needs error unions (Milestone B).
             case Zig.PreAddrOf p:
             {
-                // `&vtable` of a CONTAINER const (`.inner = .{ .vtable = &vtable }`): zig gives the const static
-                // storage, so every `&` is one lasting address, never a copy on the current frame.
-                if (TryStaticContainerConstAddress(p.Arg1) is { } constAddress) { return constAddress; }
-                var operand = LowerExpr(p.Arg1);
+                // `&vtable` of a container's or a module's const (`.inner = .{ .vtable = &vtable }`): zig gives the const
+                // static storage, so every `&` is one lasting address, never a copy on the current frame.
+                if (TryStaticConstAddress(p.Arg1) is { } constAddress) { return constAddress; }
+                // `&[_]u8{ 1, 2 }` / `&S{ .x = 1 }`: a comptime-known literal, or a const local holding one, is there too.
+                var operand = InStaticStorage(LowerExpr(p.Arg1));
                 if (Unparen(operand) is VarRef { Sym: { Kind: SymKind.Var or SymKind.Param } s })
                 {
                     s.AddressTaken = true;

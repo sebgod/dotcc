@@ -238,7 +238,7 @@ internal sealed partial class IrBuilder
         {
             for (var i = globalsBefore; i < Module.Globals.Count; i++) { Module.LibraryGlobals.Add(Module.Globals[i].Sym); }
         }
-        if (ObjectKey is { } key) { QualifyTuLocals(key); }
+        if (ObjectKey is { } key) { Module.QualifyTuLocals(key); }
     }
 
     /// <summary>The functions this unit has declared or defined. A function with internal linkage
@@ -278,21 +278,6 @@ internal sealed partial class IrBuilder
     /// checks only under <c>-pedantic</c>): a call to an undeclared function is C90's
     /// implicit declaration, and an error from C99 on.</summary>
     internal CDialect Dialect { get; init; } = CDialect.Default;
-
-    /// <summary>Give every name only this unit can reach its <paramref name="key"/>: the
-    /// functions and objects it defines with internal linkage and its static locals. Every
-    /// reference holds the symbol, so they print the qualified name too.</summary>
-    private void QualifyTuLocals(string key)
-    {
-        foreach (var fn in Functions)
-        {
-            if (fn.Sym.IsTuLocal) { fn.Sym.TargetName += "__" + key; }
-        }
-        foreach (var g in Globals)
-        {
-            if (g.Sym.IsTuLocal) { g.Sym.TargetName += "__" + key; }
-        }
-    }
 
     /// <summary>
     /// The name of a synthesized anonymous aggregate over <paramref name="memberList"/>. A

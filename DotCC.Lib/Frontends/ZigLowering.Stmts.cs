@@ -557,13 +557,36 @@ internal sealed partial class ZigLowering
     /// <summary>Container consts whose labeled block evaluated to a <c>comptime_int</c>, kept as that literal rather than a
     /// static (task #108), by container and name.</summary>
     private readonly Dictionary<(string Container, string Name), CExpr> _foldedContainerConsts = new();
-    /// <summary>The address of a container const named by <paramref name="operand"/> (a bare sibling const, or
-    /// <c>Container.name</c>), in static storage: <c>&amp;vtable</c> in std.Io.Writer.Allocating's <c>.vtable = &amp;vtable</c>.
-    /// The const was re-lowered as a VALUE at each use, so its address was a copy on the current frame, which dangles
-    /// once that frame returns (a silent crash). Memoized, so every <c>&amp;</c> is the same address, as in zig. Null when
-    /// the operand is not a container const, or its value is not a constant initializer.</summary>
-    private CExpr? TryStaticContainerConstAddress(Item operand)
+    /// <summary>The address of a compile-time const named by <paramref name="operand"/>, in static storage: a container's (a
+    /// bare sibling, or <c>Container.name</c>: <c>&amp;vtable</c> in std.Io.Writer.Allocating's <c>.vtable = &amp;vtable</c>), or
+    /// a module's (<c>&amp;builtin.cpu</c>). Such a const is re-lowered as a VALUE at each use, so its address was a copy on
+    /// the current frame, which dangles once that frame returns (a silent crash). Memoized, so every <c>&amp;</c> is the same
+    /// address, as in zig. Null when the operand names no such const, or its value is not an aggregate.</summary>
+    private CExpr? TryStaticConstAddress(Item operand)
     {
+        if (operand.Content is Zig.Grouped g) { return TryStaticConstAddress(g.Arg1); }
+        // `&rich` in the module that declares it, `&lib.rich` from another: a top-level value const of a module that is
+        // lowered lazily (a root unit's own is a global already).
+        if (operand.Content is Zig.Ident top && _symbols.Resolve(Tok(top.Arg0)) is null && StaticLazyConst(Tok(top.Arg0)) is { } own)
+        {
+            return AddressOfStatic(own);
+        }
+        if (operand.Content is Zig.Field dotted && !IsCuratedStdPath(dotted.Arg0)
+            && !(TryResolveStdPath(operand, out var stdPath) && ZigCuratedStd.Find(stdPath, CuratedShape.Value) is not null))
+        {
+            var dottedName = Tok(dotted.Arg2);
+            if (ResolveModulePath(dotted.Arg0) is { Lowering: { } module })
+            {
+                return module.StaticLazyConst(dottedName) is { } exported ? AddressOfStatic(exported) : null;
+            }
+            // `&std.Target.x86.cpu.x86_64_v3`: a const of a container another module declares.
+            if (dotted.Arg0.Content is Zig.Field && TryResolveModuleNestedType(dotted.Arg0) is { Type: var nestedType, Owner: var owner }
+                && ContainerTypeName(nestedType) is { } nested
+                && owner._containerConsts.TryGetValue(nested, out var nestedConsts) && nestedConsts.TryGetValue(dottedName, out var entry))
+            {
+                return owner.StaticContainerConst(nested, dottedName, entry.typeItem, entry.rhs) is { } theirs ? AddressOfStatic(theirs) : null;
+            }
+        }
         (string Container, string Name, Item? TypeItem, Item Rhs)? found = null;
         if (operand.Content is Zig.Ident id && _symbols.Resolve(Tok(id.Arg0)) is null)
         {
@@ -582,30 +605,109 @@ internal sealed partial class ZigLowering
         {
             found = (cn, Tok(f.Arg2), member.typeItem, member.rhs);
         }
-        if (found is not var (container, name, typeItem, rhs)) { return null; }
-        if (!_staticContainerConsts.TryGetValue((container, name), out var sym))
-        {
-            var value = LowerContainerConst(container, name, typeItem, rhs);
-            // An ARRAY const of literal elements too (std.hash.XxHash3's `const secret = &default_secret;` over a
-            // `[192]u8`, task #178): inlined at each read, `&` of it had been a temp's address (`byte**`, a bad emit).
-            if (value.Type.Unqualified is not (CType.Named or CType.Array) || !IsStaticInitializer(value)) { return null; }
-            sym = _symbols.Declare(new Symbol
-            {
-                Name = $"{container}__{name}__static", Kind = SymKind.Var, Type = value.Type, Storage = Storage.Static, IsGlobal = true,
-            });
-            _ir.Globals.Add(new GlobalVar(sym, value));
-            sym.AddressTaken = true;
-            // The interpreter reads a static array through its value, so a comptime block over `&empty_vals` still evaluates.
-            if (value.Type.Unqualified is CType.Array && _ir.EvalComptimeValue(value) is { } arrayValue) { _ir.ComptimeGlobals[sym] = arrayValue; }
-            _staticContainerConsts[(container, name)] = sym;
-        }
-        // A static array renders as its element pointer, which is already the pointer to the array (as `&arr` of a local is).
-        if (sym.Type.Unqualified is CType.Array)
-        {
-            return new VarRef(sym) { Type = new CType.Pointer(sym.Type.WithQuals(TypeQual.Const)) };
-        }
-        return new Unary(UnOp.AddrOf, new VarRef(sym) { Type = sym.Type, IsLValue = true }) { Type = new CType.Pointer(sym.Type) };
+        return found is var (container, name, typeItem, rhs) && StaticContainerConst(container, name, typeItem, rhs) is { } sym
+            ? AddressOfStatic(sym)
+            : null;
     }
+
+    /// <summary>The static holding container <paramref name="container"/>'s const <paramref name="name"/>, made on first
+    /// use; null when the const has no static form (a function, an untyped scalar).</summary>
+    private Symbol? StaticContainerConst(string container, string name, Item? typeItem, Item rhs)
+    {
+        if (_staticContainerConsts.TryGetValue((container, name), out var known)) { return known; }
+        var (value, pre) = LowerConstValue(() => LowerContainerConst(container, name, typeItem, rhs));
+        // A labeled block's const made its own static while lowering.
+        if (_staticContainerConsts.TryGetValue((container, name), out var made)) { return made; }
+        var declared = typeItem is null ? null : LowerType(typeItem);
+        return ConstStatic($"{container}__{name}__static", value, pre, declared) is { } sym ? _staticContainerConsts[(container, name)] = sym : null;
+    }
+
+    /// <summary>Lower a compile-time constant's value under a hoist buffer of its own, returning the statements it needed
+    /// first: they belong to the constant's initializer, never to the statement that happens to read it.</summary>
+    private (CExpr Value, List<CStmt> Pre) LowerConstValue(System.Func<CExpr> lower)
+    {
+        using var hoist = EnterFreshHoist();
+        var value = lower();
+        return (value, _hoist ?? new List<CStmt>());
+    }
+
+    /// <summary>A static named <paramref name="name"/> holding the constant <paramref name="value"/>, as zig keeps a
+    /// compile-time constant in static memory; null for a value with no static form. An array or a struct has its own type;
+    /// a scalar takes the <paramref name="declared"/> one, and an untyped scalar (a <c>comptime_int</c>) has none. The static
+    /// is initialized once, by <paramref name="pre"/> first when the value needed statements, and the comptime interpreter
+    /// reads it through its value (<see cref="IrModule.ConstGlobalInits"/>), so a comptime read of it folds as the inlined
+    /// constant did.</summary>
+    private Symbol? ConstStatic(string name, CExpr value, List<CStmt> pre, CType? declared = null)
+    {
+        var scalar = declared?.Unqualified is CType.Prim { IsComptimeInt: false } or CType.Enum or CType.Slice or CType.Optional or CType.Pointer
+            ? declared.Unqualified
+            : null;
+        Symbol sym;
+        if (value is StackArray { Type: CType.Array arrayType } literal && pre.Count == 0)
+        {
+            var (element, elems) = FlattenArrayLiteral(name, literal);
+            sym = AddArrayGlobal(name, arrayType, new PinnedArray(element, elems, null) { Type = new CType.Pointer(element) }, unitLocal: true);
+        }
+        else if (value.Type.Unqualified is CType.Named && value is not VarRef || scalar is not null)
+        {
+            sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = scalar ?? value.Type, Storage = Storage.Static, IsGlobal = true, IsTuLocal = true });
+            _ir.Globals.Add(new GlobalVar(sym, pre.Count == 0 ? value : InitFunctionCall(name, pre, value)));
+        }
+        else
+        {
+            return null;
+        }
+        sym.AddressTaken = true;
+        _ir.NoteReference(null, sym);
+        _ir.ConstStatics.Add(sym);
+        if (pre.Count == 0) { _ir.ConstGlobalInits[sym] = value; }
+        return sym;
+    }
+
+    /// <summary>The address of a constant's static. An array's renders as its element pointer, which is already the pointer
+    /// to the array (as <c>&amp;arr</c> of a local is).</summary>
+    private static CExpr AddressOfStatic(Symbol sym)
+        => sym.Type.Unqualified is CType.Array
+            ? new VarRef(sym) { Type = new CType.Pointer(sym.Type.WithQuals(TypeQual.Const)) }
+            : new Unary(UnOp.AddrOf, new VarRef(sym) { Type = sym.Type, IsLValue = true }) { Type = new CType.Pointer(sym.Type.WithQuals(TypeQual.Const)) };
+
+    /// <summary>An operand whose address is being taken (<c>&amp;x</c>, or <c>x[a..b]</c> of an array): a comptime-known array or
+    /// struct literal, and a <c>const</c> local holding a comptime-known value, are read from static storage, where zig keeps
+    /// them; any other operand is returned as it is. On the current frame they dangled as soon as it returned:
+    /// <c>fn f() []const u8 { return &amp;.{ 1, 2, 3 }; }</c> handed out stack memory (GH #163).</summary>
+    private CExpr InStaticStorage(CExpr operand)
+    {
+        // Under the comptime interpreter a value is comptime memory already.
+        if (_loweringForComptimeEval > 0) { return operand; }
+        var local = Unparen(operand) is VarRef { Sym: { IsGlobal: false } s } ? s : null;
+        if (local is not null && _constLocalStatics.TryGetValue(local, out var known)) { return new VarRef(known) { Type = known.Type, IsLValue = true }; }
+        var value = local is null ? operand : _constLocalValues.GetValueOrDefault(local);
+        if (value is null || local is null && value is not (StackArray { Elems.Count: > 0 } or StructInit) || !IsStaticInitializer(value)
+            || ConstStatic($"{_modulePrefix ?? "root"}__anon{_ir.AnonStaticCount++}", value, [], local?.Type) is not { } sym)
+        {
+            return operand;
+        }
+        if (local is not null) { _constLocalStatics[local] = sym; }
+        return new VarRef(sym) { Type = sym.Type, IsLValue = true };
+    }
+
+    /// <summary>The initializer of each <c>const</c> local, which <see cref="InStaticStorage"/> moves to a static when
+    /// something takes the local's address and the value is comptime-known.</summary>
+    private readonly Dictionary<Symbol, CExpr> _constLocalValues = new();
+
+    /// <summary>The static holding each <c>const</c> local whose address was taken.</summary>
+    private readonly Dictionary<Symbol, Symbol> _constLocalStatics = new();
+
+    /// <summary>The value a <c>const</c> local's lowered declaration gives it, or null for a declaration of another shape (one
+    /// that fills the local with statements).</summary>
+    private static CExpr? ConstLocalValue(CStmt declaration, Symbol local) => declaration switch
+    {
+        DeclStmt { Decls: [{ Init: { } init } decl] } when ReferenceEquals(decl.Sym, local) => init,
+        ArrayDecl { Inits: { } inits } array when ReferenceEquals(array.Sym, local)
+            && local.Type.Unqualified is CType.Array { Element: var element, Count: { } count } arrayType
+            && element.Unqualified is not CType.Array && inits.Count == count => new StackArray(element, inits) { Type = arrayType },
+        _ => null,
+    };
     /// <summary>Lower <c>&amp;.{ … }</c> result-located at a pointer to <paramref name="pointee"/>. zig puts a
     /// comptime-known literal in static storage (every evaluation yields the same address), so its
     /// struct value becomes a synthesized static global and the expression its address: std's VTable
@@ -617,31 +719,28 @@ internal sealed partial class ZigLowering
         // Inside a block the comptime interpreter evaluates (TryComptimeReturnBlock, task #100) the literal is comptime
         // memory, whatever its fields: the interpreter reads `&` of an aggregate as the aggregate, and the splice pins it.
         if (_loweringForComptimeEval > 0) { return new Unary(UnOp.AddrOf, value) { Type = new CType.Pointer(pointee) }; }
-        if (!IsStaticInitializer(value))
+        if (InStaticStorage(value) is not VarRef { Sym.IsGlobal: true } global)
         {
             throw new IrUnsupportedException(
                 "zig `&.{ … }` with a runtime-known field (a pointer to a stack temporary) is not supported yet; "
                 + "a comptime-known one (constants, function names) is");
         }
-        var sym = _symbols.Declare(new Symbol
-        {
-            Name = $"{_modulePrefix ?? "root"}__anon{_anonStaticCounter++}", Kind = SymKind.Var, Type = value.Type,
-            Storage = Storage.Static, IsGlobal = true,
-        });
-        _ir.Globals.Add(new GlobalVar(sym, value));
-        sym.AddressTaken = true;
-        var global = new VarRef(sym) { Type = value.Type, IsLValue = true };
         return new Unary(UnOp.AddrOf, global) { Type = new CType.Pointer(pointee) };
     }
-    /// <summary>Counter for the static globals <see cref="LowerAddressOfStructLiteral"/> synthesizes.</summary>
-    private int _anonStaticCounter;
+
     /// <summary>True when <paramref name="e"/> is comptime-known data a static initializer can hold: a
-    /// literal, an enum constant, a function address, a default, or a struct literal of those.</summary>
-    private static bool IsStaticInitializer(CExpr e) => e switch
+    /// literal, an enum constant, a function address, a default, the address of a static (or a slice over one), or a
+    /// struct or array literal of those.</summary>
+    private bool IsStaticInitializer(CExpr e) => e switch
     {
-        LitInt or LitFloat or LitBool or EnumConstRef or NullPtr or DefaultLit => true,
+        LitInt or LitFloat or LitBool or LitStr or EnumConstRef or NullPtr or DefaultLit => true,
         VarRef { Sym.Kind: SymKind.Func } => true,
+        Unary { Op: UnOp.Neg, Operand: LitInt or LitFloat } => true,
         Unary { Op: UnOp.AddrOf, Operand: VarRef { Sym.Kind: SymKind.Func } } => true,
+        Unary { Op: UnOp.AddrOf, Operand: VarRef { Sym.IsGlobal: true, Sym.IsThreadLocal: false } } => true,
+        // A constant's static, read by value or (an array) as the pointer to its elements: it is initialized before this one.
+        VarRef v => _ir.ConstStatics.Contains(v.Sym),
+        SliceNew sl => IsStaticInitializer(sl.Ptr) && IsStaticInitializer(sl.Len),
         Cast c => IsStaticInitializer(c.Operand),
         Paren p => IsStaticInitializer(p.Inner),
         ComptimeFold { Resolved: { } r } => IsStaticInitializer(r),
@@ -677,7 +776,7 @@ internal sealed partial class ZigLowering
         // `p[1] = v` with `p: *[2]u32` indexes the array `p` POINTS AT (PointedArray retypes the pointer to its array), so
         // the storage is the pointee, not the binding: a `const p` or a parameter still writes through.
         _ when PointedArrayPointee(lvalue) is { } pointee => pointee.IsConst,
-        VarRef { Sym: var s } => _zigConstBindings.Contains(s) || s.Kind == SymKind.Param,
+        VarRef { Sym: var s } => _zigConstBindings.Contains(s) || s.Kind == SymKind.Param || _ir.ConstStatics.Contains(s),
         Member { Arrow: true } m => m.Base.Type.Unqualified is CType.Pointer { Pointee.IsConst: true },
         Member m => IsConstStorage(m.Base),
         DotCC.Ir.Index ix => ix.Base.Type.Unqualified switch

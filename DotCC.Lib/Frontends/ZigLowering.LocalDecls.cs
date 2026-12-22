@@ -292,6 +292,7 @@ internal sealed partial class ZigLowering
         if (isConst && _symbols.Resolve(Tok(nameTok)) is { } declared && !ReferenceEquals(declared, before))
         {
             _zigConstBindings.Add(declared);
+            if (ConstLocalValue(decl, declared) is { } value) { _constLocalValues[declared] = value; }
         }
         return decl;
     }

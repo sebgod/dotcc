@@ -10310,6 +10310,89 @@ public sealed class ZigOracleTests
             "    }\n" +
             "    return i + n + v + k + sum;\n" +
             "}\n", 42, "" },
+        // GH #163: a comptime-known literal whose address is taken is in static storage, so it outlives the function that
+        // spells it, however the result type wraps it. `churn` overwrites the stack the old lowering left the literals on.
+        new object[] { "const_literals_outlive_the_frame", """
+            const P = struct { x: u8, y: u8 = 4 };
+            const N = struct { v: u8, kids: []const N = &.{} };
+            fn churn(seed: u8) u8 {
+                var buf: [900]u8 = undefined;
+                for (&buf) |*b| b.* = seed;
+                var acc: u8 = 0;
+                for (buf) |b| acc +%= b;
+                return acc;
+            }
+            fn total(items: []const u8) u8 {
+                var acc: u8 = 0;
+                for (items) |item| acc += item;
+                return acc;
+            }
+            fn list() []const u8 { return &.{ 1, 2, 3 }; }
+            fn typed() []const u8 { return &[_]u8{ 4, 5 }; }
+            fn array() *const [2]u8 { return &.{ 1, 1 }; }
+            fn one() *const P { return &P{ .x = 2 }; }
+            fn maybe() ?[]const u8 { return &.{ 2, 1 }; }
+            fn fallible() ![]const u8 { return &.{ 1, 2 }; }
+            fn words(i: u8) []const []const u8 { return if (i == 0) &.{ "ab", "c" } else &.{"defg"}; }
+            fn tree() N { return .{ .v = 1, .kids = &.{ .{ .v = 1 }, .{ .v = 0, .kids = &.{.{ .v = 2 }} } } }; }
+            pub fn main() !u8 {
+                const a = list();
+                const b = typed();
+                const c = array();
+                const d = one();
+                const e = maybe();
+                const f = try fallible();
+                const g = words(0);
+                const h = words(1);
+                const t = tree();
+                if (churn(7) != 156) return 1;
+                return total(a) + total(b) + total(c) + d.x + d.y + total(e.?) + total(f) +
+                    @as(u8, @intCast(g[0].len + g[1].len + h[0].len)) + t.kids[1].kids[0].v + t.kids[0].v;
+            }
+            """, 39, "" },
+        // The same for a `const` local with a comptime-known value, a slice of one, and a container const.
+        new object[] { "const_locals_outlive_the_frame", """
+            const S = struct { p: ?*const S = null, v: u8 };
+            const K = struct {
+                const n: u8 = 11;
+                const xs = [_]u16{ 3, 4 };
+            };
+            fn churn(seed: u8) u8 {
+                var buf: [900]u8 = undefined;
+                for (&buf) |*b| b.* = seed;
+                var acc: u8 = 0;
+                for (buf) |b| acc +%= b;
+                return acc;
+            }
+            fn number() *const u8 {
+                const x: u8 = 5;
+                return &x;
+            }
+            fn tail() []const u8 {
+                const digits = [_]u8{ 7, 8, 9 };
+                return digits[1..];
+            }
+            fn chain() *const S {
+                const inner = S{ .v = 6 };
+                const outer: S = .{ .p = &inner, .v = 1 };
+                return &outer;
+            }
+            fn held() *const u8 {
+                return &K.n;
+            }
+            fn wide() []const u16 {
+                return &K.xs;
+            }
+            pub fn main() u8 {
+                const a = number();
+                const b = tail();
+                const c = chain();
+                const d = held();
+                const e = wide();
+                if (churn(7) != 156) return 1;
+                return a.* + b[0] + c.p.?.v + c.v + d.* + @as(u8, @intCast(e[0] + e[1])) + @as(u8, @intCast(b.len));
+            }
+            """, 40, "" },
         // GH #130: optionals as slice elements, in every place a slice of them comes from.
         new object[] { "optional_slice_elements", """
             const std = @import("std");
@@ -11059,6 +11142,57 @@ public sealed class ZigOracleTests
             "pub fn make(v: u8) Outer {\n" +
             "    return .{ .inner = .{ .v = v }, .w = 1 };\n" +
             "}\n", 42, "" },
+        // GH #163: a module's const is one static, whoever takes its address: read by value from a function that returned,
+        // in a loop condition and a value `if`, copied into a global, and compared by address.
+        new object[] { "module_const_address", """
+            const lib = @import("lib.zig");
+            var copy: lib.Pair = lib.pair;
+            fn churn(seed: u8) u8 {
+                var buf: [900]u8 = undefined;
+                for (&buf) |*b| b.* = seed;
+                var acc: u8 = 0;
+                for (buf) |b| acc +%= b;
+                return acc;
+            }
+            fn byValue() lib.Opt {
+                return lib.rich;
+            }
+            fn byAddress() *const lib.Pair {
+                return &lib.pair;
+            }
+            fn deep() *const lib.Opt {
+                return &lib.ns.deep;
+            }
+            fn below(p: lib.Pair, i: u8) bool {
+                return i < p.a.items[2];
+            }
+            pub fn main() u8 {
+                const a = byValue();
+                const b = byAddress();
+                const c = deep();
+                if (churn(7) != 156) return 1;
+                var i: u8 = 0;
+                while (below(lib.pair, i)) i += 1;
+                const picked = if (i == 3) lib.pair else copy;
+                copy.sum += 1;
+                const same: u8 = if (b.a == &lib.rich and picked.a == b.a) 10 else 0;
+                return a.items[0] + a.n + b.sum + c.items[1] + i + copy.sum + same;
+            }
+            """,
+            "lib.zig", """
+            pub const Opt = struct { items: []const u8, n: u8 = 0 };
+            pub const rich: Opt = .{ .items = &.{ 1, 2, 3 }, .n = 4 };
+            pub const Pair = struct { a: *const Opt, sum: u8 };
+            fn total(xs: []const u8) u8 {
+                var t: u8 = 0;
+                for (xs) |x| t += x;
+                return t;
+            }
+            pub const pair: Pair = .{ .a = &rich, .sum = total(&.{ 4, 5 }) };
+            pub const ns = struct {
+                pub const deep: Opt = .{ .items = &.{ 5, 5 } };
+            };
+            """, 42, "" },
     };
 
     [Theory]
@@ -11292,6 +11426,45 @@ public sealed class ZigOracleTests
             "    const simd = comptime (builtin.cpu.has(.x86, .sse2) or builtin.cpu.has(.aarch64, .neon));\n" +
             "    return @intCast(cl / 4 + @as(u16, @intFromBool(simd)) * 10);\n" +
             "}\n", 42);
+
+    /// <summary><c>builtin.cpu</c> read at RUN time (GH #163): by address from a function that returned, copied into
+    /// globals, in a loop condition and a value <c>if</c>. The model is this host's, whose name zig's native detection and
+    /// .NET's spell differently, so the program asks only what holds for both.</summary>
+    [Fact]
+    public void Dotcc_matches_zig_std_builtin_cpu_as_a_runtime_value_from_source() =>
+        MatchesZigWithRealStd("builtincpuvalue", """
+            const std = @import("std");
+            const builtin = @import("builtin");
+            const Holder = struct { cpu: *const std.Target.Cpu, n: u8 };
+            const fixed = builtin.cpu;
+            var own: std.Target.Cpu = builtin.cpu;
+            fn hold() Holder {
+                return .{ .cpu = &builtin.cpu, .n = 1 };
+            }
+            fn churn(seed: u8) u8 {
+                var buf: [900]u8 = undefined;
+                for (&buf) |*b| b.* = seed;
+                var acc: u8 = 0;
+                for (buf) |b| acc +%= b;
+                return acc;
+            }
+            fn named(c: *const std.Target.Cpu) u8 {
+                return @intFromBool(std.mem.eql(u8, c.model.name, builtin.cpu.model.name) and c.model.name.len > 0);
+            }
+            fn more(c: std.Target.Cpu, i: u8) bool {
+                return c.model.name.len > 0 and i < 30;
+            }
+            pub fn main() u8 {
+                const h = hold();
+                if (churn(7) != 156) return 1;
+                var i: u8 = 0;
+                while (more(builtin.cpu, i)) i += 1;
+                const picked = if (i == 30) builtin.cpu else own;
+                own.arch = .avr;
+                const moved: u8 = if (own.arch == .avr and fixed.arch == builtin.cpu.arch) 7 else 0;
+                return named(h.cpu) + named(&fixed) + named(&own) + named(&picked) + h.n + i + moved;
+            }
+            """, 42);
 
     /// <summary><c>std.array_list.Aligned(u8, null)</c> growing through <c>page_allocator</c>, all of it from the real
     /// std source: the list's growth policy reads <c>std.atomic.cache_line</c>, a <c>comptime_int</c> computed by

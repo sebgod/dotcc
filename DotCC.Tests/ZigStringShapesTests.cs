@@ -191,8 +191,7 @@ public sealed class ZigStringShapesTests
     public void Append_slice_of_an_anonymous_list_literal_and_slice_as_bytes_lower()
     {
         var cs = EmitZig(ListProgram);
-        cs.ShouldContain("ushort* __cl0 = stackalloc ushort[]{ 3, 4, 5 };");
-        cs.ShouldContain("list.AppendSlice(ZigAlloc.CHeap(), new Slice<ushort>(__cl0, 3UL), 1)");
+        cs.ShouldContain("list.AppendSlice(ZigAlloc.CHeap(), new Slice<ushort>(root__anon0, 3UL), 1)");
         cs.ShouldContain("Slice<byte> bytes = new Slice<byte>((byte*)list.Items.Ptr, list.Items.Len * ((ulong)(sizeof(ushort))));");
     }
 }
