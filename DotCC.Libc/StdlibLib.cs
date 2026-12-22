@@ -373,10 +373,10 @@ public static unsafe partial class Libc
         return 0;
     }
 
-    /// <summary>Call the functions <see cref="atexit"/> registered, the last registered first,
-    /// each once (one that registers another while they run gets it called too): what
-    /// <see cref="exit"/> does first, and what the program's entry does when <c>main</c>
-    /// returns (C11 5.1.2.2.3).</summary>
+    /// <summary>End the program normally (C11 7.22.4.4): call the functions <see cref="atexit"/>
+    /// registered, the last registered first, each once (one that registers another while they run gets
+    /// it called too), then write out what the open streams still buffer. It is what <see cref="exit"/>
+    /// does first, and what the program's entry does when <c>main</c> returns (C11 5.1.2.2.3).</summary>
     public static void RunAtExit()
     {
         while (true)
@@ -384,16 +384,17 @@ public static unsafe partial class Libc
             nint func;
             lock (s_atExit)
             {
-                if (s_atExit.Count == 0) { return; }
+                if (s_atExit.Count == 0) { break; }
                 func = s_atExit[^1];
                 s_atExit.RemoveAt(s_atExit.Count - 1);
             }
             ((delegate*<void>)func)();
         }
+        CloseStreamsAtExit();
     }
 
-    /// <summary><c>exit(code)</c>: call the <see cref="atexit"/> functions, then terminate the
-    /// program with <paramref name="code"/> (<see cref="Environment.Exit(int)"/>).</summary>
+    /// <summary><c>exit(code)</c>: call the <see cref="atexit"/> functions and flush the streams, then
+    /// terminate the program with <paramref name="code"/> (<see cref="Environment.Exit(int)"/>).</summary>
     public static void exit(int code)
     {
         RunAtExit();
@@ -401,7 +402,7 @@ public static unsafe partial class Libc
     }
 
     /// <summary><c>_Exit(code)</c> (C99) — terminate immediately without flushing
-    /// or running handlers. Same backing as <see cref="exit"/> here.</summary>
+    /// or running handlers.</summary>
     public static void _Exit(int code) => Environment.Exit(code);
 
     /// <summary><c>abort()</c> — abnormal termination. Routes to
