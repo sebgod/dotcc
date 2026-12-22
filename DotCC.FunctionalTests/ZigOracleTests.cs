@@ -10587,6 +10587,110 @@ public sealed class ZigOracleTests
                 return ok * 4 + element().* + field().* + a.* + b.* + c[0] + @as(u8, @intCast(K.words[1].len)) + K.link.y;
             }
             """, 176, "" },
+        // GH #138: a `[:s]T` goes back to its allocator with its sentinel, `len + 1` elements, and a `[]T` with `len`. The
+        // allocator counts what it hands out and gets back; nothing is really freed, so one slice can be given back twice.
+        new object[] { "sentinel_slice_frees_its_sentinel", """
+            const std = @import("std");
+            const Counting = struct { child: std.mem.Allocator, allocated: usize, freed: usize, asked: usize };
+            fn countingAlloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+                const self: *Counting = @ptrCast(@alignCast(ctx));
+                self.allocated += len;
+                return self.child.rawAlloc(len, alignment, ret_addr);
+            }
+            fn countingResize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+                const self: *Counting = @ptrCast(@alignCast(ctx));
+                _ = alignment;
+                _ = new_len;
+                _ = ret_addr;
+                self.asked += memory.len;
+                return false;
+            }
+            fn countingRemap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+                _ = ctx;
+                _ = memory;
+                _ = alignment;
+                _ = new_len;
+                _ = ret_addr;
+                return null;
+            }
+            fn countingFree(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+                const self: *Counting = @ptrCast(@alignCast(ctx));
+                _ = alignment;
+                _ = ret_addr;
+                self.freed += memory.len;
+            }
+            const counting_vtable = std.mem.Allocator.VTable{ .alloc = countingAlloc, .resize = countingResize, .remap = countingRemap, .free = countingFree };
+            const Named = struct { name: [:0]const u8, raw: []const u8 };
+            fn drop(a: std.mem.Allocator, z: [:0]const u8) void {
+                a.free(z);
+            }
+            fn dropAny(a: std.mem.Allocator, any: anytype) void {
+                a.free(any);
+            }
+            pub fn main() !void {
+                var state = Counting{ .child = std.heap.page_allocator, .allocated = 0, .freed = 0, .asked = 0 };
+                const a = std.mem.Allocator{ .ptr = &state, .vtable = &counting_vtable };
+                const z = try a.allocSentinel(u8, 5, 0);
+                @memset(z, 'z');
+                const plain: []u8 = z;
+                a.free(z);
+                std.debug.print("{d} {d}\n", .{ state.allocated, state.freed });
+                a.free(plain);
+                drop(a, z);
+                std.debug.print("{d}\n", .{state.freed});
+                const w = try a.allocSentinel(u16, 3, 9);
+                const end = w[3];
+                a.free(w);
+                std.debug.print("{d} {d} {d}\n", .{ state.allocated, state.freed, end });
+                const resized = a.resize(z, 20);
+                std.debug.print("{} {d}\n", .{ resized, state.asked });
+
+                var flag = true;
+                var n: usize = 4;
+                var lo: usize = 0;
+                _ = .{ &flag, &n, &lo };
+                const same = if (flag) z else z[lo..];
+                a.free(same);
+                std.debug.print("{d}\n", .{state.freed});
+                const peer = if (flag) z else plain;
+                a.free(peer);
+                std.debug.print("{d}\n", .{state.freed});
+                z[4] = 0;
+                a.free(plain[0..n :0]);
+                a.free(z[0..n]);
+                std.debug.print("{d}\n", .{state.freed});
+                const named = Named{ .name = z, .raw = z };
+                a.free(named.name);
+                a.free(named.raw);
+                std.debug.print("{d}\n", .{state.freed});
+                var maybe: ?[:0]u8 = z;
+                _ = &maybe;
+                a.free(maybe orelse z);
+                a.free(maybe orelse plain);
+                const picked = blk: {
+                    if (flag) break :blk z;
+                    break :blk plain;
+                };
+                a.free(picked);
+                std.debug.print("{d}\n", .{state.freed});
+                dropAny(a, z);
+                dropAny(a, plain);
+                std.debug.print("{d}\n", .{state.freed});
+            }
+            """, 0, "6 6\n17\n14 25 9\nfalse 6\n31\n36\n45\n56\n72\n83" },
+        // GH #138: so the FixedBufferAllocator sees the last allocation come back whole and reclaims it.
+        new object[] { "sentinel_slice_is_reclaimed", """
+            const std = @import("std");
+            pub fn main() !u8 {
+                var buf: [16]u8 = undefined;
+                var fba = std.heap.FixedBufferAllocator.init(&buf);
+                const a = fba.allocator();
+                const z = try a.allocSentinel(u8, 6, 0);
+                a.free(z);
+                const all = try a.alloc(u8, 16);
+                return @intCast(all.len);
+            }
+            """, 16, "" },
         // GH #130: optionals as slice elements, in every place a slice of them comes from.
         new object[] { "optional_slice_elements", """
             const std = @import("std");

@@ -709,16 +709,16 @@ internal sealed partial class ZigLowering
         Zig.TyManyPtrConstAlign p => new CType.Pointer(LowerDataType(p.Arg3).WithQuals(TypeQual.Const)),
         Zig.TySliceAlign s        => new CType.Slice(LowerDataType(s.Arg3)),
         Zig.TySliceConstAlign s   => new CType.Slice(LowerDataType(s.Arg4).WithQuals(TypeQual.Const)),
-        // A general sentinel (`[:s]T`, `[*:null]T`), erased in the type exactly as `[:0]`'s is.
-        Zig.TySentSliceExpr s           => new CType.Slice(LowerDataType(s.Arg4)),
-        Zig.TySentSliceConstExpr s      => new CType.Slice(LowerDataType(s.Arg5).WithQuals(TypeQual.Const)),
-        Zig.TySentSliceAlignExpr s      => new CType.Slice(LowerDataType(s.Arg5)),
-        Zig.TySentSliceConstAlignExpr s => new CType.Slice(LowerDataType(s.Arg6).WithQuals(TypeQual.Const)),
+        // A general sentinel (`[:s]T`, `[*:null]T`). A slice's rides on the type (CType.Slice.Sentinel); a pointer's is erased.
+        Zig.TySentSliceExpr s           => SentinelSlice(LowerDataType(s.Arg4), s.Arg2),
+        Zig.TySentSliceConstExpr s      => SentinelSlice(LowerDataType(s.Arg5).WithQuals(TypeQual.Const), s.Arg2),
+        Zig.TySentSliceAlignExpr s      => SentinelSlice(LowerDataType(s.Arg5), s.Arg2),
+        Zig.TySentSliceConstAlignExpr s => SentinelSlice(LowerDataType(s.Arg6).WithQuals(TypeQual.Const), s.Arg2),
         Zig.TySentPtrExpr p             => new CType.Pointer(LowerDataType(p.Arg5)),
         Zig.TySentPtrConstExpr p        => new CType.Pointer(LowerDataType(p.Arg6).WithQuals(TypeQual.Const)),
         // Sentinel-terminated types (Milestone O, part 3 — the C-string shape; V1 sentinel = 0).
         // `[*:0]T` is a NUL-terminated many-item pointer (C's `char*`) → a bare `T*`, like `[*]`;
-        // `[:0]T` is a NUL-terminated slice → CType.Slice, like `[]T`. The sentinel is a type-level
+        // `[:0]T` is a NUL-terminated slice → CType.Slice with its Sentinel. The sentinel is a type-level
         // annotation, not separately enforced (string literals are already NUL-terminated, so a
         // manual `while (p[n] != 0)` scan works); the auto-scan `p[0..]` on a sentinel pointer is
         // a documented cut. Const rides as a TypeQual on the element, same as the non-sentinel forms.
@@ -726,8 +726,8 @@ internal sealed partial class ZigLowering
         Zig.TySentPtrConst p => new CType.Pointer(LowerDataType(p.Arg2).WithQuals(TypeQual.Const)),
         Zig.TySentPtrAlign p      => new CType.Pointer(LowerDataType(p.Arg2)),                            // [*:0]align(N) T
         Zig.TySentPtrConstAlign p => new CType.Pointer(LowerDataType(p.Arg3).WithQuals(TypeQual.Const)),   // [*:0]align(N) const T
-        Zig.TySentSlice s      => new CType.Slice(LowerDataType(s.Arg1)),
-        Zig.TySentSliceConst s => new CType.Slice(LowerDataType(s.Arg2).WithQuals(TypeQual.Const)),
+        Zig.TySentSlice s      => new CType.Slice(LowerDataType(s.Arg1)) { Sentinel = new(0) },
+        Zig.TySentSliceConst s => new CType.Slice(LowerDataType(s.Arg2).WithQuals(TypeQual.Const)) { Sentinel = new(0) },
         // `[N]T` fixed-size array → CType.Array(element, N). N must be an integer literal
         // (a general comptime const-expr size is deferred). A `var b: [N]T` local lowers to a
         // stackalloc'd C array (see DeclOf), so slicing it (`b[lo..hi]`) yields a stack-backed slice.

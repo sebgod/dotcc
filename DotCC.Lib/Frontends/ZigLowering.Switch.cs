@@ -751,7 +751,10 @@ internal sealed partial class ZigLowering
             return HoistedValueSwitch(subject, subjectImpure, arms, armHoists,
                 HoistedResultType(sink, resultType, arms.Select(a => a.Value)));
         }
-        return new SwitchExpr(subject, arms) { Type = resultType };
+        return new SwitchExpr(subject, arms)
+        {
+            Type = sink is null ? arms.Aggregate(resultType, (type, a) => PeerSentinel(type, a.Value.Type)) : resultType,
+        };
     }
     /// <summary>A switch EXPRESSION over a compile-time-known integer whose prongs a runtime C# switch
     /// expression cannot carry (a <c>|x|</c> capture): std.math.IntFittingRange's

@@ -408,7 +408,7 @@ internal sealed partial class ZigLowering
         }
         var elseVal = LowerCaptureBranch(elseItem, sink, elseStmts);
         elseScope.Dispose();
-        var resultType = sink ?? thenVal.Type;
+        var resultType = sink ?? PeerSentinel(thenVal.Type, elseVal.Type);
 
         // A result temp (declared before the statement), assigned by each branch of a real `if`.
         var resSym = _symbols.Declare(new Symbol { Name = "__ifcap" + _anfTempCounter++, Kind = SymKind.Var, Type = resultType });

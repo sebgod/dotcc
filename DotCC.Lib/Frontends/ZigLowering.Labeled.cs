@@ -148,7 +148,7 @@ internal sealed partial class ZigLowering
             ?? throw new IrUnsupportedException(
                 $"`break :{label}` has no enclosing labeled block ':{label}'");
         var value = target.Sink is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
-        target.ResultType ??= value.Type;
+        target.ResultType = PeerSentinel(target.ResultType ?? value.Type, value.Type);
         var tref = new VarRef(target.Temp) { Type = target.ResultType, IsLValue = true };
         // A `Block` (not a brace-less `Seq`): this pair is a single statement, and as an `if`/`while`
         // body the backend braces a Block but renders a Seq brace-less — which would leave the `goto`

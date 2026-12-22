@@ -70,7 +70,7 @@ internal sealed partial class ZigLowering
     internal CExpr LowerMemSpan(IReadOnlyList<Item> argItems)
     {
         // std.mem.span(ptr) — a NUL-sentinel pointer `[*:0]T` → the `[]const T` slice before
-        // the sentinel (dotcc's V1 sentinel = 0, erased in the type; the common `[*:0]const u8`
+        // the sentinel (dotcc's V1 sentinel = 0, erased in the pointer's type; the common `[*:0]const u8`
         // C-string case). The element comes from the pointer's pointee.
         var spArg = LowerExpr(argItems[0]);
         if (spArg.Type.Unqualified is not CType.Pointer sp)
@@ -81,7 +81,7 @@ internal sealed partial class ZigLowering
         var spElem = sp.Pointee.Unqualified;
         return new ZigMemCall("SpanZ", spElem, new List<CExpr> { spArg })
         {
-            Type = new CType.Slice(spElem.WithQuals(TypeQual.Const)),
+            Type = new CType.Slice(spElem.WithQuals(TypeQual.Const)) { Sentinel = new(0) },
         };
     }
 
@@ -224,8 +224,8 @@ internal sealed partial class ZigLowering
         // std.mem.sliceTo(ptr, end) — the elements before the first `end` (task #127). Curated for asBytes' reason: the
         // source's return type, `SliceTo(T, end)`, is reified through `@Pointer(.slice, attrs, Elem, sentinel)`.
         // A slice, an array pointer or a string literal is scanned within its length; a many-item or C pointer
-        // is scanned unbounded, `end` being its sentinel. Constness is kept (a `[]T` in, a `[]T` out). The result's
-        // own sentinel (zig keeps `end` as one when the input had it) is erased, as dotcc erases sentinels.
+        // is scanned unbounded, `end` being its sentinel. Constness is kept (a `[]T` in, a `[]T` out). The result
+        // ends in `end` when that is a slice's own sentinel, or when a pointer was scanned for it.
         var stPtr = LowerExpr(argItems[0]);
         if (stPtr.Type.Unqualified is CType.Array { Element: var stArrElem })
         {
@@ -238,17 +238,20 @@ internal sealed partial class ZigLowering
         }
         switch (stPtr.Type.Unqualified)
         {
-            case CType.Slice { Element: var stElem }:
+            case CType.Slice { Element: var stElem, Sentinel: var stSentinel }:
             {
                 var stEnd = LowerExprSink(argItems[1], stElem.Unqualified);
-                return new ZigMemCall("SliceTo", stElem.Unqualified, new List<CExpr> { stPtr, stEnd }) { Type = new CType.Slice(stElem) };
+                return new ZigMemCall("SliceTo", stElem.Unqualified, new List<CExpr> { stPtr, stEnd }) 
+                {
+                    Type = new CType.Slice(stElem) { Sentinel = stSentinel is { Value: { } stOwn } && _ir.ConstEval(stEnd) == stOwn ? stSentinel : null },
+                };
             }
             case CType.Pointer { Pointee: var stPointee } when stPointee.Unqualified is not CType.VoidType:
             {
                 var stEnd = LowerExprSink(argItems[1], stPointee.Unqualified);
                 return new ZigMemCall("SliceToSentinel", stPointee.Unqualified, new List<CExpr> { stPtr, stEnd })
                 {
-                    Type = new CType.Slice(stPointee.Unqualified.WithQuals(TypeQual.Const)),
+                    Type = new CType.Slice(stPointee.Unqualified.WithQuals(TypeQual.Const)) { Sentinel = new(_ir.ConstEval(stEnd)) },
                 };
             }
             default:
@@ -470,8 +473,8 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Lower <c>a.dupeSentinel(T, slice, s)</c> or <c>a.allocSentinel(T, n, s)</c> (a registry row; task #107): one
-    /// element more, the sentinel stored past the end. dotcc's slice carries no sentinel, so the result is the
-    /// <c>len</c>-long slice before it.</summary>
+    /// element more, the sentinel stored past the end. The result is the <c>len</c>-long slice before it, whose type carries the
+    /// sentinel, so <c>a.free</c> hands back the element more.</summary>
     internal CExpr LowerAllocatorSentinel(CuratedMemberCall c, bool dupe)
     {
         if (c.Args.Count != 3)
@@ -487,7 +490,7 @@ internal sealed partial class ZigLowering
         var helper = dupe ? "ZigAlloc.DupeSentinel" : "ZigAlloc.AllocSentinel";
         return new Call(helper, new List<CExpr> { AllocatorValue(c), source, new Cast(elem, sentinel) { Type = elem }, OomLit() })
         {
-            Type = new CType.ErrorUnion(new CType.Slice(elem)),
+            Type = new CType.ErrorUnion(new CType.Slice(elem) { Sentinel = new(_ir.ConstEval(sentinel)) }),
         };
     }
 
@@ -526,7 +529,7 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException($"zig allocator `.free` expects a slice argument, got {sliceExpr.Type.Describe()}");
         }
-        return new FreeCall(c.Recv, sliceExpr, slc.Element, c.FbaCtx) { Type = CType.Void };
+        return new FreeCall(c.Recv, AbsorbSentinel(sliceExpr), slc.Element, c.FbaCtx) { Type = CType.Void };
     }
 
     /// <summary>Lower <c>a.create(T)</c> (a registry row; Milestone U): <c>Error!*T</c> is <c>ErrorUnion(Pointer(T))</c> at the
@@ -573,9 +576,9 @@ internal sealed partial class ZigLowering
             throw new IrUnsupportedException($"zig allocator `.realloc` expects a slice argument, got {oldSlice.Type.Describe()}");
         }
         var newCount = LowerExpr(c.Args[1]);
-        return new ReallocCall(c.Recv, oldSlice, rslc.Element, newCount, ErrorCode("OutOfMemory"), c.FbaCtx)
+        return new ReallocCall(c.Recv, AbsorbSentinel(oldSlice), rslc.Element, newCount, ErrorCode("OutOfMemory"), c.FbaCtx)
         {
-            Type = new CType.ErrorUnion(new CType.Slice(rslc.Element)),
+            Type = new CType.ErrorUnion(rslc),   // real std's `Error!@TypeOf(old_mem)`
         };
     }
 
@@ -604,8 +607,8 @@ internal sealed partial class ZigLowering
         }
         var newCount = LowerExpr(c.Args[1]);
         return remap
-            ? new RemapCall(c.Recv, oldSlice, sl.Element, newCount, c.FbaCtx) { Type = new CType.Optional(new CType.Slice(sl.Element)) }
-            : new ResizeCall(c.Recv, oldSlice, sl.Element, newCount, c.FbaCtx) { Type = CType.Bool };
+            ? new RemapCall(c.Recv, AbsorbSentinel(oldSlice), sl.Element, newCount, c.FbaCtx) { Type = new CType.Optional(sl) }
+            : new ResizeCall(c.Recv, AbsorbSentinel(oldSlice), sl.Element, newCount, c.FbaCtx) { Type = CType.Bool };
     }
 
     /// <summary>Lower <c>fba.allocator()</c> / <c>arena.allocator()</c> (the registry rows): the Allocator fat pointer over the

@@ -1947,7 +1947,12 @@ internal sealed partial class ZigLowering
             && (sink?.Unqualified is CType.Optional { Inner.Unqualified: CType.Slice } ? ((CType.Optional)sink.Unqualified).Inner.Unqualified : sink?.Unqualified)
                 is CType.Slice litSlice)
         {
-            return CoerceToSlice(lowered, new CType.Slice(litSlice.Element.IsConst ? litElem.WithQuals(TypeQual.Const) : litElem));
+            return CoerceToSlice(lowered, litSlice with { Element = litSlice.Element.IsConst ? litElem.WithQuals(TypeQual.Const) : litElem });
+        }
+        // A `[:s]T` at a `[]T` place is a `[]T` from there on: `a.free(@as([]u8, z))` hands back `len` elements.
+        if (sink?.Unqualified is CType.Slice { Sentinel: null } && lowered.Type?.Unqualified is CType.Slice { Sentinel: not null } terminated)
+        {
+            return lowered with { Type = (terminated with { Sentinel = null }).WithQuals(lowered.Type.Quals) };
         }
         return lowered;
     }
@@ -2444,6 +2449,7 @@ internal sealed partial class ZigLowering
         CExpr basePtr;
         CType element;
         CExpr? sourceLen;   // the known source length, used for an open-ended high bound
+        CType.SliceSentinel? sentinel = null;   // `z[lo..]` of a `[:s]T` ends where `z` does, so it is one too
         // A pointer to an ARRAY (`*[N]T`, what `&arr` is and what zig's `ptr[0..48]` produces) slices like the
         // array: its length is N. `&arr` strips back to the array itself; any other such pointer is dereferenced.
         if (PointedArray(baseExpr) is ({ } pointedArray, _)) { baseExpr = pointedArray; }
@@ -2453,6 +2459,7 @@ internal sealed partial class ZigLowering
                 basePtr = new Member(baseExpr, "Ptr", false) { Type = new CType.Pointer(s.Element) };
                 element = s.Element;
                 sourceLen = new Member(baseExpr, "Len", false) { Type = CType.ULong };
+                if (hi is null) { sentinel = s.Sentinel; }
                 break;
             case CType.Pointer p:
                 basePtr = baseExpr;
@@ -2496,7 +2503,7 @@ internal sealed partial class ZigLowering
             var loU = new Cast(CType.ULong, lo) { Type = CType.ULong };
             len = new Binary(BinOp.Sub, sourceLen, loU) { Type = CType.ULong };
         }
-        return new SliceNew(ptr, len, element.Unqualified, element.IsConst) { Type = new CType.Slice(element) };
+        return new SliceNew(ptr, len, element.Unqualified, element.IsConst) { Type = new CType.Slice(element) { Sentinel = sentinel } };
     }
 
     /// <summary>Lower a <c>@builtin(...)</c> call. Several builtins are RESULT-LOCATION-typed —
