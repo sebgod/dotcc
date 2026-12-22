@@ -576,7 +576,7 @@ internal sealed partial class ZigLowering
             throw new IrUnsupportedException($"zig allocator `.realloc` expects a slice argument, got {oldSlice.Type.Describe()}");
         }
         var newCount = LowerExpr(c.Args[1]);
-        return new ReallocCall(c.Recv, AbsorbSentinel(oldSlice), rslc.Element, newCount, ErrorCode("OutOfMemory"), c.FbaCtx)
+        return new ReallocCall(c.Recv, oldSlice, rslc.Element, newCount, ErrorCode("OutOfMemory"), c.FbaCtx, Terminated: rslc.Sentinel is not null)
         {
             Type = new CType.ErrorUnion(rslc),   // real std's `Error!@TypeOf(old_mem)`
         };
@@ -607,8 +607,8 @@ internal sealed partial class ZigLowering
         }
         var newCount = LowerExpr(c.Args[1]);
         return remap
-            ? new RemapCall(c.Recv, AbsorbSentinel(oldSlice), sl.Element, newCount, c.FbaCtx) { Type = new CType.Optional(sl) }
-            : new ResizeCall(c.Recv, AbsorbSentinel(oldSlice), sl.Element, newCount, c.FbaCtx) { Type = CType.Bool };
+            ? new RemapCall(c.Recv, oldSlice, sl.Element, newCount, c.FbaCtx, Terminated: sl.Sentinel is not null) { Type = new CType.Optional(sl) }
+            : new ResizeCall(c.Recv, oldSlice, sl.Element, newCount, c.FbaCtx, Terminated: sl.Sentinel is not null) { Type = CType.Bool };
     }
 
     /// <summary>Lower <c>fba.allocator()</c> / <c>arena.allocator()</c> (the registry rows): the Allocator fat pointer over the

@@ -423,9 +423,9 @@ public sealed record DestroyCall(CExpr? Receiver, CExpr Ptr, CType Element, CExp
 /// composes with <c>try</c>/<c>catch</c>, like <see cref="AllocCall"/>). The devirt fork mirrors
 /// <see cref="AllocCall"/>: <see cref="FbaCtx"/> non-null ⇒ FBA-devirt (<c>ZigAlloc.ReallocFba</c>);
 /// else <see cref="Receiver"/> null ⇒ C-heap-devirt (<c>ZigAlloc.ReallocCHeap</c>, a direct
-/// <c>Libc.realloc</c>), non-null ⇒ indirect (<c>recv.Realloc</c>, emulated via the 2-fn vtable).
-/// Zig-lowering / C#-target only.</summary>
-public sealed record ReallocCall(CExpr? Receiver, CExpr OldSlice, CType Element, CExpr NewCount, int OomCode, CExpr? FbaCtx = null) : CExpr;
+/// <c>Libc.realloc</c>), non-null ⇒ indirect (<c>recv.Realloc</c>). <see cref="Terminated"/>: the slice is a
+/// <c>[:s]T</c>, which owns one element past its length. Zig-lowering / C#-target only.</summary>
+public sealed record ReallocCall(CExpr? Receiver, CExpr OldSlice, CType Element, CExpr NewCount, int OomCode, CExpr? FbaCtx = null, bool Terminated = false) : CExpr;
 
 /// <summary>A Zig allocator <c>a.resize(slice, n)</c> — in-place resize (no move), Zig's <c>bool</c>.
 /// <see cref="OldSlice"/> is the existing slice, <see cref="Element"/> its element type,
@@ -436,16 +436,17 @@ public sealed record ReallocCall(CExpr? Receiver, CExpr OldSlice, CType Element,
 /// gives — deterministic for dotcc's own allocators). Both null (the C-heap <em>devirt</em> path)
 /// never reaches here: an in-place page/<c>malloc_usable_size</c> result would diverge from the
 /// oracle, so that one case stays a loud deferred error at lowering (use <c>.realloc</c>).
-/// Zig-lowering / C#-target only.</summary>
-public sealed record ResizeCall(CExpr? Receiver, CExpr OldSlice, CType Element, CExpr NewCount, CExpr? FbaCtx = null) : CExpr;
+/// <see cref="Terminated"/> is <see cref="ReallocCall"/>'s. Zig-lowering / C#-target only.</summary>
+public sealed record ResizeCall(CExpr? Receiver, CExpr OldSlice, CType Element, CExpr NewCount, CExpr? FbaCtx = null, bool Terminated = false) : CExpr;
 
 /// <summary>A Zig allocator <c>a.remap(slice, n)</c> — resize-possibly-moving, Zig's <c>?[]T</c>
 /// (the resized slice, or null when it can't be honored). <see cref="CExpr.Type"/> is
 /// <c>Optional(Slice(Element))</c>. Same fork as <see cref="ResizeCall"/>: <see cref="FbaCtx"/>
 /// non-null ⇒ FBA-devirt (<c>ZigAlloc.RemapFba</c>, same pointer since an FBA never moves);
 /// <see cref="Receiver"/> non-null ⇒ indirect (<c>recv.Remap</c>); the C-heap devirt path (both
-/// null) stays a loud deferred error at lowering. Zig-lowering / C#-target only.</summary>
-public sealed record RemapCall(CExpr? Receiver, CExpr OldSlice, CType Element, CExpr NewCount, CExpr? FbaCtx = null) : CExpr;
+/// null) stays a loud deferred error at lowering. <see cref="Terminated"/> is <see cref="ReallocCall"/>'s.
+/// Zig-lowering / C#-target only.</summary>
+public sealed record RemapCall(CExpr? Receiver, CExpr OldSlice, CType Element, CExpr NewCount, CExpr? FbaCtx = null, bool Terminated = false) : CExpr;
 
 /// <summary>A Zig tuple literal <c>.{ a, b, … }</c> (Milestone G), at a tuple sink or with an
 /// inferred type. <see cref="Elements"/> are the positional element expressions in order;
