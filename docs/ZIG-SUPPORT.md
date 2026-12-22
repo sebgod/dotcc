@@ -54,7 +54,7 @@ program's libc call is handled. No `@cImport`, no header harvest.
 | `fn name(params) Ret { … }` | ✅ | top-level function definition |
 | `pub fn main() void` | ✅ | void-returning main — shell calls it for effect, returns 0 |
 | `pub fn main() u8` | ✅ | the `u8` return is the process exit code |
-| `pub fn …` | ✅ | `pub` unwrapped (visibility is a no-op in our single-module emit) |
+| `pub fn …` | ✅ | `pub` unwrapped. A root file's `pub fn` can also be called from C code of the same build, where zig wants an `export`; between two root files the names stay apart (see [several root files](#several-root-zig-files-gh-363)) |
 | `export fn …` / `pub export fn …` | ✅ | C-ABI external-linkage modifier (Milestone R, part 4) — unwrapped to the inner function, which lowers like an ordinary one (every non-static function is already export-eligible under `-shared`, so the modifier is a no-op in a console program) |
 | `export const`/`var`, `pub const`/`var`, `pub export const`/`var` (data) | ✅ | exported / public DATA globals — `Unwrap` peels the modifier to the inner `const`/`var`, which lowers as an ordinary global (the same path plain top-level `const`/`var` take). The modifier is a no-op in a console program. **Cut:** actually EXPORTING the data symbol under `-shared` (NativeAOT data-symbol export) — the modifier is dropped, not surfaced across the C ABI |
 | Parameters `name: Type` | ✅ | names + types ride into the C# signature; faithful signedness |
@@ -548,7 +548,7 @@ module-qualified in the emitted C#** too (`util__f`, `util__maxOf__u8`), since e
 share one emitted class. A cross-module container `const` (`k.Cfg.MAX`) resolves as well.
 **Container names are
 module-qualified in the emitted C#** (2026-09-23): an imported module's containers, reified generic instances
-and inline anonymous structs emit as `<module>__<Name>` (`fmt__Alignment`, `list__Box__u8`; the module's
+inline anonymous structs and structs declared in a function emit as `<module>__<Name>` (`fmt__Alignment`, `list__Box__u8`; the module's
 path relative to the std root, else its file stem), while its own code and its importers still spell the
 plain name — so two modules may declare the same name, and a root-module type named like one of dotcc's
 runtime types (`Allocator`, `Slice`, …) emits as `root__Allocator`. (A type-returning
@@ -664,6 +664,25 @@ structs), which lower cleanly onto C# `ValueTuple` for the **runtime** subset �
 positional access, comptime-known fixed arity, and native deconstruction. Only the comptime
 *flavor* of tuples stays out (type-valued / `comptime_int` fields, and the `std.fmt` reflection
 idiom above) — the comptime root again.
+
+## Several root `.zig` files (GH #363)
+
+`dotcc a.zig b.zig` builds what `zig build-obj b.zig` and `zig build-exe a.zig b.o` link. A declaration belongs
+to its own file, and only an `export` (or an `extern`) has a name another file can mean. All units of the emitted
+program share one class, so the names are settled before anything is lowered (`ZigRootUnit`): the **first** root
+keeps its names as spelled; a later root's functions, globals, containers, generic instances and literals are
+qualified by its file (`b__helper`, `b__Point`), as an imported module's are. The first root gives way too where
+another unit `export`s the name or takes it from libc with `extern fn`. A module both roots import is lowered once.
+
+- **Shared data types.** A container of fields alone that two roots spell alike, down to the declarations it
+  names, is one C# type: it is how two files describe the struct an `extern fn` passes between them.
+- **Leniency.** A later root's `pub fn` that no other unit names keeps its bare name, so C code can call it. Zig
+  would leave that symbol undefined without an `export`.
+- **Objects.** With `-c` / `--emit=obj` everything but `export`, `pub` and `main` is the object's own when
+  objects are linked. **Cut:** two objects that declare *different* containers under one name still fail to
+  link, loudly ([#382](https://github.com/sebgod/dotcc/issues/382)).
+
+Pins: `ZigRootUnitTests`; oracle: the `Dotcc_matches_zig_two_roots` rows.
 
 ## Mixed `.c` + `.zig` translation units
 

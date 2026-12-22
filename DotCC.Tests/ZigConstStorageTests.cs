@@ -196,7 +196,7 @@ public sealed class ZigConstStorageTests
         {
             var cs = Compiler.EmitCSharp(new[] { a, b });
             cs.ShouldContain("return new ConstSlice<byte>(root__anon0, 3UL);");
-            cs.ShouldContain("return new ConstSlice<byte>(root__anon1, 2UL);");
+            cs.ShouldContain("return new ConstSlice<byte>(b__root__anon1, 2UL);");
         });
 
     [Fact]

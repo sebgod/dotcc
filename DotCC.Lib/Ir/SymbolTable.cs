@@ -80,7 +80,7 @@ public sealed class Symbol
     /// <c>static</c>'s backing field. Every unit has its own, so separate compilation qualifies
     /// the name with the unit's (<see cref="IrBuilder.ObjectKey"/>) and the linker never merges
     /// two of them.</summary>
-    public bool IsTuLocal { get; init; }
+    public bool IsTuLocal { get; set; }
 
     /// <summary>True when this symbol was declared in one of dotcc's synthetic system
     /// headers (detected via the reserved line band — see <see cref="SrcPos.SyntheticLineBase"/>).
@@ -170,11 +170,19 @@ public sealed class SymbolTable
     // concrete backend. The mechanism below stays target-neutral.
     private readonly INameLegalizer _names;
 
+    /// <summary>What the program calls a file-scope name of this unit, where that is not the name itself: a language
+    /// whose units keep their names to themselves shares one emitted class (<see cref="Frontends.ZigRootUnit"/>).</summary>
+    private readonly System.Func<string, string>? _fileScopeName;
+
+    /// <summary>The symbols <see cref="_fileScopeName"/> gave a name of their own.</summary>
+    internal List<Symbol> Qualified { get; } = new();
+
     /// <summary>Construct over a specific identifier policy. Internal because the
     /// policy type is a backend detail.</summary>
-    internal SymbolTable(INameLegalizer names)
+    internal SymbolTable(INameLegalizer names, System.Func<string, string>? fileScopeName = null)
     {
         _names = names;
+        _fileScopeName = fileScopeName;
         _scopes.Add(new Dictionary<string, Symbol>(StringComparer.Ordinal)); // file scope
     }
 
@@ -241,7 +249,10 @@ public sealed class SymbolTable
     /// function is uniquified.</summary>
     public Symbol Declare(Symbol sym)
     {
-        var escaped = _names.Escape(sym.Name);
+        // An `extern` declaration names something another unit or the runtime defines, by the name it has there.
+        var name = sym is { IsGlobal: true, FromSystemHeader: false } && _fileScopeName is { } own ? own(sym.Name) : sym.Name;
+        if (name != sym.Name) { Qualified.Add(sym); }
+        var escaped = _names.Escape(name);
         if (AtFileScope || sym.Kind is SymKind.Func or SymKind.Param)
         {
             sym.TargetName = escaped;

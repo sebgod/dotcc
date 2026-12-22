@@ -11030,6 +11030,24 @@ public sealed class ZigOracleTests
         new object[] { "import_transitive",
             "const a = @import(\"a.zig\");\npub fn main() u8 { return a.step(40); }\n",
             "a.zig", "const b = @import(\"b.zig\");\npub fn step(x: u8) u8 { return x + b.two(); }\n", 42, "" },
+        // GH #363: a struct declared in a function is its file's own, so the two `f` can each have a `P`.
+        new object[] { "in_function_types", """
+            const util = @import("util.zig");
+            fn f() u8 {
+                const P = struct { x: u8 };
+                const p = P{ .x = 2 };
+                return p.x;
+            }
+            pub fn main() u8 {
+                return f() + util.f();
+            }
+            """, "util.zig", """
+            pub fn f() u8 {
+                const P = struct { y: u16, x: u8 };
+                const p = P{ .y = 3, .x = 37 };
+                return p.x + @as(u8, @intCast(p.y));
+            }
+            """, 42, "" },
         // A TYPE declared in the imported module, used in an annotation (road-to-zig-std S4d):
         // 40 + 2 = 42. Only functions crossed the module seam before.
         new object[] { "import_type",
@@ -14448,6 +14466,200 @@ public sealed class ZigOracleTests
             "    return @intCast(sum + bytes - 13);\n" +
             "}\n", 42, "" },
     };
+
+    /// <summary>Two ROOT files (GH #363): dotcc takes both on its command line, zig compiles the second to an object and links
+    /// it. Each file's declarations are its own, and the only names they share are the <c>export</c>ed ones.</summary>
+    public static IEnumerable<object[]> TwoRootPrograms() => new[]
+    {
+        // Functions, a const array, a var, and a function the second file has under the name of one the first takes from libc.
+        new object[] { "private_names", """
+            extern fn other() u8;
+            extern fn abs(x: c_int) c_int;
+            const table = [_]u8{ 1, 2 };
+            var count: u8 = 1;
+            fn helper() u8 {
+                count += 1;
+                return table[0] + count;
+            }
+            fn max(comptime T: type, a: T, b: T) T {
+                return if (a > b) a else b;
+            }
+            pub fn main() u8 {
+                return helper() + max(u8, 1, 2) + @as(u8, @intCast(abs(-5))) + other();
+            }
+            """, """
+            const table = [_]u8{ 7, 8, 9 };
+            var count: u8 = 10;
+            fn helper() u8 {
+                count += 1;
+                return table[2] + count;
+            }
+            fn max(comptime T: type, a: T, b: T) T {
+                return (if (a > b) a else b) + 10;
+            }
+            fn abs(x: c_int) c_int {
+                return x * 2;
+            }
+            export fn other() u8 {
+                return helper() + max(u8, 1, 2) + @as(u8, @intCast(abs(10)));
+            }
+            """, 62 },
+        // The first file's own `helper` is not the one the second exports.
+        new object[] { "export_beside_a_private", """
+            extern fn other() u8;
+            fn helper() u8 {
+                return 1;
+            }
+            pub fn main() u8 {
+                return helper() + other() * 10;
+            }
+            """, """
+            export fn helper() u8 {
+                return 5;
+            }
+            export fn other() u8 {
+                return helper();
+            }
+            """, 51 },
+        // A struct with a method, a tagged union, container members, an in-function and a generic type, and an anonymous one.
+        new object[] { "private_types", """
+            extern fn other() u8;
+            const P = struct {
+                x: u8,
+                fn get(p: P) u8 {
+                    return p.x;
+                }
+            };
+            const Shape = union(enum) {
+                sq: u8,
+                none,
+                fn area(s: Shape) u8 {
+                    return switch (s) {
+                        .sq => |v| v * v,
+                        .none => 0,
+                    };
+                }
+            };
+            const Cfg = struct {
+                const size = 3;
+                var hits: u8 = 0;
+            };
+            const H = struct { a: struct { v: u8 } };
+            fn Box(comptime T: type) type {
+                return struct { v: T };
+            }
+            fn local() u8 {
+                const Q = struct { k: u8 };
+                const q = Q{ .k = 3 };
+                return q.k;
+            }
+            pub fn main() u8 {
+                Cfg.hits += 1;
+                const p = P{ .x = 4 };
+                const s = Shape{ .sq = 3 };
+                const b = Box(u8){ .v = 5 };
+                const h = H{ .a = .{ .v = 1 } };
+                return p.get() + s.area() + Cfg.size + Cfg.hits + b.v + h.a.v + local() + other();
+            }
+            """, """
+            const P = struct {
+                y: u16,
+                z: u8,
+                fn get(p: P) u8 {
+                    return @intCast(p.y + p.z);
+                }
+            };
+            const Shape = union(enum) {
+                tri: u16,
+                dot,
+                big: u8,
+                fn area(s: Shape) u8 {
+                    return switch (s) {
+                        .tri => |v| @intCast(v / 2),
+                        .dot => 1,
+                        .big => |v| v,
+                    };
+                }
+            };
+            const Cfg = struct {
+                const size = 7;
+                var hits: u8 = 10;
+            };
+            const G = struct { a: struct { w: u16, v: u8 } };
+            fn Box(comptime T: type) type {
+                return struct { pad: u16 = 1, v: T };
+            }
+            fn local() u8 {
+                const Q = struct { j: u16, k: u8 };
+                const q = Q{ .j = 1, .k = 30 };
+                return q.k;
+            }
+            export fn other() u8 {
+                Cfg.hits += 1;
+                const p = P{ .y = 20, .z = 5 };
+                const s = Shape{ .tri = 40 };
+                const b = Box(u8){ .v = 6 };
+                const h = G{ .a = .{ .w = 1, .v = 2 } };
+                return p.get() + s.area() + Cfg.size + Cfg.hits + b.v + h.a.v + local();
+            }
+            """, 127 },
+        // What the files pass each other, declared in both, and in another order. 16 bytes, not 12: zig's own x86_64
+        // backend (Debug on Linux, 0.16.0 and 0.17-dev) fails on an exported function that returns 12 in registers.
+        new object[] { "shared_extern_struct", """
+            const Color = enum(c_int) { red, green };
+            const Px = extern struct { c: Color, at: Pt };
+            const Pt = extern struct { x: i32, y: [n]i32 };
+            const n = 3;
+            extern fn paint(p: *Px) Pt;
+            pub fn main() u8 {
+                var p = Px{ .c = .red, .at = .{ .x = 1, .y = .{ 2, 3, 4 } } };
+                const r = paint(&p);
+                return @intCast(r.x + r.y[1] + @intFromEnum(p.c));
+            }
+            """, """
+            const n = 3;
+            const Pt = extern struct { x: i32, y: [n]i32 };
+            const Color = enum(c_int) { red, green };
+            const Px = extern struct { c: Color, at: Pt };
+            export fn paint(p: *Px) Pt {
+                p.c = .green;
+                return .{ .x = p.at.x + 10, .y = .{ 0, p.at.y[1] + 20, 0 } };
+            }
+            """, 35 },
+    };
+
+    /// <summary>Differential for <see cref="TwoRootPrograms"/>: the exit code of the linked program under real zig and under
+    /// dotcc.</summary>
+    [Theory]
+    [MemberData(nameof(TwoRootPrograms))]
+    public void Dotcc_matches_zig_two_roots(string name, string first, string second, int expectedExit)
+    {
+        if (!ZigRunRequested)
+        {
+            Assert.Skip($"Zig oracle is opt-in. Set {RunZigEnv}=1 to run the two-root differential.");
+        }
+        if (!ZigOracle.IsAvailable)
+        {
+            Assert.Skip($"{RunZigEnv} requested but no `zig` is on PATH on this host.");
+        }
+        var dir = Path.Combine(Path.GetTempPath(), $"dotcc-zig-roots-{name}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var (firstPath, secondPath) = (Path.Combine(dir, "first.zig"), Path.Combine(dir, "second.zig"));
+            File.WriteAllText(firstPath, first);
+            File.WriteAllText(secondPath, second);
+            var emitted = Compiler.EmitCSharp(new[] { firstPath, secondPath }, emit: EmitMode.Csproj);
+            var (_, dotccExit) = FixtureRunner.CompileAndRunCapturingExit(emitted, Array.Empty<string>());
+            var (_, zigExit) = ZigOracle.CompileAndRun(firstPath, dir, null, "second.zig");
+            dotccExit.ShouldBe(zigExit, $"dotcc diverges from real zig on '{name}' (exit code)");
+            dotccExit.ShouldBe(expectedExit, $"'{name}' did not produce the expected exit code");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
+    }
 
     /// <summary>Differential for a MIXED <c>.c</c> + <c>.zig</c> program: dotcc lowers both files into one
     /// C# program (<see cref="Compiler.EmitCSharp"/> over the pair) and runs it; real zig builds the same
