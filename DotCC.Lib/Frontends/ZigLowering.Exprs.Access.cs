@@ -111,7 +111,7 @@ internal sealed partial class ZigLowering
             // may be a slice (re-slice through `.Ptr`), a pointer, or an array (decays); the
             // element type + const-ness ride into the resulting `[]T` / `[]const T`.
             case Zig.SliceRange sr:
-                return BuildSlice(LowerExpr(sr.Arg0), LowerUsizeOperand(sr.Arg2), LowerUsizeOperand(sr.Arg4));
+                return BuildSlice(LowerConstPlace(sr.Arg0) ?? LowerExpr(sr.Arg0), LowerUsizeOperand(sr.Arg2), LowerUsizeOperand(sr.Arg4));
 
             // Open-ended slicing `a[lo..]` → the high bound is the source length, so the
             // result is `{ a.ptr + lo, sourceLen - lo }`. Only a known-length source (slice
@@ -123,7 +123,7 @@ internal sealed partial class ZigLowering
             // sentinel is erased in the type (as `[:0]T`'s is). zig asserts `a[hi] == s` only in a SAFE
             // build mode, and dotcc reports `.ReleaseFast`, so the check is not emitted.
             case Zig.SliceRangeSentinel srs:
-                return BuildSlice(LowerExpr(srs.Arg0), LowerUsizeOperand(srs.Arg2), LowerUsizeOperand(srs.Arg4));
+                return BuildSlice(LowerConstPlace(srs.Arg0) ?? LowerExpr(srs.Arg0), LowerUsizeOperand(srs.Arg2), LowerUsizeOperand(srs.Arg4));
             case Zig.SliceOpenSentinel sos:
                 return LowerOpenSlice(sos.Arg0, sos.Arg2);
 

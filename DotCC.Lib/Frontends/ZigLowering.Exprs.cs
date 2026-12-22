@@ -26,6 +26,7 @@ internal sealed partial class ZigLowering
     /// calls and struct initializers delegate straight to their lowering.</summary>
     private CExpr LowerExpr(Item expr)
     {
+        if (_placeRoot is var (root, constant) && ReferenceEquals(root, expr)) { return new VarRef(constant) { Type = constant.Type, IsLValue = true }; }
         switch (expr.Content)
         {
             case Zig.IntLit or Zig.FloatLit or Zig.TrueLit or Zig.FalseLit or Zig.CharLit or Zig.StrLit or Zig.NullLit or Zig.UndefinedLit or Zig.VoidArg or Zig.VoidValue or Zig.EnumLit or Zig.ErrorLit or Zig.ErrorSet or Zig.ErrSetMerge:
@@ -251,8 +252,7 @@ internal sealed partial class ZigLowering
         }
         CExpr lowered;
         using (EnterThrowawayHoist()) { lowered = LowerExpr(expr); }
-        return _ir.EvalComptimeValue(lowered) is IrModule.CtSlice slice && _ir.SpliceComptimeValue(slice) is SliceNew { Ptr: LitStr str }
-            ? str : null;
+        return AsLitStr(_ir.EvalComptimeValue(lowered));
     }
 
     /// <summary>Each <c>comptime var</c> holding a comptime STRING (std.Io.Writer.print's
@@ -567,7 +567,7 @@ internal sealed partial class ZigLowering
     /// task #140). A single-item <c>*T</c> is refused, as zig refuses it.</summary>
     private CExpr LowerOpenSlice(Item baseItem, Item loItem)
     {
-        var baseExpr = LowerExpr(baseItem);
+        var baseExpr = LowerConstPlace(baseItem) ?? LowerExpr(baseItem);
         var lo = LowerUsizeOperand(loItem);
         if (baseExpr.Type.Unqualified is CType.Pointer { Pointee.Unqualified: not CType.Array } manyPtr)
         {

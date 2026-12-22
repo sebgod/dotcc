@@ -10487,6 +10487,106 @@ public sealed class ZigOracleTests
                 return a.* + b[0] + c.p.?.v + c.v + d.* + @as(u8, @intCast(e[0] + e[1])) + @as(u8, @intCast(b.len));
             }
             """, 40, "" },
+        // GH #151: pointers and slices a comptime block hands out into one array, struct or string keep pointing into ONE of them.
+        new object[] { "comptime_pointers_share_an_address", """
+            const Views = struct { all: []const u16, tail: []const u16, ptr: *const [3]u16, one: *const u16 };
+            const views: Views = blk: {
+                var t: [3]u16 = undefined;
+                for (&t, 0..) |*e, i| e.* = @intCast(i + 4);
+                const done = t;
+                break :blk .{ .all = &done, .tail = done[1..], .ptr = &done, .one = &done[2] };
+            };
+            const outer = [_]u16{ 7, 8, 9 };
+            const into: Views = blk: {
+                const n = 1;
+                break :blk .{ .all = &outer, .tail = outer[n..], .ptr = &outer, .one = &outer[2] };
+            };
+            const Words = struct { whole: []const u8, head: []const u8, rest: []const u8 };
+            const words: Words = blk: {
+                const text = "hello";
+                break :blk .{ .whole = text, .head = text[0..2], .rest = text[2..] };
+            };
+            const Row = struct { cells: []const u8 };
+            const Table = struct { rows: []const Row, first: *const Row, grid: *const [2][2]u8, line: *const [2]u8 };
+            const table: Table = blk: {
+                const cells = [_]u8{ 1, 2, 3, 4 };
+                const rows = [_]Row{ .{ .cells = cells[0..2] }, .{ .cells = cells[2..] } };
+                const grid = [2][2]u8{ .{ 5, 6 }, .{ 7, 8 } };
+                break :blk .{ .rows = &rows, .first = &rows[0], .grid = &grid, .line = &grid[1] };
+            };
+            const copied = blk: {
+                var s = Row2{ .n = 1 };
+                const t = s;
+                s.n = 5;
+                break :blk t.n * 10 + s.n;
+            };
+            const Row2 = struct { n: u8 };
+            fn consistent(v: *const Views) u8 {
+                const base = @intFromPtr(v.all.ptr);
+                var ok: u8 = 0;
+                if (@intFromPtr(v.tail.ptr) == base + 2) ok += 1;
+                if (@intFromPtr(v.ptr) == base) ok += 1;
+                if (@intFromPtr(v.one) == base + 4) ok += 1;
+                return ok;
+            }
+            pub fn main() u8 {
+                var ok = consistent(&views) * 10 + consistent(&into);
+                if (@intFromPtr(into.ptr) == @intFromPtr(&outer)) ok += 4;
+                if (words.head.ptr == words.whole.ptr) ok += 8;
+                if (@intFromPtr(words.rest.ptr) == @intFromPtr(words.whole.ptr) + 2) ok += 16;
+                if (@intFromPtr(table.rows[1].cells.ptr) == @intFromPtr(table.rows[0].cells.ptr) + 2) ok += 32;
+                if (table.first == &table.rows[0]) ok += 64;
+                if (@intFromPtr(table.line) == @intFromPtr(table.grid) + 2) ok += 1;
+                return ok + copied + table.line[1] + @as(u8, @intCast(views.one.* + into.tail[0]));
+            }
+            """, 195, "" },
+        // GH #151: a pointer to part of a constant points into the constant's own static, and outlives the function that takes it.
+        new object[] { "const_parts_share_the_static", """
+            const Pair = struct { x: u8, y: u8 };
+            const K = struct {
+                const tab = [_]u8{ 11, 22, 33 };
+                const cfg: Pair = .{ .x = 4, .y = 5 };
+                const words: []const []const u8 = &.{ "ab", "cde" };
+                const link: *const Pair = &.{ .x = 6, .y = 7 };
+            };
+            fn churn(seed: u8) u8 {
+                var buf: [600]u8 = undefined;
+                for (&buf) |*b| b.* = seed;
+                var acc: u8 = 0;
+                for (buf) |b| acc +%= b;
+                return acc;
+            }
+            fn whole() *const [3]u8 { return &K.tab; }
+            fn element() *const u8 { return &K.tab[1]; }
+            fn view() []const u8 { return K.tab[2..]; }
+            fn config() *const Pair { return &K.cfg; }
+            fn field() *const u8 { return &K.cfg.y; }
+            fn local() *const u8 {
+                const a = [_]u8{ 1, 2, 3 };
+                return &a[2];
+            }
+            fn localField() *const u8 {
+                const p = Pair{ .x = 8, .y = 9 };
+                return &p.y;
+            }
+            fn localRow() *const [2]u8 {
+                const m = [2][2]u8{ .{ 1, 2 }, .{ 3, 4 } };
+                return &m[1];
+            }
+            pub fn main() u8 {
+                const a = local();
+                const b = localField();
+                const c = localRow();
+                if (churn(3) != 8) return 1;
+                var ok: u8 = 0;
+                if (@intFromPtr(element()) == @intFromPtr(whole()) + 1) ok += 1;
+                if (@intFromPtr(view().ptr) == @intFromPtr(whole()) + 2) ok += 2;
+                if (field() == &config().y) ok += 4;
+                if (K.words.ptr == K.words.ptr) ok += 8;
+                if (K.link == K.link) ok += 16;
+                return ok * 4 + element().* + field().* + a.* + b.* + c[0] + @as(u8, @intCast(K.words[1].len)) + K.link.y;
+            }
+            """, 176, "" },
         // GH #130: optionals as slice elements, in every place a slice of them comes from.
         new object[] { "optional_slice_elements", """
             const std = @import("std");

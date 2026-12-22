@@ -557,19 +557,19 @@ internal sealed partial class ZigLowering
     /// <summary>Container consts whose labeled block evaluated to a <c>comptime_int</c>, kept as that literal rather than a
     /// static (task #108), by container and name.</summary>
     private readonly Dictionary<(string Container, string Name), CExpr> _foldedContainerConsts = new();
-    /// <summary>The address of a compile-time const named by <paramref name="operand"/>, in static storage: a container's (a
+    /// <summary>The static of a compile-time const named by <paramref name="operand"/> whose address is being taken: a container's (a
     /// bare sibling, or <c>Container.name</c>: <c>&amp;vtable</c> in std.Io.Writer.Allocating's <c>.vtable = &amp;vtable</c>), or
     /// a module's (<c>&amp;builtin.cpu</c>). Such a const is re-lowered as a VALUE at each use, so its address was a copy on
     /// the current frame, which dangles once that frame returns (a silent crash). Memoized, so every <c>&amp;</c> is the same
     /// address, as in zig. Null when the operand names no such const, or its value is not an aggregate.</summary>
-    private CExpr? TryStaticConstAddress(Item operand)
+    private Symbol? TryStaticConst(Item operand)
     {
-        if (operand.Content is Zig.Grouped g) { return TryStaticConstAddress(g.Arg1); }
+        if (operand.Content is Zig.Grouped g) { return TryStaticConst(g.Arg1); }
         // `&rich` in the module that declares it, `&lib.rich` from another: a top-level value const of a module that is
         // lowered lazily (a root unit's own is a global already).
         if (operand.Content is Zig.Ident top && _symbols.Resolve(Tok(top.Arg0)) is null && StaticLazyConst(Tok(top.Arg0)) is { } own)
         {
-            return AddressOfStatic(own);
+            return own;
         }
         if (operand.Content is Zig.Field dotted && !IsCuratedStdPath(dotted.Arg0)
             && !(TryResolveStdPath(operand, out var stdPath) && ZigCuratedStd.Find(stdPath, CuratedShape.Value) is not null))
@@ -577,14 +577,14 @@ internal sealed partial class ZigLowering
             var dottedName = Tok(dotted.Arg2);
             if (ResolveModulePath(dotted.Arg0) is { Lowering: { } module })
             {
-                return module.StaticLazyConst(dottedName) is { } exported ? AddressOfStatic(exported) : null;
+                return module.StaticLazyConst(dottedName);
             }
             // `&std.Target.x86.cpu.x86_64_v3`: a const of a container another module declares.
             if (dotted.Arg0.Content is Zig.Field && TryResolveModuleNestedType(dotted.Arg0) is { Type: var nestedType, Owner: var owner }
                 && ContainerTypeName(nestedType) is { } nested
                 && owner._containerConsts.TryGetValue(nested, out var nestedConsts) && nestedConsts.TryGetValue(dottedName, out var entry))
             {
-                return owner.StaticContainerConst(nested, dottedName, entry.typeItem, entry.rhs) is { } theirs ? AddressOfStatic(theirs) : null;
+                return owner.StaticContainerConst(nested, dottedName, entry.typeItem, entry.rhs);
             }
         }
         (string Container, string Name, Item? TypeItem, Item Rhs)? found = null;
@@ -605,9 +605,32 @@ internal sealed partial class ZigLowering
         {
             found = (cn, Tok(f.Arg2), member.typeItem, member.rhs);
         }
-        return found is var (container, name, typeItem, rhs) && StaticContainerConst(container, name, typeItem, rhs) is { } sym
-            ? AddressOfStatic(sym)
-            : null;
+        return found is var (container, name, typeItem, rhs) ? StaticContainerConst(container, name, typeItem, rhs) : null;
+    }
+
+    /// <summary>The const at the root of the place being lowered by <see cref="LowerConstPlace"/>, and its static.</summary>
+    private (Item Root, Symbol Static)? _placeRoot;
+
+    /// <summary>Lower a place that is, or is part of, a compile-time array or struct const (<c>&amp;S.table[1]</c>,
+    /// <c>S.cfg.key[2..]</c>); null for any other. Such a const is re-lowered as a value at each use, so the place reads it from
+    /// its static: every pointer into it then shares one base, as in zig (GH #151).</summary>
+    private CExpr? LowerConstPlace(Item place)
+    {
+        for (var root = place; root is not null; root = root.Content switch
+             {
+                 Zig.Grouped g => g.Arg1,
+                 Zig.Index ix => ix.Arg0,
+                 Zig.Field f => f.Arg0,
+                 _ => null,
+             })
+        {
+            if (TryStaticConst(root) is not { Type.Unqualified: CType.Array or CType.Named } sym) { continue; }
+            var saved = _placeRoot;
+            _placeRoot = (root, sym);
+            try { return LowerExpr(place); }
+            finally { _placeRoot = saved; }
+        }
+        return null;
     }
 
     /// <summary>The static holding container <paramref name="container"/>'s const <paramref name="name"/>, made on first
@@ -691,6 +714,17 @@ internal sealed partial class ZigLowering
         return new VarRef(sym) { Type = sym.Type, IsLValue = true };
     }
 
+    /// <summary><see cref="InStaticStorage"/> for a place that may be PART of a constant: an array element or a struct field is
+    /// in the same storage as the whole, so <c>&amp;arr[1]</c> is <c>&amp;arr</c> moved by one and outlives the function as it
+    /// does (GH #151). An element read through a pointer or a slice is wherever that points.</summary>
+    private CExpr PlaceInStaticStorage(CExpr place) => place switch
+    {
+        Paren p => p with { Inner = PlaceInStaticStorage(p.Inner) },
+        Ir.Index { Base.Type.Unqualified: CType.Array } element => element with { Base = PlaceInStaticStorage(element.Base) },
+        Member { Arrow: false, Base.Type.Unqualified: CType.Named } field => field with { Base = PlaceInStaticStorage(field.Base) },
+        _ => InStaticStorage(place),
+    };
+
     /// <summary>The initializer of each <c>const</c> local, which <see cref="InStaticStorage"/> moves to a static when
     /// something takes the local's address and the value is comptime-known.</summary>
     private readonly Dictionary<Symbol, CExpr> _constLocalValues = new();
@@ -741,6 +775,8 @@ internal sealed partial class ZigLowering
         // A constant's static, read by value or (an array) as the pointer to its elements: it is initialized before this one.
         VarRef v => _ir.ConstStatics.Contains(v.Sym),
         SliceNew sl => IsStaticInitializer(sl.Ptr) && IsStaticInitializer(sl.Len),
+        // A pointer into a constant's static or a string literal, moved by a constant.
+        Binary { Op: BinOp.Add, Left.Type.Unqualified: CType.Pointer or CType.Array } at => IsStaticInitializer(at.Left) && IsStaticInitializer(at.Right),
         Cast c => IsStaticInitializer(c.Operand),
         Paren p => IsStaticInitializer(p.Inner),
         ComptimeFold { Resolved: { } r } => IsStaticInitializer(r),

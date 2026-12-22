@@ -954,7 +954,8 @@ public sealed class ZigStdHelperShapesTests
         // Task #89 (std.enums.valuesFromFields' shape): the `comptime { …; return &final; }` block runs in the interpreter and
         // its slice becomes a pinned static. Two silent miscompiles: lowered as runtime code it returned a slice over the
         // frame's `stackalloc` (dangling), and the interpreter had skipped the `const final = result;` array copy (all zeros).
-        cs.ShouldContain("return new ConstSlice<byte>(Libc.L(\"\\n\\x0C\\x0E\\0\"u8), 3UL);");
+        cs.ShouldMatch(@"return new ConstSlice<byte>\(comptime__anon\d+, 3UL\);");
+        cs.ShouldContain("Libc.GlobalArrayFrom<byte>(new byte[]{ (byte)10, (byte)12, (byte)14 });");
         cs.ShouldContain("new Color[]{ (Color)(byte)2, (Color)(byte)9 }");
         cs.ShouldNotContain("stackalloc Color");
     }
@@ -1743,8 +1744,8 @@ public sealed class ZigStdHelperShapesTests
                 return @intCast(z.len + z[4] + w.len + w[0] + h[2]);
             }
             """);
-        // Task #107: `[:s]T` from an allocator is one element more with the sentinel past the end; dotcc's slice carries no
-        // sentinel, so the result is the `len`-long slice before it (reading `z[4]` still sees it). The real-std probe with
+        // Task #107: `[:s]T` from an allocator is one element more with the sentinel past the end; the result is the
+        // `len`-long slice before it (reading `z[4]` still sees it). The real-std probe with
         // these calls returns 188 on both zig and dotcc.
         cs.ShouldContain("ZigAlloc.DupeSentinel(ZigAlloc.FbaAllocator(&fba), new ConstSlice<byte>(Libc.L(\"abcd\\0\"u8), 4UL), (byte)0, 1)");
         cs.ShouldContain("ZigAlloc.AllocSentinel(ZigAlloc.FbaAllocator(&fba), 3, (ushort)65535, 1)");
@@ -2284,8 +2285,9 @@ public sealed class ZigStdHelperShapesTests
         // return self; } }` had lowered as runtime code, so the returned struct pointed into build's dead stack frame. A
         // struct-returning comptime block is now evaluated by the interpreter (an early `return` is its result) and spliced
         // with every pointer field's target pinned for the program's life, `&.{ … }` included. zig returns 195.
-        cs.ShouldContain("vals = Libc.GlobalArrayFrom<uint>(new uint[]{ 0u, 1u, 4u, 9u, 16u })");
-        cs.ShouldContain("meta = Libc.GlobalArrayFrom<Meta>(new Meta[]{ new Meta { count = 50u");
+        cs.ShouldMatch(@"uint\* comptime__anon\d+ = Libc\.GlobalArrayFrom<uint>\(new uint\[\]\{ 0u, 1u, 4u, 9u, 16u \}\);");
+        // Both pointers are to `fin`, so both name the one static (GH #151).
+        cs.ShouldMatch(@"new Table \{ vals = (comptime__anon\d+), .*meta = .*ref (comptime__anon\d+)\)[\s\S]*static Meta \2;[\s\S]*->first = \1;");
         cs.ShouldNotContain("stackalloc uint[5]");
     }
 
@@ -2326,7 +2328,8 @@ public sealed class ZigStdHelperShapesTests
         // (`[self.max_len + 1]u32`) and iterates a tuple of key/value pairs. The block is now lowered and interpreted one
         // statement at a time, each statement's locals published as comptime values for the next one's lowering, and a
         // tuple is iterated by unrolling with `kv.@"0"` read by position. zig returns 45.
-        cs.ShouldContain("counts = Libc.GlobalArrayFrom<byte>(new byte[]{ (byte)1, (byte)2, (byte)3, (byte)4, (byte)5, (byte)6, (byte)7 }), len = 7u, peak = 6u, label_len = 15u");
+        cs.ShouldMatch(@"counts = comptime__anon\d+, len = 7u, peak = 6u, label_len = 15u");
+        cs.ShouldContain("Libc.GlobalArrayFrom<byte>(new byte[]{ (byte)1, (byte)2, (byte)3, (byte)4, (byte)5, (byte)6, (byte)7 });");
     }
 
     [Fact]
@@ -2408,7 +2411,8 @@ public sealed class ZigStdHelperShapesTests
         // comptime value keys the instance by digest (two tables, two instances) and the body reads it as a comptime aggregate;
         // the helper iterating it is called only from the comptime block, so zig accepts it. `return .{ … }` at a `?Entry`
         // result is the optional's payload. zig returns 58.
-        cs.ShouldContain("values = Libc.GlobalArrayFrom<byte>(new byte[]{ (byte)1, (byte)3, (byte)10 }), len = 3u, longest = 5u");
+        cs.ShouldMatch(@"values = comptime__anon\d+, len = 3u, longest = 5u");
+        cs.ShouldContain("Libc.GlobalArrayFrom<byte>(new byte[]{ (byte)1, (byte)3, (byte)10 });");
         cs.ShouldContain("public static Table small = Table_init__ct");
         cs.ShouldContain("public static Table other = Table_init__ct");
         cs.ShouldContain("return new Entry { key = k, value = t.values[i] };");
@@ -2636,7 +2640,8 @@ public sealed class ZigStdHelperShapesTests
         cs.ShouldContain("Color c = Color.blue;");
         cs.ShouldContain("Color? maybe = Color.blue;");
         cs.ShouldContain("Shape s = new Shape { __tag = Shape_Tag.none };");
-        cs.ShouldContain("colors = Libc.GlobalArrayFrom<Color>(new Color[]{ (Color)(byte)1, (Color)(byte)2 })");
+        cs.ShouldMatch(@"colors = comptime__anon\d+, len = 2u");
+        cs.ShouldContain("Libc.GlobalArrayFrom<Color>(new Color[]{ (Color)(byte)1, (Color)(byte)2 });");
         cs.ShouldNotContain("Table_fill");
     }
 
@@ -2778,7 +2783,8 @@ public sealed class ZigStdHelperShapesTests
         // an enum TYPE is the member; the block's `[n]struct { []const u8, T }` zeroes and splices each element at its own
         // type; and the const bound to the block is a comptime slice a `comptime pairs: anytype` parameter is keyed by.
         // zig returns 157.
-        cs.ShouldContain("values = Libc.GlobalArrayFrom<Op>(new Op[]{ (Op)(byte)3, (Op)(byte)5, (Op)(byte)7 }), len = 3UL };");
+        cs.ShouldMatch(@"values = comptime__anon\d+, len = 3UL \};");
+        cs.ShouldContain("Libc.GlobalArrayFrom<Op>(new Op[]{ (Op)(byte)3, (Op)(byte)5, (Op)(byte)7 });");
         cs.ShouldContain("3UL), (Op)(byte)3), new System.ValueTuple<ConstSlice<byte>, Op>(");
     }
 

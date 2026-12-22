@@ -186,8 +186,9 @@ public sealed class ZigComptimeEngineTests
         // The prong is chosen at lowering time: no runtime union switch, the payload is the literal 3.
         cs.ShouldNotContain("__un");
         cs.ShouldMatch(@"__vcf\d+ = 3UL;");
-        // The comptime byte slice `s[1..]` ("bc", 2 bytes: the literal's NUL is not counted) splices as a string.
-        cs.ShouldContain(@"Libc.L(""\x62\x63\0""u8), 2UL)");
+        // The comptime byte slice `s[1..]` ("bc", 2 bytes: the literal's NUL is not counted) splices as a view of the string it
+        // is part of (GH #151).
+        cs.ShouldContain(@"Libc.L(""\x61\x62\x63\0""u8) + 1L, 2UL)");
     }
 
     [Fact]
