@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 typedef struct { double a, b; } Big;   // 16 bytes
+static char ok[sizeof(int) - 8 > 0 ? 1 : -1];   // valid only when the difference is unsigned
 
 int main(void) {
     size_t n = sizeof(Big);                  // 16
@@ -15,5 +16,15 @@ int main(void) {
     int arr[10];
     printf("%d\n", (int)(sizeof(arr) / sizeof(arr[0]))); // 10
 
-    return 0;
+    // A scalar's size is a size_t too: a difference below zero wraps, and -1
+    // converts to the largest size_t.
+    int x = 1;
+    printf("%d %d %d %d\n", sizeof(int) - 8 > 0, -1 < sizeof(int), sizeof x - 8 > 0, ok[0] == 0 && sizeof ok == 1);
+
+    // Every specifier counts, in any order (`long` is 4 bytes for MSVC, so by comparison).
+    typedef long int LongInt;
+    printf("%d %d %d %d %d\n", sizeof(long int) == sizeof(long), sizeof(int long) == sizeof(long),
+        sizeof(LongInt) == sizeof(long), (int)sizeof(short int), (int)sizeof(unsigned long long int));
+
+    return x - 1;
 }

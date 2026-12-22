@@ -176,7 +176,7 @@ internal sealed partial class IrBuilder
         var dims = new List<int>(sized.Count);
         foreach (var b in sized)
         {
-            if (ConstEval(BuildExpr(b)) is { } n) { dims.Add((int)n); continue; }
+            if (ConstEval128(BuildExpr(b)) is { } n) { dims.Add(ArrayExtent(n, at)); continue; }
             if (open)
             {
                 throw new IrUnsupportedException($"{who}the inner bounds of an array declared with `[]` must be constant");
@@ -186,6 +186,36 @@ internal sealed partial class IrBuilder
         }
         var rows = MakeArrayType(elem, dims);
         return open ? new CType.Array(rows, null) : rows;
+    }
+
+    /// <summary>A constant array bound as an extent. C requires a diagnostic for one
+    /// below zero (C11 6.7.6.2p1), and build systems lean on it: meson's
+    /// <c>static int a[1-2*!(expr)]</c> reads a failed compile as "false" (GH #207).
+    /// Reported at <paramref name="at"/> (the declarator), then bound as one element so
+    /// the rest of the declaration still checks. A zero bound is GNU C's zero-length
+    /// array, accepted as gcc does, with its <c>-pedantic</c> diagnostic. A bound past
+    /// <c>int</c> is a loud cut: a .NET array's length is one. <paramref name="value"/>
+    /// is 128 bits wide so that an unsigned bound (<c>sizeof(int) - 8</c>) reads as the
+    /// large size it is.</summary>
+    private int ArrayExtent(Int128 value, Item at)
+    {
+        var name = DeclaredName(at) is { } n ? $"'{Tok(n)}'" : null;
+        if (value < 0)
+        {
+            Diagnostics.Add(new Diagnostic(Severity.Error,
+                name is null ? "size of unnamed array is negative" : $"size of array {name} is negative",
+                SrcPos.From(at), _file));
+            return 1;
+        }
+        if (value > int.MaxValue)
+        {
+            throw new IrUnsupportedException($"an array of more than {int.MaxValue} elements{(name is null ? "" : $" ({name})")}");
+        }
+        if (value == 0)
+        {
+            _gate?.Report(name is null ? "ISO C forbids zero-size array" : $"ISO C forbids zero-size array {name}", at.Position.Line);
+        }
+        return (int)value;
     }
 
     /// <summary>The name token a declarator declares, or null for an abstract one.</summary>
@@ -727,10 +757,6 @@ internal sealed partial class IrBuilder
         }
         if (d.Type.Unqualified is not CType.Array arr) { return d.Type; }
         if (d.VlaDims is not null) { throw new IrUnsupportedException("non-constant struct array bound"); }
-        if (arr.Count is 0)
-        {
-            _gate?.Report($"ISO C forbids zero-size array '{d.Name}'", d.At.Position.Line);
-        }
         if (arr.Count is null) { Gate(1999, "flexible array member", member); }
         return d.Type;
     }

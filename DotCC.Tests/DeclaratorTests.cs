@@ -26,11 +26,11 @@ public sealed class DeclaratorTests
         finally { File.Delete(path); }
     }
 
-    private static string Rejected(string body)
+    private static string Rejected(string body, WarningFlags flags = WarningFlags.Default)
     {
         var path = Path.Combine(Path.GetTempPath(), $"dotcc-declarator-{System.Guid.NewGuid():N}.c");
         File.WriteAllText(path, body);
-        try { return Should.Throw<CompileException>(() => Compiler.EmitCSharp(new[] { path })).Message; }
+        try { return Should.Throw<CompileException>(() => Compiler.EmitCSharp(new[] { path }, warnings: flags)).Message; }
         finally { File.Delete(path); }
     }
 
@@ -155,6 +155,47 @@ public sealed class DeclaratorTests
     [InlineData("int a[2][];\nint main(void) { return 0; }", "array type has incomplete element type in 'a'")]
     public void Illegal_declarators_are_errors(string source, string message)
         => Rejected(source).ShouldContain(message);
+
+    [Theory]
+    // A constant bound below zero, in every place a declarator can put one (C11 6.7.6.2p1, GH #207).
+    [InlineData("static int a[-1];\nint main(void) { return 0; }", "size of array 'a' is negative")]
+    [InlineData("int a[-1] = { 1 };\nint main(void) { return 0; }", "size of array 'a' is negative")]
+    [InlineData("extern int a[-1];\nint main(void) { return 0; }", "size of array 'a' is negative")]
+    [InlineData("int a[2][-1];\nint main(void) { return 0; }", "size of array 'a' is negative")]
+    [InlineData("enum { N = -3 };\nint a[N];\nint main(void) { return 0; }", "size of array 'a' is negative")]
+    [InlineData("typedef int A[-1];\nint main(void) { return 0; }", "size of array 'A' is negative")]
+    [InlineData("struct S { int a[-1]; };\nint main(void) { return 0; }", "size of array 'a' is negative")]
+    [InlineData("void f(int a[-1]) { (void)a; }\nint main(void) { return 0; }", "size of array 'a' is negative")]
+    [InlineData("int main(void) { int a[-1]; return 0; }", "size of array 'a' is negative")]
+    [InlineData("int main(void) { int (*p)[-1] = 0; return p != 0; }", "size of array 'p' is negative")]
+    [InlineData("int main(void) { return (int)sizeof(int[-1]); }", "size of unnamed array is negative")]
+    // meson's cross-build probe for sizeof: a failed compile is its "false".
+    [InlineData("int main(void) { static int a[1 - 2 * !(sizeof(int) == 8)]; a[0] = 0; return a[0]; }", "size of array 'a' is negative")]
+    public void A_negative_array_size_is_an_error(string source, string message)
+        => Rejected(source).ShouldContain(message);
+
+    [Fact]
+    public void Mesons_sizeof_probe_compiles_when_its_condition_holds()
+        => Emit("int main(void) { static int a[1 - 2 * !(sizeof(int) == 4)]; a[0] = 0; return a[0]; }")
+            .ShouldContain("Libc.GlobalArrayZeroed<int>(1)");
+
+    [Theory]
+    // An unsigned bound wraps to a large size, which is not a negative one; no .NET array is that long.
+    [InlineData("static char a[1u - 2u];\nint main(void) { return 0; }")]
+    [InlineData("static char a[0x100000001LL];\nint main(void) { return 0; }")]
+    [InlineData("int main(void) { char a[sizeof(int) - 8]; return a[0]; }")]
+    public void An_array_size_past_int_fails_loudly(string source)
+        => Rejected(source).ShouldContain("an array of more than 2147483647 elements ('a')");
+
+    [Theory]
+    // GNU C's zero-length array: accepted as gcc does, diagnosed under -pedantic wherever it is declared.
+    [InlineData("static int a[0];\nint main(void) { return 0; }")]
+    [InlineData("int main(void) { int a[0]; return (int)sizeof a; }")]
+    public void A_zero_length_array_is_a_pedantic_diagnostic(string source)
+    {
+        Emit(source).ShouldContain("int main()");
+        Rejected(source, WarningFlags.Default | WarningFlags.PedanticErrors).ShouldContain("ISO C forbids zero-size array 'a'");
+    }
 
     [Theory]
     // Variably modified types beyond a one-dimensional local array are a loud cut.

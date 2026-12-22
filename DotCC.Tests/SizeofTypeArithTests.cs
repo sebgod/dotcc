@@ -64,13 +64,42 @@ public sealed class SizeofTypeArithTests
     }
 
     [Fact]
-    public void foldable_sizeof_times_constant_still_folds_to_a_number()
+    public void sizeof_scalar_is_a_size_t_like_any_other()
     {
-        // `sizeof(int) * 8` — a foldable scalar type folds to a NUM in the token
-        // stream (no `sizeof(...)` survives).
+        // A scalar's size once became an `int` literal in the token stream, which made the arithmetic around it signed.
         var emitted = Compiler.EmitCSharp(new[] { WriteTemp(Probe("sizeof(int) * 8")) });
-        emitted.ShouldNotContain("sizeof(int)");
-        emitted.ShouldContain("4 * 8");
+        emitted.ShouldContain("((ulong)(sizeof(int))) * (ulong)(8)");
+    }
+
+    [Theory]
+    // The declaration specifiers of one type come in any order and may spell out the `int`.
+    [InlineData("long int", 8)]
+    [InlineData("int long", 8)]
+    [InlineData("unsigned long int", 8)]
+    [InlineData("long long int", 8)]
+    [InlineData("short int", 2)]
+    [InlineData("unsigned short int", 2)]
+    [InlineData("LongInt", 8)]
+    [InlineData("LongInt[3]", 24)]
+    public void sizeof_reads_every_specifier_of_the_type(string type, int size)
+        => Should.NotThrow(() => Compiler.EmitCSharp(new[] { WriteTemp(
+            $"typedef long int LongInt;\n_Static_assert(sizeof({type}) == {size}, \"size\");\nint main(void) {{ return 0; }}\n") }));
+
+    [Theory]
+    // `size_t` is unsigned (C11 7.19p2): a difference below zero wraps, and -1 converts to the largest size_t.
+    [InlineData("sizeof(int) - 8 > 0")]
+    [InlineData("sizeof(char) - sizeof(long) > 100")]
+    [InlineData("sizeof(int[3]) - 13 > 0")]
+    public void sizeof_is_unsigned_in_a_constant_expression(string condition)
+        => Should.NotThrow(() => Compiler.EmitCSharp(new[] { WriteTemp(
+            $"_Static_assert({condition}, \"size_t\");\nint main(void) {{ return 0; }}\n") }));
+
+    [Fact]
+    public void a_wrapping_sizeof_difference_is_unchecked()
+    {
+        // C# folds a scalar's sizeof as a constant, in checked mode, and rejects the wrap (CS0220).
+        var emitted = Compiler.EmitCSharp(new[] { WriteTemp(Probe("sizeof(int) - 8 > 0")) });
+        emitted.ShouldContain("unchecked(((ulong)(sizeof(int))) - (ulong)(8)) > (ulong)(0)");
     }
 
     [Fact]

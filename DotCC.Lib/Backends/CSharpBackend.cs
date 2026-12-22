@@ -1939,6 +1939,7 @@ internal sealed partial class CSharpBackend
             // An enum member is its value; the C# enum type has no integer range to check it against.
             case EnumConstRef ec: v = ec.Sym.ConstValue; return true;
             case LitInt { Value: { } lv }: r = lv; break;
+            case SizeOfExpr so when ConstantSizeOf(so.Of) is { } size: r = size; break;
             case Unary { Op: UnOp.Plus or UnOp.Neg } u when TryConstIntExact(u.Operand, out var ov):
                 r = u.Op == UnOp.Neg ? -(Int128)ov : ov;
                 break;
@@ -2011,6 +2012,7 @@ internal sealed partial class CSharpBackend
         {
             case LitInt { Value: { } lv }: v = lv; return true;
             case EnumConstRef ec: v = ec.Sym.ConstValue; return true;
+            case SizeOfExpr so when ConstantSizeOf(so.Of) is { } size: v = size; return true;
             case Paren p: return FoldConst(p.Inner, out v);
             case ComptimeFold { Resolved: { } r }: return FoldConst(r, out v);
             case Cast c when FoldConst(c.Operand, out v):
@@ -2043,6 +2045,17 @@ internal sealed partial class CSharpBackend
         v = 0;
         return false;
     }
+
+    /// <summary>The size of a type whose C# <c>sizeof</c> is a C# CONSTANT (an arithmetic or enum type, or an array of
+    /// them), or null: a pointer's or a struct's is computed at run time. The C# compiler folds arithmetic over a
+    /// constant one in checked mode, so <c>sizeof x - 8</c> has to be seen as the constant it is.</summary>
+    private static long? ConstantSizeOf(CType t) => t.Unqualified switch
+    {
+        CType.Prim { IsComptimeInt: false } p => p.SizeOf,
+        CType.Enum e => e.SizeOf,
+        CType.Array { Count: { } n } a when ConstantSizeOf(a.Element) is { } element => n * element,
+        _ => null,
+    };
 
     private static long TruncateTo(long v, CType.Prim p) => p.Bytes switch
     {

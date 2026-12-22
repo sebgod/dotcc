@@ -91,7 +91,14 @@ public sealed record EnumConstRef(Symbol Sym) : CExpr;
 public sealed record Unary(UnOp Op, CExpr Operand) : CExpr;
 
 /// <summary>A binary operation.</summary>
-public sealed record Binary(BinOp Op, CExpr Left, CExpr Right) : CExpr;
+public sealed record Binary(BinOp Op, CExpr Left, CExpr Right) : CExpr
+{
+    /// <summary>Whether the operands are converted to their common type first (C's usual arithmetic conversions, C11
+    /// 6.3.1.8), so <c>-1 &lt; sizeof(int)</c> is false. The C binder sets it for the constant evaluator; a backend
+    /// reconciles the operands from their types. Not set by the zig binder: zig compares integers of different types by
+    /// value.</summary>
+    public bool UsualConversions { get; init; }
+}
 
 /// <summary>An assignment. <see cref="CompoundOp"/> is null for a plain
 /// <c>=</c>, or the arithmetic/bitwise op for a compound assignment (<c>+=</c>).</summary>
@@ -134,7 +141,12 @@ public sealed record BitCast(CType Target, CExpr Operand) : CExpr;
 
 /// <summary>A conditional (ternary) expression <c>c ? a : b</c>. Codegen renders
 /// the condition as a C# <c>bool</c> with C-truthy semantics.</summary>
-public sealed record CondExpr(CExpr Cond, CExpr Then, CExpr Else) : CExpr;
+public sealed record CondExpr(CExpr Cond, CExpr Then, CExpr Else) : CExpr
+{
+    /// <summary>Whether the chosen arm is converted to the arms' common type (C11 6.5.15p5, see
+    /// <see cref="Binary.UsualConversions"/>): <c>(1 ? -1 : 0u) &gt; 0</c> is true.</summary>
+    public bool UsualConversions { get; init; }
+}
 
 /// <summary>A C# switch EXPRESSION — <c>subject switch { labels =&gt; value, …, _ =&gt; value }</c>
 /// — the lowering of Zig's switch-as-a-value (Milestone L). Each arm's <see cref="SwitchExprArm.Labels"/>

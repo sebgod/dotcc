@@ -64,7 +64,6 @@ N frontends × M backends meeting at one **typed IR** — today C and Zig → C#
         → MacroExpander            (all macro replacement: MacroEngine, per-token hide sets)
         → DialectKeywordRewriter   (dialect-aware keyword promotion, gated on -std=)
         → TypeNameRewriter         (C lexer hack: ID → TYPE_NAME after typedef)
-        → SizeofFolder             (fold sizeof(T) → literal)
         → Parser                   (LALR(1) tables from c.lalr.yaml; parse tree yielded raw via IdentityVisitor)
         → IrBuilder.AddUnit        (bind to typed IR: CExpr/CStmt with a CType on every expression)
         → CSharpBackend / WatBackend → BuildShell(...)

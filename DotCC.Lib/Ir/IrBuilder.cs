@@ -52,6 +52,7 @@ internal sealed partial class IrBuilder
     private bool AddEnumDef(string name, CType underlying, List<EnumMember> members) => Module.AddEnumDef(name, underlying, members);
     private IReadOnlyList<StructField>? StructFieldsOf(string name) => Module.StructFieldsOf(name);
     internal long? ConstEval(CExpr e) => Module.ConstEval(e);
+    private System.Int128? ConstEval128(CExpr e) => Module.ConstEval128(e);
 
     private readonly SymbolTable _symbols;
     // Typedef name → its underlying type. Unlike the legacy emitter (which emits
@@ -2829,7 +2830,7 @@ internal sealed partial class IrBuilder
             if (IsNullPointerConstant(then)) { then = new NullPtr { Type = ty }; }
             if (IsNullPointerConstant(els)) { els = new NullPtr { Type = ty }; }
         }
-        return new CondExpr(cond, then, els) { Type = ty };
+        return new CondExpr(cond, then, els) { Type = ty, UsualConversions = true };
     }
 
     private CExpr BuildIndex(C.Subscript s)
@@ -2988,7 +2989,8 @@ internal sealed partial class IrBuilder
     {
         var le = BuildExpr(l);
         var re = BuildExpr(r);
-        return new Binary(op, le, re) { Type = BinaryType(op, le.Type, re.Type) };
+        // A shift promotes its operands independently (C11 6.5.7p3).
+        return new Binary(op, le, re) { Type = BinaryType(op, le.Type, re.Type), UsualConversions = op is not (BinOp.Shl or BinOp.Shr) };
     }
 
     private CExpr Rel(BinOp op, Item l, Item r)
@@ -3004,7 +3006,7 @@ internal sealed partial class IrBuilder
             if (IsPointerOperand(le.Type) && IsNullPointerConstant(re)) { re = new NullPtr { Type = le.Type }; }
             else if (IsPointerOperand(re.Type) && IsNullPointerConstant(le)) { le = new NullPtr { Type = re.Type }; }
         }
-        return new Binary(op, le, re) { Type = CType.Int };
+        return new Binary(op, le, re) { Type = CType.Int, UsualConversions = true };
     }
 
     /// <summary>A pointer or function-pointer operand of <c>==</c> / <c>!=</c>.</summary>
