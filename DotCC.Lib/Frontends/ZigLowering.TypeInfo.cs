@@ -762,9 +762,20 @@ internal sealed partial class ZigLowering
                 $"zig `@typeInfo({info.Type.Describe()}).{info.Tag}.child`: only a pointer / slice / optional / array "
                 + "kind has a child type");
         }
-        type = child;
+        type = ValueTypeOf(child);
         return true;
     }
+
+    /// <summary>The zig type of the value held at a <paramref name="place"/> (what a pointer or a slice points at, a
+    /// dereferenced or indexed operand). In zig <c>const</c> and <c>volatile</c> are attributes of the pointer, never of a
+    /// type; dotcc keeps them on the pointee as C does, so a type read off a place sheds them (GH #158:
+    /// <c>@typeInfo([]const u8).pointer.child</c> is <c>u8</c>, and a <c>*child</c> is written through). An array has them on
+    /// its elements. What the value itself points at keeps its own.</summary>
+    private static CType ValueTypeOf(CType place) => place.Unqualified switch
+    {
+        CType.Array { Element: var element } array => array with { Element = ValueTypeOf(element) },
+        var value => value,
+    };
 
     /// <summary>Evaluate an expression to a comptime enum-literal TAG — the two positions a tag is
     /// legal in: the subject of a <c>switch</c> and an <c>==</c>/<c>!=</c> against a <c>.name</c>

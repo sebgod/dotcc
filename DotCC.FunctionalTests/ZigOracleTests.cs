@@ -2518,6 +2518,47 @@ public sealed class ZigOracleTests
         // The declared-width fidelity rule: dotcc widens `u21` to a 32-bit `uint`, so `bits` is read
         // off the SOURCE spelling (the rule @typeName follows) and agrees with zig — 21, not 32. This
         // case is the one that would silently diverge if the lowered width were reported instead.
+        // GH #158: a pointer's const belongs to the pointer, so the child `@typeInfo` reflects, and the `@TypeOf` of a place read
+        // through one, is the plain type: a variable of it, and a pointer to one, can be written.
+        new object[] { "reflected_child_is_writable", """
+            fn set(comptime T: type, p: *@typeInfo(T).pointer.child, v: @typeInfo(T).pointer.child) void {
+                p.* = v;
+            }
+            fn fill(comptime Slice: type, n: u8) u8 {
+                const C = @typeInfo(Slice).pointer.child;
+                var c: C = 3;
+                c = c + n;
+                const p: *C = &c;
+                p.* += 1;
+                return c;
+            }
+            fn first(s: []const u8) u8 {
+                var v: u8 = 1;
+                const p: *@TypeOf(s[0]) = &v;
+                p.* = s[0] - 'a';
+                return v;
+            }
+            fn through(q: *const u8) u8 {
+                var v: u8 = 1;
+                const p: *@TypeOf(q.*) = &v;
+                p.* += q.*;
+                return v;
+            }
+            pub fn main() u8 {
+                const C = @typeInfo([]const u8).pointer.child;
+                if (C != u8 or @typeInfo(*const u32).pointer.child != u32) return 1;
+                var v: C = 1;
+                set([]const u8, &v, 8);
+                var w: u8 = 2;
+                set(*const volatile u8, &w, 9);
+                var rows = [_]u8{ 1, 2 };
+                set(*const [2]u8, &rows, .{ 4, 5 });
+                const cells: []C = &rows;
+                cells[0] += 2;
+                const k: u8 = 6;
+                return v + w + rows[0] + rows[1] + fill([]const u8, 4) + first("d") + through(&k);
+            }
+            """, 46, "" },
         new object[] { "typeinfo_bits",
             "pub fn main() u8 {\n" +
             "    const a: u16 = @typeInfo(u21).int.bits;\n" +

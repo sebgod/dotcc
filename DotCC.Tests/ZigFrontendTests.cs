@@ -5454,6 +5454,41 @@ public sealed class ZigFrontendTests
 
     // ---- @typeInfo — comptime reflection, folded at lowering time (road-to-zig-std S5) ----
 
+    [Theory]
+    [InlineData("@typeInfo([]const u8).pointer.child")]
+    [InlineData("@typeInfo(*const volatile u8).pointer.child")]
+    [InlineData("@TypeOf(s[0])")]
+    [InlineData("@TypeOf(q.*)")]
+    public void A_type_reflected_through_a_const_pointer_is_not_const(string type)
+    {
+        // GH #158: `const` belongs to the pointer, not to its child. dotcc keeps it on the pointee, so the store through
+        // `p` was "cannot assign to constant".
+        var cs = EmitZig($$"""
+            fn f(s: []const u8, q: *const u8) u8 {
+                var v: {{type}} = q.*;
+                const p: *{{type}} = &v;
+                p.* += s[0];
+                return v;
+            }
+            pub fn main() u8 {
+                const k: u8 = 4;
+                return f("a", &k);
+            }
+            """);
+        cs.ShouldContain("*p += s.Ptr[0];");
+    }
+
+    [Fact]
+    public void A_store_through_a_const_pointer_is_still_rejected()
+        => Should.Throw<CompileException>(() => EmitZig("""
+            fn f(q: *const @typeInfo([]const u8).pointer.child) void { q.* = 1; }
+            pub fn main() u8 {
+                var k: u8 = 4;
+                f(&k);
+                return k;
+            }
+            """)).Message.ShouldContain("cannot assign to constant");
+
     [Fact]
     public void Switch_over_typeInfo_folds_to_the_taken_prong()
     {

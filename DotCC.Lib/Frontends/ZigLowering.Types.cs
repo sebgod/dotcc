@@ -535,8 +535,8 @@ internal sealed partial class ZigLowering
         }
         using var _ = EnterThrowawayHoist();   // @TypeOf's operand is unevaluated
         var lowered = LowerExpr(arg);
-        var type = lowered.Type
-            ?? throw new IrUnsupportedException("zig `@TypeOf`: the operand has no statically known type");
+        var type = ValueTypeOf(lowered.Type
+            ?? throw new IrUnsupportedException("zig `@TypeOf`: the operand has no statically known type"));
         return (type, arg.Content is Zig.IntLit || type.Unqualified is CType.Prim { IsComptimeInt: true });
     }
 
