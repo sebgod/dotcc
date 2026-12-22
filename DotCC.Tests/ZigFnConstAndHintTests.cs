@@ -105,4 +105,18 @@ public sealed class ZigFnConstAndHintTests
         cs.ShouldContain("Alignment.Forward(a, 13)");
         cs.ShouldContain("Alignment.ToByteUnits(a)");
     }
+
+    [Fact]
+    public void Each_unnamed_parameter_gets_a_name_of_its_own()
+    {
+        // GH #381: both had been emitted as `_` (CS0100). Never the bare `_`, which a discard in the body would store to.
+        var cs = EmitZig("""
+            const P = struct { a: u8 };
+            fn two(_: u8, ___1: u8, _: u16) u8 { return ___1; }
+            fn any(_: anytype, y: u8, _: anytype) u8 { return y; }
+            pub fn main() u8 { return two(1, 2, 3) + any(P{ .a = 1 }, 4, @as(u16, 5)); }
+            """);
+        cs.ShouldContain("byte two(byte ___2, byte ___1, ushort ___3)");
+        cs.ShouldContain("(P ___1, byte y, ushort ___2)");
+    }
 }

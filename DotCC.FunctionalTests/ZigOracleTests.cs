@@ -10691,6 +10691,67 @@ public sealed class ZigOracleTests
                 return @intCast(all.len);
             }
             """, 16, "" },
+        // GH #381: a function may have several parameters called `_`, of any kind and of different types.
+        new object[] { "unnamed_parameters", """
+            const P = struct { a: u8 };
+            fn gen(_: anytype, y: u8, _: anytype) u8 {
+                return y;
+            }
+            fn Pick(comptime _: type, comptime _: type, comptime T: type) type {
+                return struct { v: T };
+            }
+            fn cv(comptime _: u8, comptime _: u8, x: u8) u8 {
+                return x;
+            }
+            const M = struct {
+                n: u8,
+                fn m(self: M, _: u8, _: u8) u8 {
+                    return self.n;
+                }
+            };
+            fn cb(f: *const fn (u8, u8) u8) u8 {
+                return f(1, 2);
+            }
+            fn both(_: u8, _: u8) u8 {
+                return 6;
+            }
+            fn wide(__1: u8, _: u8, _1: u8, _: u8) u8 {
+                return __1 + _1;
+            }
+            pub fn main() u8 {
+                const p = Pick(u8, u16, u8){ .v = 3 };
+                return gen("abc", 4, P{ .a = 1 }) + gen(P{ .a = 1 }, 1, @as(u32, 5)) + p.v + cv(1, 2, 5) + (M{ .n = 7 }).m(1, 2) + cb(both) + cb(&both) + wide(1, 2, 3, 4);
+            }
+            """, 36, "" },
+        // GH #381: a named parameter keeps its name whatever the unnamed ones are given.
+        new object[] { "unnamed_parameters_beside_named_ones", """
+            fn F(comptime _: type, comptime _: usize, comptime T: type) type {
+                return struct { x: T };
+            }
+            const I = struct {
+                fn cb(_: *anyopaque, _: u8, _: u8, ___1: u8) u8 {
+                    return ___1;
+                }
+            };
+            fn v(_: void, _: void, a: u8) u8 {
+                return a;
+            }
+            fn one(_: u8) u8 {
+                var t: u8 = 1;
+                _ = &t;
+                const ___1: u8 = 2;
+                return t + ___1;
+            }
+            fn dis(_: u8, b: u8) u8 {
+                _ = b;
+                return 1;
+            }
+            pub fn main() u8 {
+                var q: u8 = 0;
+                const z = F(u8, 3, u16){ .x = 5 };
+                return @as(u8, @intCast(z.x)) + I.cb(&q, 1, 2, 30) + v({}, {}, 3) + one(9) + dis(1, 2);
+            }
+            """, 42, "" },
         // GH #130: optionals as slice elements, in every place a slice of them comes from.
         new object[] { "optional_slice_elements", """
             const std = @import("std");
