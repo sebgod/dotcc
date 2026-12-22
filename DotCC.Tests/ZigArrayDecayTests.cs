@@ -52,4 +52,28 @@ public sealed class ZigArrayDecayTests
         cs.ShouldNotContain("= &arr;");
         cs.ShouldNotContain("= &self->marks;");
     }
+
+    [Fact]
+    public void An_element_that_points_to_an_array_is_read_not_indexed_as_a_row()
+    {
+        // GH #375: `all[i]` had been emitted as `all + i * 3`, a row of a two-dimensional array.
+        var cs = EmitZig("""
+            const H = struct { p: *const [3]u8, a: [3]u8 };
+            fn f(all: [2]*const [3]u8, h: *H, i: usize) u8 {
+                const s: []const u8 = all[i];
+                const t: []const u8 = h.p;
+                const u: []const u8 = &h.a;
+                return all[i][2] + s[0] + t[0] + u[0];
+            }
+            pub fn main() u8 {
+                const a = [3]u8{ 1, 2, 3 };
+                var h = H{ .p = &a, .a = a };
+                return f(.{ &a, &a }, &h, 1);
+            }
+            """);
+        cs.ShouldContain("ConstSlice<byte>(all[i], 3UL)");
+        cs.ShouldContain("ConstSlice<byte>(h->p, 3UL)");
+        cs.ShouldContain("ConstSlice<byte>(h->a, 3UL)");
+        cs.ShouldContain("(all[i])[2]");
+    }
 }
