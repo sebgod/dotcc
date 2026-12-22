@@ -2282,11 +2282,12 @@ internal sealed partial class CSharpBackend
             {
                 var elem = Cs(rc.Element.Unqualified);
                 var n = Coerced(rc.NewCount, CType.ULong);
+                var tail = rc.OomCode + TerminatorArg(rc.Terminated);
                 if (rc.FbaCtx is not null)
-                    return ($"ZigAlloc.ReallocFba<{elem}>({Expr(rc.FbaCtx)}, {Expr(rc.OldSlice)}, {n}, {rc.OomCode})", PPostfix);
+                    return ($"ZigAlloc.ReallocFba<{elem}>({Expr(rc.FbaCtx)}, {Expr(rc.OldSlice)}, {n}, {tail})", PPostfix);
                 return rc.Receiver is null
-                    ? ($"ZigAlloc.ReallocCHeap<{elem}>({Expr(rc.OldSlice)}, {n}, {rc.OomCode})", PPostfix)
-                    : ($"{Sub(rc.Receiver, PPostfix)}.Realloc<{elem}>({Expr(rc.OldSlice)}, {n}, {rc.OomCode})", PPostfix);
+                    ? ($"ZigAlloc.ReallocCHeap<{elem}>({Expr(rc.OldSlice)}, {n}, {tail})", PPostfix)
+                    : ($"{Sub(rc.Receiver, PPostfix)}.Realloc<{elem}>({Expr(rc.OldSlice)}, {n}, {tail})", PPostfix);
             }
             // A Zig allocator `a.resize(slice, n)` — an in-place resize (bool). FbaCtx → devirt FBA
             // resize; else the opaque vtable dispatch `recv.Resize<T>(slice, n)`. The lowering defers the
@@ -2297,10 +2298,10 @@ internal sealed partial class CSharpBackend
                 var elem = Cs(zc.Element.Unqualified);
                 var n = Coerced(zc.NewCount, CType.ULong);
                 if (zc.FbaCtx is { } fctx)
-                    return ($"ZigAlloc.ResizeFba<{elem}>({Expr(fctx)}, {Expr(zc.OldSlice)}, {n})", PPostfix);
+                    return ($"ZigAlloc.ResizeFba<{elem}>({Expr(fctx)}, {Expr(zc.OldSlice)}, {n}{TerminatorArg(zc.Terminated)})", PPostfix);
                 if (zc.Receiver is not { } recv)
                     throw new IrUnsupportedException("zig allocator `.resize` reached the backend with no FBA context and no receiver");
-                return ($"{Sub(recv, PPostfix)}.Resize<{elem}>({Expr(zc.OldSlice)}, {n})", PPostfix);
+                return ($"{Sub(recv, PPostfix)}.Resize<{elem}>({Expr(zc.OldSlice)}, {n}{TerminatorArg(zc.Terminated)})", PPostfix);
             }
             // A Zig allocator `a.remap(slice, n)` — resize-possibly-moving (?[]T). FbaCtx → devirt FBA
             // remap; else opaque vtable dispatch `recv.Remap<T>(slice, n)` → `Slice<T>?` (null = no remap).
@@ -2309,10 +2310,10 @@ internal sealed partial class CSharpBackend
                 var elem = Cs(mc.Element.Unqualified);
                 var n = Coerced(mc.NewCount, CType.ULong);
                 if (mc.FbaCtx is { } fctx)
-                    return ($"ZigAlloc.RemapFba<{elem}>({Expr(fctx)}, {Expr(mc.OldSlice)}, {n})", PPostfix);
+                    return ($"ZigAlloc.RemapFba<{elem}>({Expr(fctx)}, {Expr(mc.OldSlice)}, {n}{TerminatorArg(mc.Terminated)})", PPostfix);
                 if (mc.Receiver is not { } recv)
                     throw new IrUnsupportedException("zig allocator `.remap` reached the backend with no FBA context and no receiver");
-                return ($"{Sub(recv, PPostfix)}.Remap<{elem}>({Expr(mc.OldSlice)}, {n})", PPostfix);
+                return ($"{Sub(recv, PPostfix)}.Remap<{elem}>({Expr(mc.OldSlice)}, {n}{TerminatorArg(mc.Terminated)})", PPostfix);
             }
             // An array-by-value return (the Milestone K cut, made sound). Copy the N elements of the
             // source array (a `T*`) into a heap-owned buffer so the returned pointer outlives the
@@ -3376,6 +3377,9 @@ internal sealed partial class CSharpBackend
         });
         return $"{Cs(si.Type)}.{ArrayInitHelper}({obj}, {string.Join(", ", spans)})";
     }
+
+    /// <summary>The runtime's <c>terminator</c> argument for a slice that owns an element past its length.</summary>
+    private static string TerminatorArg(bool terminated) => terminated ? ", 1" : "";
 
     /// <summary>The element pointer of a flexible or zero-length array member (GH #246):
     /// the object's address plus the member's offset in the layout model, which places it

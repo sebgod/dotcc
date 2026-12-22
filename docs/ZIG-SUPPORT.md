@@ -818,7 +818,11 @@ allocators ship: the C heap (the `std.heap.page_allocator`/`c_allocator` default
 caller buffer), and `std.heap.ArenaAllocator` (Milestone U — a growing arena over a backing
 allocator that frees wholesale at `deinit()`; it grows like zig's, the current chunk in place through the
 backing allocator first, else a new chunk sized from what is needed, task #120). The full method surface is `alloc`/`free`,
-`create`/`destroy` (single-object, Milestone U), and `realloc` (Milestone U).
+`create`/`destroy` (single-object, Milestone U), and `realloc` (Milestone U). What `std.mem.Allocator` does between a
+typed call and the allocator is written once (`ZigAllocRules`) for all of them, called directly or not: a request for no
+bytes and the free of an empty slice never reach the allocator, a `resize` / `remap` / `realloc` to nothing is a free, and a
+byte count past 64 bits is `error.OutOfMemory` ([#380](https://github.com/sebgod/dotcc/issues/380); oracles
+`allocators_never_see_an_empty_slice`, `empty_slices_of_every_allocator`).
 
 **Devirtualization is the optimization layer.** At each allocator-method site the lowering asks
 *can it prove which concrete allocator `a` is?*

@@ -10758,6 +10758,114 @@ public sealed class ZigOracleTests
                 return @as(u8, @intFromBool(all[0] == all[1])) * 10 + all[1][2];
             }
             """, 13, "" },
+        // GH #380: std.mem.Allocator answers a request for nothing, and a free of nothing, without calling the allocator.
+        new object[] { "allocators_never_see_an_empty_slice", """
+            const std = @import("std");
+            var frees: u8 = 0;
+            var allocs: u8 = 0;
+            var resizes: u8 = 0;
+            var remaps: u8 = 0;
+            fn cAlloc(c: *anyopaque, len: usize, al: std.mem.Alignment, ra: usize) ?[*]u8 {
+                _ = c;
+                allocs += 1;
+                return std.heap.page_allocator.rawAlloc(len, al, ra);
+            }
+            fn cResize(c: *anyopaque, m: []u8, al: std.mem.Alignment, n: usize, ra: usize) bool {
+                _ = c;
+                _ = m;
+                _ = al;
+                _ = n;
+                _ = ra;
+                resizes += 1;
+                return false;
+            }
+            fn cRemap(c: *anyopaque, m: []u8, al: std.mem.Alignment, n: usize, ra: usize) ?[*]u8 {
+                _ = c;
+                _ = m;
+                _ = al;
+                _ = n;
+                _ = ra;
+                remaps += 1;
+                return null;
+            }
+            fn cFree(c: *anyopaque, m: []u8, al: std.mem.Alignment, ra: usize) void {
+                std.heap.page_allocator.rawFree(m, al, ra);
+                _ = c;
+                frees += 1;
+            }
+            const vt = std.mem.Allocator.VTable{ .alloc = cAlloc, .resize = cResize, .remap = cRemap, .free = cFree };
+            var state: u8 = 0;
+            pub fn main() !void {
+                const a = std.mem.Allocator{ .ptr = &state, .vtable = &vt };
+                const e = try a.alloc(u8, 0);
+                std.debug.print("alloc0 {} {}\n", .{ allocs, e.len });
+                a.free(e);
+                std.debug.print("free0 {}\n", .{frees});
+                const c: []const u8 = e;
+                a.free(c);
+                std.debug.print("freec {}\n", .{frees});
+                const z = try a.allocSentinel(u8, 0, 0);
+                a.free(z);
+                std.debug.print("sent {} {}\n", .{ allocs, frees });
+                const r0 = try a.alloc(u8, 4);
+                const ok = a.resize(r0, 0);
+                std.debug.print("resize0 {} {} {} {}\n", .{ ok, allocs, frees, resizes });
+                const r1 = try a.alloc(u8, 0);
+                const ok1 = a.resize(r1, 4);
+                std.debug.print("resize1 {} {} {} {}\n", .{ ok1, allocs, frees, resizes });
+                const m0 = a.remap(r1, 4);
+                std.debug.print("remap1 {} {} {} {}\n", .{ m0 == null, allocs, frees, remaps });
+                const r2 = try a.alloc(u8, 4);
+                const m1 = a.remap(r2, 0);
+                std.debug.print("remap0 {} {} {} {}\n", .{ m1 == null, allocs, frees, remaps });
+                const r3 = try a.alloc(u8, 4);
+                const r4 = try a.realloc(r3, 0);
+                std.debug.print("realloc0 {} {} {} {} {}\n", .{ r4.len, allocs, frees, resizes, remaps });
+                const r5 = try a.realloc(r4, 4);
+                std.debug.print("realloc4 {} {} {} {} {}\n", .{ r5.len, allocs, frees, resizes, remaps });
+                const r6 = try a.realloc(r5, 8);
+                std.debug.print("realloc8 {} {} {} {} {}\n", .{ r6.len, allocs, frees, resizes, remaps });
+                const r7 = try a.realloc(r6, 8);
+                std.debug.print("realloc8b {} {} {} {} {}\n", .{ r7.len, allocs, frees, resizes, remaps });
+            }
+            """, 0, "alloc0 0 0\nfree0 0\nfreec 0\nsent 1 1\nresize0 true 2 2 0\nresize1 false 2 2 0\nremap1 true 2 2 0\nremap0 false 3 3 0\nrealloc0 0 4 4 0 0\nrealloc4 4 5 4 0 0\nrealloc8 8 6 5 0 1\nrealloc8b 8 7 6 0 2" },
+        // GH #380: the same rules on the allocators dotcc calls directly, and a byte count that overflows is OutOfMemory.
+        new object[] { "empty_slices_of_every_allocator", """
+            const std = @import("std");
+            pub fn main() !void {
+                const pa = std.heap.page_allocator;
+                const e: []u8 = &.{};
+                pa.free(e);
+                const z = try pa.alloc(u32, 0);
+                std.debug.print("{} {x}\n", .{ z.len, @intFromPtr(z.ptr) });
+                pa.free(z);
+                pa.free(z);
+                const g = try pa.realloc(z, 3);
+                g[2] = 7;
+                const g0 = try pa.realloc(g, 0);
+                std.debug.print("{} {}\n", .{ g0.len, g0.ptr == z.ptr });
+                var buf: [8]u8 = undefined;
+                var fba = std.heap.FixedBufferAllocator.init(&buf);
+                const a = fba.allocator();
+                const full = try a.alloc(u8, 7);
+                const none = try a.alloc(u64, 0);
+                std.debug.print("{} {}\n", .{ full.len, none.len });
+                a.free(none);
+                const more = try a.realloc(full, 8);
+                std.debug.print("{} {}\n", .{ more.len, more.ptr == full.ptr });
+                std.debug.print("{}\n", .{a.resize(more, 0)});
+                const again = try a.alloc(u8, 8);
+                std.debug.print("{} {}\n", .{ again.len, a.resize(@as([]u8, again[0..0]), 4) });
+                if (a.alloc(u64, @as(usize, 0xFFFF_FFFF_FFFF_FFFF) / 2)) |_| {} else |err| std.debug.print("{s}\n", .{@errorName(err)});
+                if (pa.alloc(u64, @as(usize, 0xFFFF_FFFF_FFFF_FFFF) / 2)) |_| {} else |err| std.debug.print("{s}\n", .{@errorName(err)});
+                var arena = std.heap.ArenaAllocator.init(pa);
+                defer arena.deinit();
+                const aa = arena.allocator();
+                const az = try aa.alloc(u8, 0);
+                aa.free(az);
+                std.debug.print("{}\n", .{az.len});
+            }
+            """, 0, "0 fffffffffffffffc\n0 true\n7 0\n8 true\ntrue\n8 false\nOutOfMemory\nOutOfMemory\n0" },
         // GH #381: a function may have several parameters called `_`, of any kind and of different types.
         new object[] { "unnamed_parameters", """
             const P = struct { a: u8 };

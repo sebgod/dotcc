@@ -116,35 +116,18 @@ public unsafe struct Allocator
     /// <summary>The raw allocation function pointers (carried by value — see the file remarks).</summary>
     public AllocatorVTable Vtable;
 
-    /// <summary><c>a.alloc(T, n)</c> — allocate <paramref name="n"/> elements of
-    /// <typeparamref name="T"/> through the vtable. Returns a <see cref="Slice{T}"/> on
-    /// success, or the error code <paramref name="oom"/> (Zig's <c>error.OutOfMemory</c>) when
-    /// the raw allocation returns null. The genuine indirect dispatch lives here.</summary>
-    public ErrUnion<Slice<T>> Alloc<T>(ulong n, ushort oom)
-    {
-        ulong bytes = n * (ulong)sizeof(T);
-        byte* p = Vtable.alloc(Ctx, bytes, AlignOf<T>(), 0);
-        return p == null
-            ? ErrUnion<Slice<T>>.Err(oom)
-            : ErrUnion<Slice<T>>.Ok(new Slice<T>((T*)p, n));
-    }
+    /// <summary><c>a.alloc(T, n)</c>: <paramref name="n"/> elements of <typeparamref name="T"/> through the vtable, or the
+    /// error code <paramref name="oom"/> (zig's <c>error.OutOfMemory</c>). The rules are <see cref="ZigAllocRules"/>'.</summary>
+    public ErrUnion<Slice<T>> Alloc<T>(ulong n, ushort oom) => ZigAllocRules.Alloc<VTableMemory, T>(new(this), n, oom);
 
-    /// <summary><c>a.free(slice)</c> — free a slice previously returned by
-    /// <see cref="Alloc{T}"/>, passing the byte-length <c>[]u8</c> back to the raw free (Zig
-    /// allocators take the size at free time).</summary>
-    public void Free<T>(Slice<T> s)
-        => Vtable.free(Ctx, new Slice<byte>((byte*)s.Ptr, s.Len * (ulong)sizeof(T)), AlignOf<T>(), 0);
+    /// <summary><c>a.free(slice)</c>: the memory goes back with its byte length (zig allocators take the size at free
+    /// time).</summary>
+    public void Free<T>(Slice<T> s) => ZigAllocRules.Free<VTableMemory, T>(new(this), s);
 
     /// <summary><c>a.free(slice)</c> of a <c>[]const T</c> (std.StaticStringMap.deinit's
     /// <c>allocator.free(self.len_indexes[0..self.len_indexes_len])</c>): zig's <c>free</c> takes any
     /// slice, const or not, as the memory it gives back.</summary>
-    public void Free<T>(ConstSlice<T> s)
-        => Vtable.free(Ctx, new Slice<byte>((byte*)s.Ptr, s.Len * (ulong)sizeof(T)), AlignOf<T>(), 0);
-
-    /// <summary>The byte alignment dotcc passes for an element type <typeparamref name="T"/>.
-    /// Delegates to <see cref="ZigAlloc.AlignOf{T}"/> — the single source of truth shared with the
-    /// devirtualized allocator paths — so the vtable and devirt paths request identical alignment.</summary>
-    private static Alignment AlignOf<T>() => ZigAlloc.AlignOf<T>();
+    public void Free<T>(ConstSlice<T> s) => Free(new Slice<T>(s.Ptr, s.Len));
 
     /// <summary><c>a.create(T)</c> — allocate one <typeparamref name="T"/> through the vtable
     /// (Milestone U). The address is carried back as a <c>nuint</c>: a pointer cannot be the
@@ -153,7 +136,7 @@ public unsafe struct Allocator
     /// casts the unwrapped value back to <c>T*</c>. Returns <paramref name="oom"/> on failure.</summary>
     public ErrUnion<nuint> Create<T>(ushort oom)
     {
-        byte* p = Vtable.alloc(Ctx, (ulong)sizeof(T), AlignOf<T>(), 0);
+        byte* p = Vtable.alloc(Ctx, (ulong)sizeof(T), ZigAlloc.AlignOf<T>(), 0);
         return p == null ? ErrUnion<nuint>.Err(oom) : ErrUnion<nuint>.Ok((nuint)p);
     }
 
@@ -161,43 +144,134 @@ public unsafe struct Allocator
     /// <see cref="Create{T}"/>, passing <c>sizeof(T)</c> back as the byte length. A <c>T*</c>
     /// is a legal method PARAMETER even though it cannot be a generic type ARGUMENT.</summary>
     public void Destroy<T>(T* p)
-        => Vtable.free(Ctx, new Slice<byte>((byte*)p, (ulong)sizeof(T)), AlignOf<T>(), 0);
+        => Vtable.free(Ctx, new Slice<byte>((byte*)p, (ulong)sizeof(T)), ZigAlloc.AlignOf<T>(), 0);
 
-    /// <summary><c>a.realloc(slice, n)</c> (Milestone U) — grow/shrink through the vtable. The
-    /// <see cref="Allocator"/> vtable has only alloc/free, so realloc is EMULATED: allocate a fresh
-    /// region, copy the preserved prefix, free the old. Returns the new <see cref="Slice{T}"/> or
-    /// <paramref name="oom"/>.</summary>
-    public ErrUnion<Slice<T>> Realloc<T>(Slice<T> old, ulong n, ushort oom)
+    /// <summary><c>a.realloc(slice, n)</c>: the slice at <paramref name="n"/> elements, which may have moved, or
+    /// <paramref name="oom"/>. See <see cref="ZigAllocRules.Realloc"/>.</summary>
+    public ErrUnion<Slice<T>> Realloc<T>(Slice<T> old, ulong n, ushort oom, ulong terminator = 0)
+        => ZigAllocRules.Realloc<VTableMemory, T>(new(this), old, n, oom, terminator);
+
+    /// <summary><c>a.resize(slice, n)</c>: resize in place, returning whether it succeeded (zig's <c>bool</c>). The answer
+    /// is whatever the concrete allocator gives: a <see cref="FixedBufferAllocator"/> applies its last-allocation logic, while
+    /// the C heap and the arena never grow or shrink in place, so the caller falls back to a copy.</summary>
+    public CBool Resize<T>(Slice<T> s, ulong n, ulong terminator = 0)
+        => ZigAllocRules.Resize<VTableMemory, T>(new(this), s, n, terminator);
+
+    /// <summary><c>a.remap(slice, n)</c>: resize, possibly moving. The slice at its new length, or <c>null</c> (zig's
+    /// <c>?[]T</c>) when the allocator cannot do it without a copy.</summary>
+    public Slice<T>? Remap<T>(Slice<T> s, ulong n, ulong terminator = 0)
+        => ZigAllocRules.Remap<VTableMemory, T>(new(this), s, n, terminator);
+}
+
+/// <summary>Where an allocator's bytes come from: the four functions of zig's <c>std.mem.Allocator.VTable</c>, without the
+/// return address. <see cref="ZigAllocRules"/> is generic over it, so an allocator the lowering has proven is called
+/// directly: the JIT compiles one copy per implementation, and none of them is boxed.</summary>
+internal interface IZigMemory
+{
+    /// <summary><paramref name="len"/> bytes, or null when there are none to give.</summary>
+    unsafe byte* Alloc(ulong len, Alignment alignment);
+
+    /// <summary>Whether <paramref name="memory"/> now has <paramref name="newLen"/> bytes where it is.</summary>
+    CBool Resize(Slice<byte> memory, Alignment alignment, ulong newLen);
+
+    /// <summary><paramref name="memory"/> at <paramref name="newLen"/> bytes, which may have moved, or null.</summary>
+    unsafe byte* Remap(Slice<byte> memory, Alignment alignment, ulong newLen);
+
+    /// <summary>Give <paramref name="memory"/> back.</summary>
+    void Free(Slice<byte> memory, Alignment alignment);
+}
+
+/// <summary>The memory of an allocator known only at run time: its vtable.</summary>
+internal readonly struct VTableMemory(Allocator a) : IZigMemory
+{
+    /// <inheritdoc/>
+    public unsafe byte* Alloc(ulong len, Alignment alignment) => a.Vtable.alloc(a.Ctx, len, alignment, 0);
+
+    /// <inheritdoc/>
+    public unsafe CBool Resize(Slice<byte> memory, Alignment alignment, ulong newLen) => a.Vtable.resize(a.Ctx, memory, alignment, newLen, 0);
+
+    /// <inheritdoc/>
+    public unsafe byte* Remap(Slice<byte> memory, Alignment alignment, ulong newLen) => a.Vtable.remap(a.Ctx, memory, alignment, newLen, 0);
+
+    /// <inheritdoc/>
+    public unsafe void Free(Slice<byte> memory, Alignment alignment) => a.Vtable.free(a.Ctx, memory, alignment, 0);
+}
+
+/// <summary>What zig's <c>std.mem.Allocator</c> does between a typed call and the allocator's own functions, written once
+/// for every allocator (GH #380). An allocator never sees a request for no bytes, nor gets an empty slice back: an empty
+/// allocation is a pointer that owns nothing, and freeing one does nothing.
+/// <para><c>terminator</c> is the number of elements a slice owns past its length, 1 for a <c>[:s]T</c>. zig tests a slice's
+/// length without it and hands the allocator the memory with it (<c>mem.absorbSentinel</c>).</para></summary>
+internal static unsafe class ZigAllocRules
+{
+    /// <summary><c>a.alloc(T, n)</c>. A byte count past 64 bits is <c>error.OutOfMemory</c>.</summary>
+    internal static ErrUnion<Slice<T>> Alloc<TMemory, T>(TMemory memory, ulong n, ushort oom) where TMemory : struct, IZigMemory
     {
-        var fresh = Alloc<T>(n, oom);
-        if (fresh.IsErr) { return fresh; }
-        ulong keep = old.Len < n ? old.Len : n;
-        System.Buffer.MemoryCopy(old.Ptr, fresh.Value.Ptr, (long)(n * (ulong)sizeof(T)), (long)(keep * (ulong)sizeof(T)));
-        Free(old);
-        return fresh;
+        if (!TryByteCount<T>(n, out var bytes)) { return ErrUnion<Slice<T>>.Err(oom); }
+        T* p = bytes == 0 ? NoMemory<T>() : (T*)memory.Alloc(bytes, ZigAlloc.AlignOf<T>());
+        return p == null ? ErrUnion<Slice<T>>.Err(oom) : ErrUnion<Slice<T>>.Ok(new Slice<T>(p, n));
     }
 
-    /// <summary><c>a.resize(slice, n)</c> — attempt an IN-PLACE resize (no move) through the vtable's
-    /// <see cref="AllocatorVTable.resize"/> fn, returning whether it succeeded (Zig's <c>bool</c>).
-    /// The answer is whatever the concrete runtime allocator gives: an <see cref="FixedBufferAllocator"/>
-    /// applies its last-allocation logic (grow the top block if the buffer has room, shrink any block),
-    /// while the C heap and arena always report <c>false</c> (they can't grow/shrink in place, so the
-    /// caller falls back to a copying realloc). No <c>ret_addr</c> is threaded (0), matching the other
-    /// dispatch helpers.</summary>
-    public CBool Resize<T>(Slice<T> s, ulong n)
-        => Vtable.resize(Ctx, new Slice<byte>((byte*)s.Ptr, s.Len * (ulong)sizeof(T)), AlignOf<T>(), n * (ulong)sizeof(T), 0);
-
-    /// <summary><c>a.remap(slice, n)</c> — resize-possibly-moving through the vtable's
-    /// <see cref="AllocatorVTable.remap"/> fn. Returns the (possibly relocated) slice of
-    /// <paramref name="n"/> elements on success, or <c>null</c> (Zig's <c>?[]T</c>) when the
-    /// allocator can't honor it. dotcc's allocators never actually move a block (an FBA remaps in
-    /// place; the C heap / arena return null), so a non-null result carries the same pointer with the
-    /// new length — but the shape follows real zig, which is free to relocate.</summary>
-    public Slice<T>? Remap<T>(Slice<T> s, ulong n)
+    /// <summary><c>a.free(slice)</c>, the slice already holding its terminator.</summary>
+    internal static void Free<TMemory, T>(TMemory memory, Slice<T> s) where TMemory : struct, IZigMemory
     {
-        byte* p = Vtable.remap(Ctx, new Slice<byte>((byte*)s.Ptr, s.Len * (ulong)sizeof(T)), AlignOf<T>(), n * (ulong)sizeof(T), 0);
-        return p == null ? null : new Slice<T>((T*)p, n);
+        if (s.Len != 0) { memory.Free(Bytes(s, 0), ZigAlloc.AlignOf<T>()); }
     }
+
+    /// <summary><c>a.resize(slice, n)</c>. A resize to nothing frees the slice; an empty slice has no memory to grow.</summary>
+    internal static CBool Resize<TMemory, T>(TMemory memory, Slice<T> s, ulong n, ulong terminator) where TMemory : struct, IZigMemory
+    {
+        if (n == 0) { Free(memory, new Slice<T>(s.Ptr, s.Len + terminator)); return true; }
+        if (s.Len == 0 || !TryByteCount<T>(n, out var bytes)) { return false; }
+        return memory.Resize(Bytes(s, terminator), ZigAlloc.AlignOf<T>(), bytes);
+    }
+
+    /// <summary><c>a.remap(slice, n)</c>, with the same two rules as <see cref="Resize"/>.</summary>
+    internal static Slice<T>? Remap<TMemory, T>(TMemory memory, Slice<T> s, ulong n, ulong terminator) where TMemory : struct, IZigMemory
+    {
+        if (n == 0) { Free(memory, new Slice<T>(s.Ptr, s.Len + terminator)); return new Slice<T>(s.Ptr, 0); }
+        if (s.Len == 0 || !TryByteCount<T>(n, out var bytes)) { return null; }
+        var p = (T*)memory.Remap(Bytes(s, terminator), ZigAlloc.AlignOf<T>(), bytes);
+        return p == null ? null : new Slice<T>(p, n);
+    }
+
+    /// <summary><c>a.realloc(slice, n)</c>: a remap when the allocator can, else a new block, a copy and a free of the old one.
+    /// The old slice is still the caller's when the result is <paramref name="oom"/>.</summary>
+    internal static ErrUnion<Slice<T>> Realloc<TMemory, T>(TMemory memory, Slice<T> old, ulong n, ushort oom, ulong terminator)
+        where TMemory : struct, IZigMemory
+    {
+        if (old.Len == 0) { return Alloc<TMemory, T>(memory, n, oom); }
+        if (n == 0)
+        {
+            Free(memory, new Slice<T>(old.Ptr, old.Len + terminator));
+            return ErrUnion<Slice<T>>.Ok(new Slice<T>(NoMemory<T>(), 0));
+        }
+        if (!TryByteCount<T>(n, out var bytes)) { return ErrUnion<Slice<T>>.Err(oom); }
+        var held = Bytes(old, terminator);
+        byte* p = memory.Remap(held, ZigAlloc.AlignOf<T>(), bytes);
+        if (p == null)
+        {
+            p = memory.Alloc(bytes, ZigAlloc.AlignOf<T>());
+            if (p == null) { return ErrUnion<Slice<T>>.Err(oom); }
+            System.Buffer.MemoryCopy(held.Ptr, p, bytes, System.Math.Min(bytes, held.Len));
+            memory.Free(held, ZigAlloc.AlignOf<T>());
+        }
+        return ErrUnion<Slice<T>>.Ok(new Slice<T>((T*)p, n));
+    }
+
+    /// <summary>The bytes of a slice and of the <paramref name="terminator"/> elements it owns past its length.</summary>
+    private static Slice<byte> Bytes<T>(Slice<T> s, ulong terminator) => new((byte*)s.Ptr, (s.Len + terminator) * (ulong)sizeof(T));
+
+    /// <summary>The size of <paramref name="n"/> elements, or false when it does not fit 64 bits.</summary>
+    private static bool TryByteCount<T>(ulong n, out ulong bytes)
+    {
+        bytes = unchecked(n * (ulong)sizeof(T));
+        return n <= ulong.MaxValue / (ulong)sizeof(T);
+    }
+
+    /// <summary>The pointer of an empty allocation: the highest aligned address, as zig gives it. It is not null, which is an
+    /// optional pointer's none, and nothing is read through it.</summary>
+    private static T* NoMemory<T>() => (T*)(ulong.MaxValue & ~(ZigAlloc.AlignOf<T>().toByteUnits() - 1));
 }
 
 /// <summary>
@@ -327,21 +401,30 @@ public static unsafe class ZigAlloc
     public static Allocator CHeap()
         => new() { Ctx = null, Vtable = new AllocatorVTable { alloc = &CHeapAlloc, resize = &CHeapResize, remap = &CHeapRemap, free = &CHeapFree } };
 
-    /// <summary>The <b>devirtualized</b> <c>page_allocator.alloc(T, n)</c> — a direct
-    /// <see cref="Libc.malloc"/>, no vtable load. Emitted whenever the lowering proves the
-    /// allocator is the statically-known C-heap default.</summary>
-    public static ErrUnion<Slice<T>> AllocCHeap<T>(ulong n, ushort oom)
+    /// <summary>The C heap's memory, called without a vtable wherever the lowering proves the allocator is the C-heap
+    /// default. Unlike the vtable's <c>remap</c> this one moves the block, through <see cref="Libc.realloc"/>: only
+    /// <c>realloc</c> reaches it, since the lowering refuses <c>remap</c> on this allocator.</summary>
+    private readonly struct CHeapMemory : IZigMemory
     {
-        ulong bytes = n * (ulong)sizeof(T);
-        byte* p = bytes > int.MaxValue ? null : (byte*)Libc.malloc((int)bytes);
-        return p == null
-            ? ErrUnion<Slice<T>>.Err(oom)
-            : ErrUnion<Slice<T>>.Ok(new Slice<T>((T*)p, n));
+        /// <inheritdoc/>
+        public unsafe byte* Alloc(ulong len, Alignment alignment) => CHeapAlloc(null, len, alignment, 0);
+
+        /// <inheritdoc/>
+        public CBool Resize(Slice<byte> memory, Alignment alignment, ulong newLen) => false;
+
+        /// <inheritdoc/>
+        public unsafe byte* Remap(Slice<byte> memory, Alignment alignment, ulong newLen)
+            => newLen > int.MaxValue ? null : (byte*)Libc.realloc(memory.Ptr, (int)newLen);
+
+        /// <inheritdoc/>
+        public unsafe void Free(Slice<byte> memory, Alignment alignment) => Libc.free(memory.Ptr);
     }
 
-    /// <summary>The <b>devirtualized</b> <c>page_allocator.free(slice)</c> — a direct
-    /// <see cref="Libc.free"/>.</summary>
-    public static void FreeCHeap<T>(Slice<T> s) => Libc.free(s.Ptr);
+    /// <summary>The <b>devirtualized</b> <c>page_allocator.alloc(T, n)</c>: no vtable load.</summary>
+    public static ErrUnion<Slice<T>> AllocCHeap<T>(ulong n, ushort oom) => ZigAllocRules.Alloc<CHeapMemory, T>(default, n, oom);
+
+    /// <summary>The <b>devirtualized</b> <c>page_allocator.free(slice)</c>.</summary>
+    public static void FreeCHeap<T>(Slice<T> s) => ZigAllocRules.Free<CHeapMemory, T>(default, s);
 
     /// <summary><c>a.rawAlloc(len, alignment, ret_addr)</c>: the vtable's byte-level alloc, null on failure
     /// (std.Io.Writer.Allocating grows its buffer this way).</summary>
@@ -494,28 +577,29 @@ public static unsafe class ZigAlloc
     public static Allocator FbaAllocator(FixedBufferAllocator* self)
         => new() { Ctx = self, Vtable = new AllocatorVTable { alloc = &FbaAlloc, resize = &FbaResize, remap = &FbaRemap, free = &FbaFree } };
 
-    /// <summary>The <b>FBA-site-devirtualized</b> <c>a.alloc(T, n)</c> (Milestone U) — a direct FBA
-    /// bump with no vtable load, emitted when the lowering proves <c>a</c> is a particular
-    /// <c>fba.allocator()</c> result. The <c>&amp;fba</c> context is passed explicitly.</summary>
-    public static ErrUnion<Slice<T>> AllocFba<T>(FixedBufferAllocator* self, ulong n, ushort oom)
+    /// <summary>A <see cref="FixedBufferAllocator"/>'s memory, called without a vtable wherever the lowering proves
+    /// <c>a</c> is a particular <c>fba.allocator()</c>.</summary>
+    private readonly unsafe struct FbaMemory(FixedBufferAllocator* self) : IZigMemory
     {
-        ulong bytes = n * (ulong)sizeof(T);
-        byte* p = FbaAlloc(self, bytes, AlignOf<T>(), 0);
-        return p == null
-            ? ErrUnion<Slice<T>>.Err(oom)
-            : ErrUnion<Slice<T>>.Ok(new Slice<T>((T*)p, n));
+        /// <inheritdoc/>
+        public byte* Alloc(ulong len, Alignment alignment) => FbaAlloc(self, len, alignment, 0);
+
+        /// <inheritdoc/>
+        public CBool Resize(Slice<byte> memory, Alignment alignment, ulong newLen) => FbaResize(self, memory, alignment, newLen, 0);
+
+        /// <inheritdoc/>
+        public byte* Remap(Slice<byte> memory, Alignment alignment, ulong newLen) => FbaRemap(self, memory, alignment, newLen, 0);
+
+        /// <inheritdoc/>
+        public void Free(Slice<byte> memory, Alignment alignment) => FbaFree(self, memory, alignment, 0);
     }
 
-    /// <summary>The FBA-site-devirtualized <c>a.free(slice)</c> — reclaims the space iff it is the
-    /// last allocation, mirroring <see cref="FbaFree"/> (real zig's <c>isLastAllocation</c>).</summary>
-    public static void FreeFba<T>(FixedBufferAllocator* self, Slice<T> s)
-    {
-        ulong bytes = s.Len * (ulong)sizeof(T);
-        if ((byte*)s.Ptr + bytes == self->Buffer + self->EndIndex)
-        {
-            self->EndIndex -= bytes;
-        }
-    }
+    /// <summary>The <b>FBA-site-devirtualized</b> <c>a.alloc(T, n)</c>: a direct bump, no vtable load.</summary>
+    public static ErrUnion<Slice<T>> AllocFba<T>(FixedBufferAllocator* self, ulong n, ushort oom)
+        => ZigAllocRules.Alloc<FbaMemory, T>(new(self), n, oom);
+
+    /// <summary>The FBA-site-devirtualized <c>a.free(slice)</c> (see <see cref="FbaFree"/>).</summary>
+    public static void FreeFba<T>(FixedBufferAllocator* self, Slice<T> s) => ZigAllocRules.Free<FbaMemory, T>(new(self), s);
 
     /// <summary>The FBA-site-devirtualized <c>a.create(T)</c> (Milestone U) — a direct FBA bump of
     /// <c>sizeof(T)</c> bytes; the address rides as a <c>nuint</c> (see <see cref="Allocator.Create{T}"/>).</summary>
@@ -526,60 +610,28 @@ public static unsafe class ZigAlloc
     }
 
     /// <summary>The FBA-site-devirtualized <c>a.destroy(p)</c> — reclaims the object iff it is the
-    /// last allocation, mirroring <see cref="FreeFba{T}"/>.</summary>
+    /// last allocation (see <see cref="FbaFree"/>).</summary>
     public static void DestroyFba<T>(FixedBufferAllocator* self, T* p)
-    {
-        ulong bytes = (ulong)sizeof(T);
-        if ((byte*)p + bytes == self->Buffer + self->EndIndex)
-        {
-            self->EndIndex -= bytes;
-        }
-    }
+        => FbaFree(self, new Slice<byte>((byte*)p, (ulong)sizeof(T)), AlignOf<T>(), 0);
 
-    // ---- realloc (Milestone U) -------------------------------------------
+    // ---- realloc / resize / remap, devirtualized ---------------------------
 
-    /// <summary>The DEVIRTUALIZED C-heap <c>a.realloc(slice, n)</c> — a direct
-    /// <see cref="Libc.realloc"/> (which preserves contents up to the smaller of old/new). Returns a
-    /// new <see cref="Slice{T}"/> of <paramref name="n"/> elements, or <paramref name="oom"/> on
-    /// failure (incl. a byte count past <see cref="int.MaxValue"/>, since <see cref="Libc.realloc"/>
-    /// takes an <c>int</c>).</summary>
-    public static ErrUnion<Slice<T>> ReallocCHeap<T>(Slice<T> old, ulong n, ushort oom)
-    {
-        nuint bytes = (nuint)n * (nuint)sizeof(T);
-        if (bytes > int.MaxValue) { return ErrUnion<Slice<T>>.Err(oom); }
-        void* p = Libc.realloc(old.Ptr, (int)bytes);
-        return p == null
-            ? ErrUnion<Slice<T>>.Err(oom)
-            : ErrUnion<Slice<T>>.Ok(new Slice<T>((T*)p, n));
-    }
+    /// <summary>The devirtualized C-heap <c>a.realloc(slice, n)</c>, through <see cref="Libc.realloc"/>.</summary>
+    public static ErrUnion<Slice<T>> ReallocCHeap<T>(Slice<T> old, ulong n, ushort oom, ulong terminator = 0)
+        => ZigAllocRules.Realloc<CHeapMemory, T>(default, old, n, oom, terminator);
 
-    /// <summary>The FBA-site-devirtualized <c>a.realloc(slice, n)</c> — EMULATED (an FBA has no
-    /// in-place grow): bump a fresh region and copy the preserved prefix. The old region is left in
-    /// the buffer (an FBA reclaims only by reset), matching <see cref="FbaFree"/>.</summary>
-    public static ErrUnion<Slice<T>> ReallocFba<T>(FixedBufferAllocator* self, Slice<T> old, ulong n, ushort oom)
-    {
-        ulong bytes = n * (ulong)sizeof(T);
-        byte* p = FbaAlloc(self, bytes, AlignOf<T>(), 0);
-        if (p == null) { return ErrUnion<Slice<T>>.Err(oom); }
-        ulong keep = old.Len < n ? old.Len : n;
-        System.Buffer.MemoryCopy(old.Ptr, p, (long)bytes, (long)(keep * (ulong)sizeof(T)));
-        return ErrUnion<Slice<T>>.Ok(new Slice<T>((T*)p, n));
-    }
+    /// <summary>The FBA-site-devirtualized <c>a.realloc(slice, n)</c>: in place when the slice is the last allocation and the
+    /// buffer has room, else a fresh block and a copy.</summary>
+    public static ErrUnion<Slice<T>> ReallocFba<T>(FixedBufferAllocator* self, Slice<T> old, ulong n, ushort oom, ulong terminator = 0)
+        => ZigAllocRules.Realloc<FbaMemory, T>(new(self), old, n, oom, terminator);
 
-    /// <summary>The FBA-site-devirtualized <c>a.resize(slice, n)</c> — a direct <see cref="FbaResize"/>
-    /// over the <c>&amp;fba</c> context; returns whether the block was resized in place (Zig's
-    /// <c>bool</c>). No allocation, no move: the caller keeps using <c>slice.ptr[0..n]</c> on success.</summary>
-    public static CBool ResizeFba<T>(FixedBufferAllocator* self, Slice<T> s, ulong n)
-        => FbaResize(self, new Slice<byte>((byte*)s.Ptr, s.Len * (ulong)sizeof(T)), AlignOf<T>(), n * (ulong)sizeof(T), 0);
+    /// <summary>The FBA-site-devirtualized <c>a.resize(slice, n)</c> (see <see cref="FbaResize"/>).</summary>
+    public static CBool ResizeFba<T>(FixedBufferAllocator* self, Slice<T> s, ulong n, ulong terminator = 0)
+        => ZigAllocRules.Resize<FbaMemory, T>(new(self), s, n, terminator);
 
-    /// <summary>The FBA-site-devirtualized <c>a.remap(slice, n)</c> — a direct <see cref="FbaRemap"/>.
-    /// Returns the resized slice (same pointer — an FBA never moves) on success, or <c>null</c> (Zig's
-    /// <c>?[]T</c> none) when the in-place resize can't be honored.</summary>
-    public static Slice<T>? RemapFba<T>(FixedBufferAllocator* self, Slice<T> s, ulong n)
-    {
-        byte* p = FbaRemap(self, new Slice<byte>((byte*)s.Ptr, s.Len * (ulong)sizeof(T)), AlignOf<T>(), n * (ulong)sizeof(T), 0);
-        return p == null ? null : new Slice<T>((T*)p, n);
-    }
+    /// <summary>The FBA-site-devirtualized <c>a.remap(slice, n)</c> (see <see cref="FbaRemap"/>).</summary>
+    public static Slice<T>? RemapFba<T>(FixedBufferAllocator* self, Slice<T> s, ulong n, ulong terminator = 0)
+        => ZigAllocRules.Remap<FbaMemory, T>(new(self), s, n, terminator);
 
     // ---- ArenaAllocator (the third allocator, Milestone U) ---------------
 

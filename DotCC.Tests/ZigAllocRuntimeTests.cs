@@ -348,4 +348,55 @@ public sealed class ZigAllocRuntimeTests
 
         a.Free(r.Value);
     }
+
+    /// <summary>How often <see cref="Counting"/>'s allocator was called.</summary>
+    private struct Calls { public int Alloc, Resize, Remap, Free; public ulong Freed; }
+
+    /// <summary>An allocator over the C heap that counts the calls it gets, and never resizes or remaps.</summary>
+    private static unsafe Allocator Counting(Calls* calls)
+    {
+        static byte* Alloc(void* ctx, ulong len, Alignment alignment, ulong ret) { ((Calls*)ctx)->Alloc++; return (byte*)Libc.Libc.malloc(len); }
+        static CBool Resize(void* ctx, Slice<byte> memory, Alignment alignment, ulong len, ulong ret) { ((Calls*)ctx)->Resize++; return false; }
+        static byte* Remap(void* ctx, Slice<byte> memory, Alignment alignment, ulong len, ulong ret) { ((Calls*)ctx)->Remap++; return null; }
+        static void Free(void* ctx, Slice<byte> memory, Alignment alignment, ulong ret) { ((Calls*)ctx)->Free++; ((Calls*)ctx)->Freed += memory.Len; Libc.Libc.free(memory.Ptr); }
+        return new Allocator { Ctx = calls, Vtable = new AllocatorVTable { alloc = &Alloc, resize = &Resize, remap = &Remap, free = &Free } };
+    }
+
+    [Fact]
+    public unsafe void An_allocator_is_never_asked_for_nothing_nor_given_it_back()
+    {
+        // GH #380, zig's std.mem.Allocator: an empty slice owns no memory, so none of these reaches the vtable.
+        Calls calls = default;
+        var a = Counting(&calls);
+        var empty = a.Alloc<uint>(0, Oom).Value;
+        ((ulong)empty.Ptr).ShouldBe(ulong.MaxValue - 3);   // the highest aligned address, as zig gives
+        a.Free(empty);
+        (a.Resize(empty, 4) != 0).ShouldBeFalse();
+        a.Remap(empty, 4).HasValue.ShouldBeFalse();
+        a.Realloc(empty, 0, Oom).Value.Len.ShouldBe(0UL);
+        (calls.Alloc, calls.Resize, calls.Remap, calls.Free).ShouldBe((0, 0, 0, 0));
+    }
+
+    [Fact]
+    public unsafe void Shrinking_to_nothing_frees_with_the_terminator()
+    {
+        // GH #380: a resize, remap or realloc to no elements is a free. A `[:s]T` gives back `len + 1` elements (GH #138).
+        Calls calls = default;
+        var a = Counting(&calls);
+        (a.Resize(a.Alloc<byte>(4, Oom).Value, 0) != 0).ShouldBeTrue();
+        a.Remap(a.Alloc<byte>(4, Oom).Value, 0).HasValue.ShouldBeTrue();
+        var sentinel = new Slice<byte>(a.Alloc<byte>(5, Oom).Value.Ptr, 4);
+        a.Realloc(sentinel, 0, Oom, terminator: 1).Value.Len.ShouldBe(0UL);
+        (calls.Alloc, calls.Resize, calls.Remap, calls.Free, calls.Freed).ShouldBe((3, 0, 0, 3, 13UL));
+    }
+
+    [Fact]
+    public unsafe void A_byte_count_past_64_bits_is_out_of_memory()
+    {
+        // GH #380: it had wrapped to a small allocation with a huge length.
+        Calls calls = default;
+        Counting(&calls).Alloc<ulong>(ulong.MaxValue / 4, Oom).Code.ShouldBe(Oom);
+        ZigAlloc.AllocCHeap<ulong>(ulong.MaxValue / 4, Oom).Code.ShouldBe(Oom);
+        calls.Alloc.ShouldBe(0);
+    }
 }

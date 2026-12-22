@@ -1787,7 +1787,7 @@ public sealed class ZigStdHelperShapesTests
             }
             """);
         cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(z))");
-        cs.ShouldContain("a.Resize<byte>(ZigAlloc.AbsorbSentinel(own), ");
+        cs.ShouldContain("a.Resize<byte>(own, 9, 1);");   // the length decides (GH #380), the terminator is counted beside it
         cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(own))");
         cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(n.name))");
         cs.ShouldContain("a.Free<byte>(ZigAlloc.AbsorbSentinel(same))");
