@@ -586,12 +586,14 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>True for a name that is a <c>std.builtin.Type</c> union TAG rather than a payload
-    /// field — the set <see cref="TypeInfoTag"/> can produce, so <see cref="TryEvalTypeInfo"/> can
-    /// tell "you named an inactive tag" (an error) from "you named a payload field" (fall through to
-    /// the field fold).</summary>
+    /// field, so <see cref="TryEvalTypeInfo"/> can tell "you named an inactive tag" (an error) from
+    /// "you named a payload field" (fall through to the field fold). This is zig's whole list, in its
+    /// order, and not only the tags <see cref="TypeInfoTag"/> produces: a kind modeled there and
+    /// forgotten here had its payload step (<c>info.vector</c>) taken for a field (GH #362).</summary>
     private static bool IsTypeInfoTag(string name) => name is
-        "int" or "float" or "bool" or "void" or "pointer" or "optional" or "array"
-        or "enum" or "struct" or "union" or "fn" or "error_union" or "error_set";
+        "type" or "void" or "bool" or "noreturn" or "int" or "float" or "pointer" or "array" or "struct"
+        or "comptime_float" or "comptime_int" or "undefined" or "null" or "optional" or "error_union" or "error_set"
+        or "enum" or "union" or "fn" or "opaque" or "frame" or "anyframe" or "vector" or "enum_literal";
 
     /// <summary>Fold a <c>@typeInfo</c> payload field that yields a VALUE — <c>bits</c>,
     /// <c>is_const</c>, <c>len</c>. Returns false when the expression is not such an access, so the

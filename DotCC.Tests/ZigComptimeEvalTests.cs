@@ -219,6 +219,27 @@ public sealed class ZigComptimeEvalTests
     }
 
     [Fact]
+    public void The_length_of_a_member_list_with_no_value_settles_a_condition()
+    {
+        // GH #362: asking whether `info.field_types` is a comptime string raised the list's "no runtime representation" cut.
+        var cs = EmitZig("""
+            const P = struct { a: u8, b: u16 };
+            const C = enum { r, g, b };
+            fn fields(comptime T: type) u8 {
+                if (@typeInfo(T).@"struct".field_types.len != 2) @compileError("types");
+                return 4;
+            }
+            fn tags(comptime T: type) u8 {
+                if (@typeInfo(T).@"enum".field_values.len == 3) return 5;
+                return 1;
+            }
+            pub fn main() u8 { return fields(P) + tags(C); }
+            """);
+        cs.ShouldMatch(@"byte fields__\w+\(\)\s*\{\s*return 4;");
+        cs.ShouldMatch(@"byte tags__\w+\(\)\s*\{\s*return 5;");
+    }
+
+    [Fact]
     public void A_bound_signedness_tag_compares_against_signed()
     {
         var cs = EmitZig("""

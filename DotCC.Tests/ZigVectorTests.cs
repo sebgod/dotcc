@@ -92,4 +92,26 @@ public sealed class ZigVectorTests
         cs.ShouldContain("float x = 1.5F;");   // `.child` is the lane type, f32
         cs.ShouldMatch(@"ulong lanes__v4_f32\(\)\s*\{\s*return 4;");
     }
+
+    [Fact]
+    public void A_vector_length_read_off_type_info_settles_a_condition()
+    {
+        // GH #362, std.crypto.blake3's `if (info.vector.len != n) @compileError(…)`: `info.vector` is the payload step.
+        var cs = EmitZig("""
+            fn check(comptime Vec: type, comptime n: comptime_int) u8 {
+                const info = @typeInfo(Vec);
+                if (info.vector.len != n) @compileError("width");
+                return 4;
+            }
+            pub fn main() u8 { return check(@Vector(4, u32), 4); }
+            """);
+        cs.ShouldMatch(@"byte check__\w+\(\)\s*\{\s*return 4;");
+    }
+
+    [Fact]
+    public void Naming_the_vector_tag_of_another_kind_is_the_inactive_field_error()
+    {
+        Should.Throw<DotCC.Ir.IrUnsupportedException>(() => EmitZig("pub fn main() u8 { return @typeInfo(u8).vector.len; }\n"))
+            .Message.ShouldContain("the active `std.builtin.Type` field is `int`, not `vector`");
+    }
 }
