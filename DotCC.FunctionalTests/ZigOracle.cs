@@ -128,6 +128,10 @@ internal static class ZigOracle
         // `malloc`/`free` share one heap across the seam in the produced binary too.
         var cSources = Directory.EnumerateFiles(workDir, "*.c").Select(p => Path.GetFileName(p)!).ToArray();
         var buildArgs = new List<string> { "build-exe", rootName };
+        // dotcc's `builtin.zig_backend` is `.stage2_llvm`, and std's answers can depend on it (std.simd suggests no
+        // 512-bit vector to zig's own x86_64 backend, the default of a Debug build on Linux): where dotcc reads real std,
+        // zig builds with the same backend.
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTCC_ZIG_LIB_DIR"))) { buildArgs.Insert(1, "-fllvm"); }
         buildArgs.AddRange(cSources);
         for (var i = 0; i < objectRoots.Length; i++)
         {
