@@ -792,7 +792,10 @@ internal sealed partial class IrModule
                 return EvalCast(c);
 
             case CondExpr q:
-                return EvalComptime(q.Cond) is { } cnd ? EvalComptime(Truthy(cnd) ? q.Then : q.Else) : null;
+            {
+                var arm = EvalComptime(q.Cond) is { } cnd ? EvalComptime(Truthy(cnd) ? q.Then : q.Else) : null;
+                return arm is not null && q.UsualConversions ? RetypeTo(arm, q.Type) : arm;
+            }
 
             // A value switch (`switch (cpu.arch) { .x86_64, .aarch64 => 128, … }` in std.atomic.cacheLineForCpu).
             case SwitchExpr se:
@@ -1174,6 +1177,12 @@ internal sealed partial class IrModule
         }
 
         if (EvalComptime(b.Left) is not { } l || EvalComptime(b.Right) is not { } r) { return null; }
+        if (b.UsualConversions && b.Left.Type.IsArithmetic && b.Right.Type.IsArithmetic)
+        {
+            static CType Decay(CType t) => t.Unqualified is CType.Enum e ? e.Underlying : t;
+            var common = CType.UsualArithmetic(Decay(b.Left.Type), Decay(b.Right.Type));
+            (l, r) = (RetypeTo(l, common), RetypeTo(r, common));
+        }
         var combined = CombineBin(b.Op, l, r);
         // Arithmetic wraps at the width the expression is typed (task #171): zig's `a +% 2` over a `u32` is a `Binary` typed
         // `uint` (no cast below 4 bytes' promotion), whose exact 128-bit sum had folded 0xFFFFFFFF +% 2 to 2^32 + 1, not 1.

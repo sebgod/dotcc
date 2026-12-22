@@ -232,7 +232,7 @@ public sealed class GenericTests
             var emitted = Compiler.EmitCSharp(new[] { src });
             emitted.ShouldContain("int fs = 1;");
             emitted.ShouldContain("int ds = 1;");
-            emitted.ShouldContain("int sz = unchecked((int)((ulong)(sizeof(float))));");
+            emitted.ShouldContain("int sz = (int)((ulong)(sizeof(float)));");
         }
         finally { File.Delete(src); }
     }

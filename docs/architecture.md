@@ -34,7 +34,6 @@ The C front half is a straight pull-pipe:
         → MacroExpander            (all macro replacement, object-like and function-like, via MacroEngine's per-token hide sets)
         → DialectKeywordRewriter   (dialect-aware keyword promotion: e.g. C23 `bool` → `_Bool`, gated on -std=)
         → TypeNameRewriter         (C lexer hack: promote ID → TYPE_NAME after typedef)
-        → SizeofFolder             (fold a scalar `sizeof(T)` → integer literal)
         → SyncLATokenIterator      (one-token lookahead)
         → Parser                   (LALR(1) tables built from c.lalr.yaml; runs the generated C.IdentityVisitor — the parse tree is yielded raw)
         → IrBuilder.AddUnit        (bind the parse tree to the typed IR: CExpr/CStmt with a CType on every expression)
@@ -44,7 +43,7 @@ The C front half is a straight pull-pipe:
 
 The Zig front half is the same shape behind the same seam (`ZigFrontend`): its own lexer/parser from `zig.lalr.yaml`, then `ZigLowering` binds the Zig parse tree to the **same** `IrModule` — a mixed `.c` + `.zig` input set lowers both into one IR module. Everything from the IR down (backends, shell, runtime) is shared and frontend-agnostic.
 
-The five token-rewriting stages are all `RewritingTokenStream` subclasses (an upstream LALR.CC base class owning the iterator plumbing — ready queue, look-ahead buffer, exhaustion flag — and exposing a `ProcessToken` hook plus `Emit` / `CollectUntil` / `TryReadNext`). One subclass per policy, mechanics shared; future contextual-keyword/DSL rewriters plug in the same way.
+The token-rewriting stages are all `RewritingTokenStream` subclasses (an upstream LALR.CC base class owning the iterator plumbing — ready queue, look-ahead buffer, exhaustion flag — and exposing a `ProcessToken` hook plus `Emit` / `CollectUntil` / `TryReadNext`). One subclass per policy, mechanics shared; future contextual-keyword/DSL rewriters plug in the same way.
 
 The stage *mechanics* are owned by SharpAstro.LALR.CC. `DotCC.Lib` contributes:
 - `Compiler.EmitCSharp(...)` / `EmitWat` / `EmitObject` / `LinkObjects` / `Preprocess` / `EmitDependencyRule` — public entry points (`Compiler.cs`), which dispatch inputs to the right `IFrontend` and drive a backend over the returned IR.

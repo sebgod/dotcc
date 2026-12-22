@@ -134,7 +134,7 @@ Compiler gaps found and fixed — each was blocking ALL or most TUs:
 2. **Whitespace-indented directives** — `# ifdef` / `#  define` (lexer rules `#[ \t]*name`).
 3. **LP64 predefines** — `__LP64__` / `__SIZEOF_POINTER__` / `__SIZEOF_LONG__`; without them chibi's `SEXP_64_BIT` config selects 32-bit pointer tagging → runtime miscompute, not a parse error.
 4. **TypeNameRewriter alias-index bug** — fn-ptr typedef emission exempted the LAST body ID from TYPE_NAME promotion; with a typedef-name param (`typedef sexp (*sexp_proc1)(sexp, sexp, sexp_sint_t);`) that's the param, not the alias. Registration/emission now share one `FindAliasIndex`.
-5. **Unary plus** — `+1`, `(+1 | (x >> 63))` (`sexp_fx_sign`); grammar + `SizeofFolder` follow-set.
+5. **Unary plus** — `+1`, `(+1 | (x >> 63))` (`sexp_fx_sign`); grammar.
 6. **Array typedefs** — `typedef char sexp_abi_identifier_t[8];` → alias registered as `CType.Array`; member/param-decay/sizeof/local fall out of the typed IR.
 7. **offsetof dotted member-designators** — `offsetof(struct sexp_struct, value.type.f)` (`sexp_offsetof`); `OffsetofPath` grammar + path-walking layout fold.
 8. **Enum trailing comma** — `enum { …, SEXP_NUM_CPX, };` (the `#if`-composed enum-body idiom).
