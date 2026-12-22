@@ -2,7 +2,6 @@
 
 using System;
 using System.IO;
-using System.Linq;
 using DotCC;
 using Shouldly;
 using Xunit;
@@ -11,9 +10,10 @@ namespace DotCC.FunctionalTests;
 
 /// <summary>
 /// What the end of a C program leaves on disk (GH #397): the output its open streams still buffer is written when
-/// <c>main</c> returns (C11 5.1.2.2.3, 7.22.4.4p4), after the <c>atexit</c> functions, which may write some more, and the
-/// files <c>tmpfile</c> made are gone. Not a fixture, since a fixture only sees the program's stdout. <c>exit</c> does the
-/// same through the same <c>Libc.RunAtExit</c>, but would end the test host.
+/// <c>main</c> returns (C11 5.1.2.2.3, 7.22.4.4p4), after the <c>atexit</c> functions, which may write some more.
+/// Not a fixture, since a fixture only sees the program's stdout. <c>exit</c> does the same through the same
+/// <c>Libc.RunAtExit</c>, but would end the test host. That a <c>tmpfile</c> goes too is pinned in <c>LibcFileTests</c>,
+/// where the test can ask the stream for its path.
 /// </summary>
 public sealed class ProgramExitTests
 {
@@ -71,30 +71,6 @@ public sealed class ProgramExitTests
             ReadShared(Path.Combine(dir, "log.txt")).ShouldBe("42\nbye\n");
             ReadShared(Path.Combine(dir, "late.txt")).ShouldBe("late\n");
         });
-    }
-
-    [Fact]
-    public void The_end_of_the_program_removes_its_tmpfiles()
-    {
-        // The file has no name to ask for, so it is known by its size, a random one.
-        var size = Random.Shared.Next(100_000, 10_000_000);
-        long[] TempFilesOfThatSize() => Directory.EnumerateFiles(Path.GetTempPath(), "tmp*.tmp")
-            .Select(file => new FileInfo(file)).Where(file => file.Exists && file.Length == size).Select(file => file.Length).ToArray();
-        TempFilesOfThatSize().ShouldBeEmpty();
-        var stdout = RunInFolder($$"""
-            #include <stdio.h>
-            int main(void)
-            {
-                FILE *t = tmpfile();
-                if (t == NULL) { return 1; }
-                for (int i = 0; i < {{size}}; i++) { fputc('x', t); }
-                fflush(t);
-                printf("%ld\n", ftell(t));
-                return 0;
-            }
-            """, _ => { });
-        stdout.Trim().ShouldBe(size.ToString());
-        TempFilesOfThatSize().ShouldBeEmpty();
     }
 
     [Fact]

@@ -1,7 +1,9 @@
 #nullable enable
 
 using System;
+using System.Collections;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Shouldly;
 using Xunit;
@@ -108,6 +110,43 @@ public sealed unsafe class LibcFileTests
         fread(extra, 1, 4, fp).ShouldBe(0UL);
         feof(fp).ShouldBe(1);
         fclose(fp);
+    }
+
+    /// <summary>The path of the file behind <paramref name="fp"/>, read from the runtime's own open stream: C has no way to
+    /// ask, and a <c>tmpfile</c> does not tell its name.</summary>
+    private static string PathOf(FILE* fp)
+    {
+        var slots = typeof(DotCC.Libc.Libc).GetField("_files", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null)
+            .ShouldBeAssignableTo<IList>();
+        var slot = slots?[fileno(fp)];
+        var stream = slot?.GetType().GetField("Stream")?.GetValue(slot) as FileStream;
+        return stream.ShouldNotBeNull().Name;
+    }
+
+    [Fact]
+    public void The_end_of_the_program_removes_a_tmpfile_and_keeps_an_open_file()
+    {
+        // GH #397: `RunAtExit` is what the program's entry and `exit` run last.
+        var kept = Path.Combine(Path.GetTempPath(), "dotcc_kept_" + Guid.NewGuid().ToString("N") + ".txt");
+        FILE* file = fopen(C(kept), C("w"));
+        try
+        {
+            FILE* temporary = tmpfile();
+            fputs(C("abc"), temporary);
+            fputs(C("abc"), file);
+            var path = PathOf(temporary);
+            File.Exists(path).ShouldBeTrue();
+
+            RunAtExit();
+
+            File.Exists(path).ShouldBeFalse();
+            new FileInfo(kept).Length.ShouldBe(3L);   // written out, though still open
+        }
+        finally
+        {
+            fclose(file);
+            File.Delete(kept);
+        }
     }
 
     [Fact]
