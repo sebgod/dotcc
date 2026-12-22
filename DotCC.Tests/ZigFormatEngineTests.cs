@@ -54,7 +54,7 @@ public sealed class ZigFormatEngineTests
             """);
         cs.ShouldMatch(@"case 3:\s*if \(x > 1\)\s*\{?\s*switch \(x\)");   // braces optional: a lone switch statement body
         cs.ShouldMatch(@"byte v = __cap\.Value;\s*return v;");
-        cs.ShouldContain("for (ulong _ = 0; _ < (ulong)x; _++)");
+        cs.ShouldContain("for (ulong __i = 0; __i < (ulong)x; __i++)");
     }
 
     [Fact]

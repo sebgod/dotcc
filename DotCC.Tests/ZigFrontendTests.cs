@@ -2521,10 +2521,10 @@ public sealed class ZigFrontendTests
     [Fact]
     public void Lowers_for_over_slice_with_index_capture()
     {
-        // `for (s, 0..) |b, i| {...}` also binds the usize index (counter + start).
+        // `for (s, 0..) |b, i| {...}` also binds the usize index (counter + start, here none).
         var cs = EmitZig("fn f(s: []const u8) usize { var acc: usize = 0; for (s, 0..) |b, i| { acc = acc + i; } return acc; }\npub fn main() u8 { return 0; }\n");
         cs.ShouldContain("s.Ptr[__i]");
-        cs.ShouldContain("ulong i = __i + (ulong)0");
+        cs.ShouldContain("ulong i = __i;");
     }
 
     [Fact]
@@ -4352,7 +4352,7 @@ public sealed class ZigFrontendTests
             "    for (arr[0..], 5..) |x, idx| { acc += @as(i32, x) + @as(i32, @intCast(idx)); }\n" +
             "    return @as(u8, @intCast(acc));\n" +
             "}\n");
-        cs.ShouldContain("__i + (ulong)5");   // index starts at 5, not 0
+        cs.ShouldContain("ulong idx = (ulong)(5) + __i;");   // index starts at 5, not 0
     }
 
     [Fact]

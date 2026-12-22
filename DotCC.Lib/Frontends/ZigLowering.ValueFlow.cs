@@ -125,8 +125,6 @@ internal sealed partial class ZigLowering
         string? label = null;
         Item condOrIter, blockItem;
         Item? elseItem;
-        string? elemName = null;
-        var byRef = false;
         // `inline for` (task #131): the comptime lists and captures to unroll over, instead of a runtime loop.
         (Item Objs, Item Caps, bool Multi, Item? SingleObj, string? SingleCap)? inlineFor = null;
         // A range / multi-object `for` or a capture or continue-clause `while`: the statement loop's own lowering, built while
@@ -161,17 +159,7 @@ internal sealed partial class ZigLowering
             {
                 var (objects, captures) = DecomposeForMulti(f.Arg2, f.Arg6);
                 condOrIter = f.Arg2; blockItem = f.Arg9; elseItem = LoopElseArm(f.Arg10, forLoop: true);
-                if (objects is [{ IsRange: false } one])
-                {
-                    condOrIter = one.Expr;
-                    (elemName, byRef) = captures[0];
-                }
-                else
-                {
-                    // A range (`for (0..amt) |i| { … } else 0`, crypto/bcrypt.zig) or several objects (`for (data, 0..)
-                    // |buffer, i| { … } else …`, Io/Dispatch.zig): the statement loop under the value target.
-                    statementLoop = () => LowerForMulti(f.Arg2, f.Arg6, f.Arg9);
-                }
+                statementLoop = () => LowerForRuntime(objects, captures, f.Arg9);
                 break;
             }
             case Zig.InlineForValue f:
@@ -203,8 +191,6 @@ internal sealed partial class ZigLowering
                     ? UnrollComptimeFor(new[] { (inlineList, unrolled.SingleCap ?? "_") }, blockItem)
                     : throw new IrUnsupportedException(
                         "a value-position `inline for` must walk a comptime list (a `@typeInfo` member list or a `[_]type{…}`)")
-            : elemName is { } elem
-            ? LowerForSlice(LowerExpr(condOrIter), elem, null, blockItem, byRef)
             : new While(LowerExpr(condOrIter), LowerStmt(blockItem));
         _loopValues.Pop();
 

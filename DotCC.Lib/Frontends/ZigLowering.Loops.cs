@@ -204,10 +204,8 @@ internal sealed partial class ZigLowering
         if (errName is not null) { throw new CompileException("zig: a `for` loop's `else` takes no capture"); }
         return body;
     }
-    /// <summary>A statement <c>for</c> (zig's ForStatement) from its parts, an <c>else Stmt</c> clause or null, by the shape of
-    /// its objects and captures: in a comptime context a comptime list unrolls; an <c>else</c> walks every object in lockstep
-    /// (<see cref="LowerForParallel"/>); one bounded range is the counted loop; one object is a slice walk
-    /// (<see cref="LowerForSlice"/>, by value or by reference); several are <see cref="LowerForMulti"/>.</summary>
+    /// <summary>A statement <c>for</c> (zig's ForStatement) from its parts, an <c>else Stmt</c> clause or null: in a comptime
+    /// context a comptime list unrolls; anything else is the runtime loop (<see cref="LowerForRuntime"/>).</summary>
     private CStmt LowerForLoop(Item objsItem, Item capsItem, Item body, Item? elseClause)
     {
         var (objects, captures) = DecomposeForMulti(objsItem, capsItem);
@@ -222,38 +220,7 @@ internal sealed partial class ZigLowering
                 ? UnrollComptimeFor(new[] { (ctList, captures[0].Name) }, body, elseBody)
                 : UnrollComptimeMultiFor(objsItem, capsItem, body, elseBody);
         }
-        // `for (…) |…| body else elsebody` (task #108): the else runs when the loop ends without a `break`.
-        if (elseBody is not null) { return LowerForParallel(objects, captures, body, elseBody); }
-        if (objects is [{ IsRange: true, End: { } end } range]) { return LowerForRange(range.Expr, end, captures[0].Name, body); }
-        // `for (s) |x| body` walks a slice's elements (x a per-iteration copy); `|*x|` takes each by reference, a `*T` into the
-        // slice (Milestone M, part 4).
-        if (objects is [{ IsRange: false } one])
-        {
-            return captures[0].ByRef
-                ? LowerForSlice(LowerExpr(one.Expr), captures[0].Name, null, body, byRef: true)
-                : LowerForSlice(LowerExpr(one.Expr), captures[0].Name, null, body, byRef: false, DeclaredElemBitsOfValue(one.Expr));
-        }
-        // The MULTI-object `for (a, b, 0.., …) |x, *y, i, …|` (task #108): `(s, N..)` walks the slice with its index; any
-        // other shape walks every object in lockstep.
-        return LowerForMulti(objsItem, capsItem, body);
-    }
-    /// <summary><c>for (start..end) |i| body</c> → C <c>for (usize i = start; i &lt; end; i++) body</c>. The capture
-    /// <c>i</c> is the usize loop index (its own scope so it doesn't leak); the end is cast to usize so the comparison is
-    /// unsigned-clean (C# forbids ulong&lt;&gt;signed).</summary>
-    private CStmt LowerForRange(Item startItem, Item endItem, string capture, Item body)
-    {
-        using var symbolScope = EnterSymbolScope();
-        var start = LowerExpr(startItem);
-        var end = LowerExpr(endItem);
-        var iSym = _symbols.Declare(new Symbol { Name = capture, Kind = SymKind.Var, Type = CType.ULong });
-        RecordValueBits(iSym, 64, null);   // a usize (task #132: real std's `{d}` asks its width)
-        var iRef = new VarRef(iSym) { Type = CType.ULong, IsLValue = true };
-        var init = new DeclStmt(new List<LocalDecl> { new(iSym, start) });
-        var cond = new Binary(BinOp.Lt, iRef, new Cast(CType.ULong, end) { Type = CType.ULong }) { Type = CType.Int };
-        var post = new Unary(UnOp.PostInc, iRef) { Type = CType.ULong };
-        var lowered = LowerStmt(body);
-        symbolScope.Dispose();
-        return new For(init, cond, post, lowered);
+        return LowerForRuntime(objects, captures, body, elseBody);
     }
     /// <summary>Unroll an <c>inline while (cond) : (lhs = rhs) body</c> (Milestone T, part 3). The
     /// continue-expression's target must be a <c>comptime var</c> counter (so its value is known at
@@ -718,19 +685,6 @@ internal sealed partial class ZigLowering
         }
         return (objects, captures);
     }
-    /// <summary>Lower a runtime multi-object <c>for</c> (task #108): <c>for (s, N..) |x, i|</c> is the slice walked with its
-    /// index (<see cref="LowerForSlice"/>, the shape std writes most); any other shape walks every object in lockstep
-    /// (<see cref="LowerForParallel"/>).</summary>
-    private CStmt LowerForMulti(Item objsItem, Item capsItem, Item bodyItem)
-    {
-        var (objects, captures) = DecomposeForMulti(objsItem, capsItem);
-        if (objects is [{ IsRange: false } slice, { IsRange: true, End: null } index])
-        {
-            return LowerForSlice(LowerExpr(slice.Expr), captures[0].Name, (captures[1].Name, LowerExpr(index.Expr)), bodyItem,
-                byRef: captures[0].ByRef);
-        }
-        return LowerForParallel(objects, captures, bodyItem);
-    }
     /// <summary>Unroll an <c>inline for</c> over comptime lists walked in lockstep (road-to-zig-std S6; any number of lists
     /// since task #108): each object a comptime list, or an index range starting at 0 (the list's own indices). A comptime
     /// list paired with a runtime slice cannot be unrolled at all, and a comptime list has no storage to capture by
@@ -769,60 +723,78 @@ internal sealed partial class ZigLowering
         }
         return UnrollComptimeFor(lists.ToArray(), bodyItem, elseItem);
     }
-    /// <summary>Lower a runtime lockstep <c>for (a, b, c) |x, y, z| body</c> (road-to-zig-std G5): one index walks every
-    /// object, each capture a per-iteration copy of its object's element (<c>|*x|</c>: a pointer into it). Each object is a
-    /// slice (an array, or a pointer to one, walks as a slice over it) read once into a temp, or a RANGE (task #108) whose
-    /// capture is its start plus the index. The walk's length is the first slice's (zig asserts equal lengths; dotcc does
-    /// not check, its ReleaseFast stance on safety checks), or a bounded range's when there is no slice. A <c>_</c> capture
-    /// binds nothing. With an <paramref name="elseItem"/> (<c>for (…) |…| body else elsebody</c>, task #108) the loop's own
+    /// <summary>Lower a runtime <c>for (a, b, 0..) |x, *y, i| body</c> over any number of objects walked in lockstep
+    /// (road-to-zig-std G5): one counter walks every object, each capture a per-iteration copy of its object's element
+    /// (<c>|*x|</c>: a pointer into it). Each object is a slice (an array, or a pointer to one, walks as a slice over it), or a
+    /// RANGE (task #108) whose capture is its start plus the counter. One bounded range alone (<c>for (0..n) |i|</c>) is the
+    /// counted loop, the capture itself the counter. The walk's length is the first slice's (zig asserts equal lengths;
+    /// dotcc does not check, its ReleaseFast stance on safety checks), or a bounded range's when there is no slice. A
+    /// <c>_</c> capture binds nothing.
+    /// <para>zig evaluates the objects ONCE, before the first iteration (GH #406), so whatever the body could change (a
+    /// <c>var</c>, a field, a call's result) is read into a temp first; a constant or an immutable name stays in place.</para>
+    /// <para>With an <paramref name="elseItem"/> (<c>for (…) |…| body else elsebody</c>, task #108) the loop's own
     /// exit sets a flag the else is guarded by, after the loop: a <c>break</c> skips it, and a <c>break</c> inside the else
-    /// still reaches an OUTER loop, as in zig.</summary>
-    private CStmt LowerForParallel(IReadOnlyList<ForObject> objects, IReadOnlyList<(string Name, bool ByRef)> captures, Item bodyItem,
+    /// still reaches an OUTER loop, as in zig.</para></summary>
+    private CStmt LowerForRuntime(IReadOnlyList<ForObject> objects, IReadOnlyList<(string Name, bool ByRef)> captures, Item bodyItem,
         Item? elseItem = null)
     {
         var pre = new List<CStmt>();
-        var walks = new List<(CExpr? Slice, CType.Slice? Type, CExpr? Start)>(objects.Count);
+        var walks = new List<(CExpr? Slice, CType.Slice? Type, int? ElemBits, CExpr? Start)>(objects.Count);
         CExpr? len = null;
-        CExpr Pinned(CExpr value, string name)
+        CExpr? rangeEnd = null;
+        using var symbolScope = EnterSymbolScope();
+        CExpr Once(CExpr value, string name)
         {
-            if (value is VarRef || _ir.ConstEval(value) is not null) { return value; }
+            if (IsFixedWhileLooping(value)) { return value; }
             var tmp = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = value.Type });
             pre.Add(new DeclStmt(new List<LocalDecl> { new(tmp, value) }));
             return new VarRef(tmp) { Type = value.Type, IsLValue = true };
         }
-        foreach (var obj in objects)
+        // C# refuses ulong<>signed, so a bound is a `usize` whatever its spelling lowered to.
+        CExpr Bound(Item item, string name)
         {
+            var value = LowerExprSink(item, CType.ULong);
+            return Once(value.Type.Unqualified.Equals(CType.ULong) || _ir.ConstEval(value) is not null
+                ? value : new Cast(CType.ULong, value) { Type = CType.ULong }, name);
+        }
+        for (var k = 0; k < objects.Count; k++)
+        {
+            var obj = objects[k];
             if (obj.IsRange)
             {
-                var start = Pinned(LowerExprSink(obj.Expr, CType.ULong), "__lo");
+                var start = Bound(obj.Expr, "__lo");
                 if (obj.End is { } endItem)
                 {
-                    var end = Pinned(LowerExprSink(endItem, CType.ULong), "__hi");
+                    var end = Bound(endItem, "__hi");
+                    if (objects.Count == 1)
+                    {
+                        rangeEnd = end.Type.Unqualified.Equals(CType.ULong) ? end : new Cast(CType.ULong, end) { Type = CType.ULong };
+                    }
                     len ??= new Binary(BinOp.Sub, end, start) { Type = CType.ULong };
                 }
-                walks.Add((null, null, start));
+                walks.Add((null, null, null, start));
                 continue;
             }
             var value = LowerExpr(obj.Expr);
-            // An array, or a pointer to one (`&used`), walks as a slice over it.
-            if (value.Type.Unqualified is CType.Array arr) { value = CoerceToSlice(value, new CType.Slice(arr.Element)); }
-            else if (value.Type.Unqualified is CType.Pointer { Pointee: var pte } && pte.Unqualified is CType.Array parr)
+            if (value.Type.Unqualified is CType.Tuple tuple && TupleForIndex(objects, captures, k, out var tupleIndex))
             {
-                value = CoerceToSlice(value, new CType.Slice(parr.Element));
+                return LowerTupleFor(value, tuple, captures[k].Name, captures[k].ByRef, tupleIndex, bodyItem, elseItem);
             }
+            // `for (&arr, 0..) |*e, i|` (std.simd.iota) / `for (arr) |x|`: an array, or the address of one, is walked
+            // as a slice over it, so a by-reference capture writes the array's elements.
+            var walkedElem = value.Type.Unqualified switch
+            {
+                CType.Array arr => arr.Element,
+                CType.Slice => null,
+                _ => PointedArray(value).Type?.Element,
+            };
+            if (walkedElem is not null) { value = CoerceToSlice(value, new CType.Slice(walkedElem)); }
             if (value.Type.Unqualified is not CType.Slice slc)
             {
                 throw new IrUnsupportedException(
-                    $"zig multi-object `for`: each object must be a slice, an array or a range; got {value.Type.Describe()}");
+                    $"zig `for`: each object must be a slice, an array or a range; got {value.Type.Describe()}");
             }
-            CExpr sliceRef = value;
-            if (value is not VarRef)
-            {
-                var tmp = _symbols.Declare(new Symbol { Name = "__s", Kind = SymKind.Var, Type = value.Type });
-                pre.Add(new DeclStmt(new List<LocalDecl> { new(tmp, value) }));
-                sliceRef = new VarRef(tmp) { Type = value.Type, IsLValue = true };
-            }
-            walks.Add((sliceRef, slc, null));
+            walks.Add((Once(value, "__s"), slc, captures[k].ByRef ? null : DeclaredElemBitsOfValue(obj.Expr), null));
         }
         // The first slice's length wins over a bounded range's: it is the object zig checks the others against.
         if (walks.FirstOrDefault(w => w.Slice is not null) is { Slice: { } firstSlice })
@@ -833,11 +805,16 @@ internal sealed partial class ZigLowering
         {
             throw new CompileException("zig: a `for` over unbounded ranges only has no length (give a range an end, or add an object)");
         }
-        using var symbolScope = EnterSymbolScope();
-        var iSym = _symbols.Declare(new Symbol { Name = "__i", Kind = SymKind.Var, Type = CType.ULong });
+        // One range: its capture is the counter, from the start to the end. Else a counter of its own, from zero.
+        var countsCapture = rangeEnd is not null && captures[0].Name != "_";
+        var iSym = _symbols.Declare(new Symbol { Name = countsCapture ? captures[0].Name : "__i", Kind = SymKind.Var, Type = CType.ULong });
+        RecordValueBits(iSym, 64, null);   // a usize (task #132: real std's `{d}` asks its width)
         var iRef = new VarRef(iSym) { Type = CType.ULong, IsLValue = true };
-        var init = new DeclStmt(new List<LocalDecl> { new(iSym, new LitInt("0", 0) { Type = CType.ULong }) });
-        var cond = new Binary(BinOp.Lt, iRef, len) { Type = CType.Int };
+        var init = new DeclStmt(new List<LocalDecl>
+        {
+            new(iSym, rangeEnd is not null && walks[0].Start is { } first ? first : new LitInt("0", 0) { Type = CType.ULong }),
+        });
+        var cond = new Binary(BinOp.Lt, iRef, rangeEnd ?? len) { Type = CType.Int };
         var post = new Unary(UnOp.PostInc, iRef) { Type = CType.ULong };
         var bodyStmts = new List<CStmt>();
         VarRef? natural = null;
@@ -854,14 +831,14 @@ internal sealed partial class ZigLowering
         }
         for (var k = 0; k < walks.Count; k++)
         {
-            if (captures[k].Name == "_") { continue; }
-            var (sref, st, start) = walks[k];
+            if (captures[k].Name == "_" || countsCapture) { continue; }
+            var (sref, st, elemBits, start) = walks[k];
             CType capType;
             CExpr capInit;
             if (start is not null)
             {
                 capType = CType.ULong;
-                capInit = start is LitInt { Value: 0 } ? iRef : new Binary(BinOp.Add, start, iRef) { Type = CType.ULong };
+                capInit = _ir.ConstEval(start) == 0 ? iRef : new Binary(BinOp.Add, start, iRef) { Type = CType.ULong };
             }
             else if (sref is not null && st is not null)
             {
@@ -876,6 +853,7 @@ internal sealed partial class ZigLowering
                 throw new System.InvalidOperationException("a multi-object `for` walk is neither a range nor a slice");
             }
             var sym = _symbols.Declare(new Symbol { Name = captures[k].Name, Kind = SymKind.Var, Type = capType });
+            RecordValueBits(sym, start is not null ? 64 : elemBits, null);
             bodyStmts.Add(new DeclStmt(new List<LocalDecl> { new(sym, capInit) }));
         }
         var userBody = LowerStmt(bodyItem);
@@ -894,7 +872,7 @@ internal sealed partial class ZigLowering
         return new Block(pre);
     }
     /// <summary>Lower the statement <c>while (c) body else elsebody</c> (task #130, std.bit_set's findFirstSet) as the
-    /// for-else is (<see cref="LowerForParallel"/>): <c>while (true) { if (!c) { __natural = true; break; } body }</c>, then
+    /// for-else is (<see cref="LowerForRuntime"/>): <c>while (true) { if (!c) { __natural = true; break; } body }</c>, then
     /// the else when the condition, not a <c>break</c>, ended the loop. A <c>continue</c> in the body re-tests the condition,
     /// as zig's does. With no <c>break</c> out of the body the else follows unguarded, so C# sees a returning else end
     /// the function.</summary>
@@ -935,91 +913,40 @@ internal sealed partial class ZigLowering
         For or While or DoWhile or Switch => false,
         _ => false,
     };
-    /// <summary>Lower a for-over-slice — <c>for (s) |x| body</c> and (when <paramref name="index"/>
-    /// is set) <c>for (s, START..) |x, i| body</c> — to the C IR <c>for</c>:
-    /// <code>{ var __s = s; for (usize __i = 0; __i &lt; __s.Len; __i++) { var x = __s.Ptr[__i];
-    /// [var i = __i + START;] body } }</code>
-    /// The element capture <c>x</c> is a per-iteration copy (Zig's by-value <c>|x|</c>; the by-ref
-    /// <c>|*x|</c> form is deferred). The slice is hoisted to <c>__s</c> unless it is already a bare
-    /// variable, so <c>.Len</c>/<c>.Ptr</c> aren't re-evaluated with side effects.</summary>
-    private CStmt LowerForSlice(CExpr sliceExpr, string elemName, (string name, CExpr start)? index, Item bodyItem, bool byRef,
-        int? elemBits = null)
+    /// <summary>Can the body of a loop not change what <paramref name="e"/> evaluates to? True for a constant and for a name zig
+    /// does not let anyone assign to: a <c>const</c>, a parameter.</summary>
+    private bool IsFixedWhileLooping(CExpr e) => _ir.ConstEval(e) is not null || Unparen(e) switch
     {
-        // A TUPLE (std.StaticStringMap's `for (kvs_list, 0..) |kv, i|` over `.{ .{ "one", 1 }, .{ "three", 3 } }`, task #100):
-        // its elements differ in type, so the loop can only be unrolled, as an `inline for` is.
-        if (sliceExpr.Type.Unqualified is CType.Tuple tuple)
+        VarRef { Sym: var s } => _zigConstBindings.Contains(s) || s.Kind == SymKind.Param || _ir.ConstStatics.Contains(s),
+        Cast c => IsFixedWhileLooping(c.Operand),
+        _ => false,
+    };
+    /// <summary>Is object <paramref name="k"/>, a tuple, walked alone or with an index range after it (<c>for (kvs_list, 0..)
+    /// |kv, i|</c>)? <paramref name="index"/> is then that index's capture and start, or null.</summary>
+    private bool TupleForIndex(IReadOnlyList<ForObject> objects, IReadOnlyList<(string Name, bool ByRef)> captures, int k,
+        out (string name, CExpr start)? index)
+    {
+        index = objects is [_, { IsRange: true, End: null } range] ? (captures[1].Name, LowerExpr(range.Expr)) : null;
+        return k == 0 && (objects.Count == 1 || index is not null);
+    }
+    /// <summary>A <c>for</c> over a TUPLE (std.StaticStringMap's <c>for (kvs_list, 0..) |kv, i|</c> over
+    /// <c>.{ .{ "one", 1 }, .{ "three", 3 } }</c>, task #100): its elements differ in type, so the loop can only be
+    /// unrolled, as an <c>inline for</c> is.</summary>
+    private CStmt LowerTupleFor(CExpr tupleExpr, CType.Tuple tuple, string elemName, bool byRef, (string name, CExpr start)? index,
+        Item bodyItem, Item? elseItem)
+    {
+        if (elseItem is not null) { throw new IrUnsupportedException("zig: a `for` over a tuple with an `else` is not supported yet"); }
+        // Only at comptime, as zig has it: a runtime loop cannot know which field it reads. Outside a comptime context
+        // the function may still be one only ever called at comptime (std.StaticStringMap's initSortedKVs, called from
+        // initComptime's `comptime { }` block), so a runtime call reaching it is what is rejected, once the whole call
+        // graph is known (as task #92's comptime returns are).
+        if (_loweringForComptimeEval == 0 && _comptimeDepth == 0)
         {
-            // Only at comptime, as zig has it: a runtime loop cannot know which field it reads. Outside a comptime context
-            // the function may still be one only ever called at comptime (std.StaticStringMap's initSortedKVs, called from
-            // initComptime's `comptime { }` block), so a runtime call reaching it is what is rejected, once the whole call
-            // graph is known (as task #92's comptime returns are).
-            if (_loweringForComptimeEval == 0 && _comptimeDepth == 0)
-            {
-                const string runtimeTupleFor = "zig: unable to resolve comptime value: tuple field index must be comptime-known "
-                    + "(iterate a tuple with `inline for`, or at comptime)";
-                if (_currentFnSym is not { } tupleOwner) { throw new CompileException(runtimeTupleFor); }
-                _comptimeReturnFns.TryAdd(tupleOwner, runtimeTupleFor);
-            }
-            return UnrollTupleFor(sliceExpr, tuple, elemName, byRef, index, bodyItem);
+            const string runtimeTupleFor = "zig: unable to resolve comptime value: tuple field index must be comptime-known "
+                + "(iterate a tuple with `inline for`, or at comptime)";
+            if (_currentFnSym is not { } tupleOwner) { throw new CompileException(runtimeTupleFor); }
+            _comptimeReturnFns.TryAdd(tupleOwner, runtimeTupleFor);
         }
-        // `for (&arr, 0..) |*e, i|` (std.simd.iota) / `for (arr) |x|`: an array, or the address of one, is walked
-        // as a slice over it, so a by-reference capture writes the array's elements.
-        CType? walkedElem = sliceExpr.Type.Unqualified is CType.Array walkedArray ? walkedArray.Element
-            : PointedArray(sliceExpr) is (_, { Element: var pointedElem }) ? pointedElem
-            : null;
-        if (sliceExpr.Type.Unqualified is not CType.Slice && walkedElem is { } elemToWalk)
-        {
-            sliceExpr = CoerceToSlice(sliceExpr, new CType.Slice(elemToWalk));
-        }
-        if (sliceExpr.Type.Unqualified is not CType.Slice slc)
-        {
-            throw new IrUnsupportedException($"for-over-slice needs a slice; got {sliceExpr.Type.Describe()}");
-        }
-        var pre = new List<CStmt>();
-        CExpr sliceRef;
-        if (sliceExpr is VarRef)
-        {
-            sliceRef = sliceExpr;
-        }
-        else
-        {
-            var tmp = _symbols.Declare(new Symbol { Name = "__s", Kind = SymKind.Var, Type = sliceExpr.Type });
-            pre.Add(new DeclStmt(new List<LocalDecl> { new(tmp, sliceExpr) }));
-            sliceRef = new VarRef(tmp) { Type = sliceExpr.Type, IsLValue = true };
-        }
-
-        using var symbolScope = EnterSymbolScope();
-        // usize __i = 0; __i < __s.Len; __i++
-        var iSym = _symbols.Declare(new Symbol { Name = "__i", Kind = SymKind.Var, Type = CType.ULong });
-        var iRef = new VarRef(iSym) { Type = CType.ULong, IsLValue = true };
-        var init = new DeclStmt(new List<LocalDecl> { new(iSym, new LitInt("0", 0) { Type = CType.ULong }) });
-        var lenMember = new Member(sliceRef, "Len", false) { Type = CType.ULong, IsLValue = true };
-        var cond = new Binary(BinOp.Lt, iRef, lenMember) { Type = CType.Int };
-        var post = new Unary(UnOp.PostInc, iRef) { Type = CType.ULong };
-
-        // body: prepend the element binding and, for the index form, `var i = __i + START;`.
-        // By-value (`|x|`): `var x = __s.Ptr[__i];` (a per-iteration copy). By-reference (`|*x|`):
-        // `T* x = &(__s.Ptr[__i]);` so `x.* = …` writes through to the element.
-        var ptrMember = new Member(sliceRef, "Ptr", false) { Type = new CType.Pointer(slc.Element) };
-        var elemAccess = new DotCC.Ir.Index(ptrMember, iRef) { Type = slc.Element, IsLValue = true };
-        var elemType = byRef ? new CType.Pointer(slc.Element) : slc.Element;
-        CExpr elemInit = byRef ? new Unary(UnOp.AddrOf, elemAccess) { Type = elemType } : elemAccess;
-        var elemSym = _symbols.Declare(new Symbol { Name = elemName, Kind = SymKind.Var, Type = elemType });
-        if (!byRef) { RecordValueBits(elemSym, elemBits, null); }
-        var bodyStmts = new List<CStmt> { new DeclStmt(new List<LocalDecl> { new(elemSym, elemInit) }) };
-        if (index is { } idx)
-        {
-            var idxInit = new Binary(BinOp.Add, iRef, new Cast(CType.ULong, idx.start) { Type = CType.ULong }) { Type = CType.ULong };
-            var idxSym = _symbols.Declare(new Symbol { Name = idx.name, Kind = SymKind.Var, Type = CType.ULong });
-            RecordValueBits(idxSym, 64, null);
-            bodyStmts.Add(new DeclStmt(new List<LocalDecl> { new(idxSym, idxInit) }));
-        }
-        bodyStmts.Add(LowerStmt(bodyItem));
-        symbolScope.Dispose();
-
-        var forStmt = new For(init, cond, post, new Block(bodyStmts));
-        if (pre.Count == 0) { return forStmt; }
-        pre.Add(forStmt);
-        return new Block(pre);
+        return UnrollTupleFor(tupleExpr, tuple, elemName, byRef, index, bodyItem);
     }
 }

@@ -8003,6 +8003,68 @@ public sealed class ZigOracleTests
             "    std.debug.print(\"{d} {d}\\n\", .{ enclosing(), interrupted() });\n" +
             "}\n", 0,
             "1 8 99\n0 254 11\n1 7\n15219 210" },
+        // A `for` evaluates its bounds, index starts and slices once, before the first iteration (GH #406): neither a store in the
+        // body nor the next pass changes them.
+        new object[] { "for_objects_evaluated_once",
+            "const std = @import(\"std\");\n" +
+            "\n" +
+            "var calls: usize = 0;\n" +
+            "fn next() usize {\n" +
+            "    calls += 1;\n" +
+            "    return 3;\n" +
+            "}\n" +
+            "const Box = struct { n: usize };\n" +
+            "\n" +
+            "pub fn main() void {\n" +
+            "    var n: usize = 3;\n" +
+            "    var a: usize = 0;\n" +
+            "    for (0..n) |_| {\n" +
+            "        n = 1;\n" +
+            "        a += 1;\n" +
+            "    }\n" +
+            "    var b: usize = 0;\n" +
+            "    for (0..next()) |i| b += i;\n" +
+            "    var box = Box{ .n = 4 };\n" +
+            "    var c: usize = 0;\n" +
+            "    for (0..box.n) |_| {\n" +
+            "        box.n = 2;\n" +
+            "        c += 1;\n" +
+            "    }\n" +
+            "    var lo: usize = 2;\n" +
+            "    var d: usize = 0;\n" +
+            "    for (lo..5) |i| {\n" +
+            "        lo = 0;\n" +
+            "        d += i;\n" +
+            "    }\n" +
+            "    std.debug.print(\"{d} {d} {d} {d} {d}\\n\", .{ a, b, calls, c, d });\n" +
+            "\n" +
+            "    const arr = [_]u8{ 1, 2, 3 };\n" +
+            "    var st: usize = 5;\n" +
+            "    var e: usize = 0;\n" +
+            "    for (arr, st..) |_, i| {\n" +
+            "        st = 100;\n" +
+            "        e += i;\n" +
+            "    }\n" +
+            "    for (arr, next()..) |_, i| e += i;\n" +
+            "    var s: []const u8 = \"1234\";\n" +
+            "    var f: usize = 0;\n" +
+            "    for (s) |x| {\n" +
+            "        s = s[0..1];\n" +
+            "        f += x - '0';\n" +
+            "    }\n" +
+            "    s = \"1234\";\n" +
+            "    for (s, s, 0..) |x, y, i| {\n" +
+            "        s = \"99\";\n" +
+            "        f += (x + y - 2 * '0') * i;\n" +
+            "    }\n" +
+            "    s = \"4321\";\n" +
+            "    const g = for (s, 0..) |x, i| {\n" +
+            "        s = \"5\";\n" +
+            "        if (x == '1') break i;\n" +
+            "    } else 77;\n" +
+            "    std.debug.print(\"{d} {d} {d} {d}\\n\", .{ e, calls, f, g });\n" +
+            "}\n", 0,
+            "3 3 1 4 9\n30 2 50 3" },
         // Value loops over a range, several objects and a capture `while` (std's Io/Dispatch.zig, crypto/bcrypt.zig,
         // heap/ArenaAllocator.zig), with an `else` that never completes (`return`, a `{ … }` block) or yields a value.
         new object[] { "range_multi_capture_value_loops",
