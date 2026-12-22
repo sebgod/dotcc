@@ -321,7 +321,7 @@ internal sealed partial class ZigLowering
                     // `comptime_int` one is too, but only a type-returning function needs that (see DeclareFnCore): elsewhere
                     // it stays a full-width runtime slot, which std.enums.EnumIndexer's comparator `fn lessThan(_: void,
                     // a: comptime_int, b: comptime_int)` needs when std.sort.pdq's body calls it with its elements.
-                    infos.Add(new ParamInfo(Tok(pm.Arg0), pm.Arg2,
+                    infos.Add(new ParamInfo(ParamName(pm.Arg0, i), pm.Arg2,
                         IsAnyTypeKeyword(pm.Arg2) ? ParamKind.AnyType
                         : IsTypeKeyword(pm.Arg2) ? ParamKind.ComptimeType
                         : ParamKind.Runtime));
@@ -335,7 +335,7 @@ internal sealed partial class ZigLowering
                 case Zig.ParamComptime pm:   // 'comptime' IDENT ':' Type
                     // `comptime tables: anytype` (std.fmt.float.binaryToDecimal) is an `anytype` whose argument is comptime:
                     // the anytype path already keys a comptime_int or a pointer to a type by its value (task #85).
-                    infos.Add(new ParamInfo(Tok(pm.Arg1), pm.Arg3,
+                    infos.Add(new ParamInfo(ParamName(pm.Arg1, i), pm.Arg3,
                         IsTypeKeyword(pm.Arg3) ? ParamKind.ComptimeType
                         : IsAnyTypeKeyword(pm.Arg3) ? ParamKind.AnyType
                         : ParamKind.ComptimeValue,
@@ -347,6 +347,15 @@ internal sealed partial class ZigLowering
         }
         return infos;
     }
+
+    /// <summary>The name of the parameter at <paramref name="index"/>. zig lets a function have several called <c>_</c>, which
+    /// nothing can refer to: each gets a name of its own that no source spells, so that no table keyed by parameter name
+    /// takes one for another (GH #381).</summary>
+    private static string ParamName(Item nameTok, int index)
+        => Tok(nameTok) is "_" ? UnnamedParam + index.ToString(CultureInfo.InvariantCulture) : Tok(nameTok);
+
+    /// <summary>What the name of an unnamed parameter starts with (see <see cref="ParamName"/>).</summary>
+    private const string UnnamedParam = "_ ";
 
     /// <summary>True when a type-position AST is the <c>type</c> keyword (Zig's type-of-types) spelled
     /// as a bare identifier — the discriminator between a <c>comptime T: type</c> TYPE parameter
@@ -500,9 +509,10 @@ internal sealed partial class ZigLowering
             stringShadows.Add((name, _comptimeValues.TryGetValue(name, out var prevValue) ? prevValue : null));
             _comptimeValues[name] = value;
         }
-        var paramSyms = paramInfos
-            .Select(p => _symbols.Declare(new Symbol { Name = p.name, Kind = SymKind.Param, Type = p.type }))
-            .ToList();
+        var paramSyms = paramInfos.Select(p => new Symbol { Name = p.name, Kind = SymKind.Param, Type = p.type }).ToList();
+        // A named parameter keeps its own spelling, so the unnamed ones are given theirs after it.
+        foreach (var named in paramSyms.Where(p => !p.Name.StartsWith(UnnamedParam, System.StringComparison.Ordinal))) { _symbols.Declare(named); }
+        foreach (var unnamed in paramSyms.Where(p => p.Name.StartsWith(UnnamedParam, System.StringComparison.Ordinal))) { _symbols.DeclareUnnamed(unnamed); }
         RecordParamBits(funcSym, paramSyms);
         var bodyState = CaptureBodyState();
         Block blk;

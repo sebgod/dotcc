@@ -272,6 +272,17 @@ public sealed class SymbolTable
         return sym;
     }
 
+    /// <summary>Give a target name to a symbol no source name reaches: zig's unnamed <c>_</c> parameter, of which one
+    /// function may have several (GH #381). The name is unique in the function and never the bare <c>_</c>, which C# would
+    /// read as this parameter in an emitted discard (<c>_ = x</c>). Declare the function's named parameters first: they
+    /// keep their own spelling, so this has to find one that is free.</summary>
+    public Symbol DeclareUnnamed(Symbol sym)
+    {
+        var k = 1;
+        while (!_usedNames.Add(sym.TargetName = _names.Uniquify("_", k))) { k++; }
+        return sym;
+    }
+
     /// <summary>Register a symbol whose <see cref="Symbol.TargetName"/> is already
     /// set, in the innermost scope, WITHOUT recomputing it — for a function-scope
     /// <c>static</c> local, whose backing field is named (and made program-unique)
