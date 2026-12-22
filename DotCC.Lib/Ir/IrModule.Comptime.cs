@@ -516,48 +516,17 @@ internal sealed partial class IrModule
             if (f.Name.Length == 0) { continue; }                       // anonymous padding bit-field
             if (isUnion && f.Name != s.Active) { continue; }            // an overlaid union: the active variant only
             if (!s.Fields.TryGetValue(f.Name, out var fv)) { continue; } // unsupplied → C# zero default
-            // An array field is inline storage, which a C# object initializer cannot set: an all-zero one is
-            // the zero default, anything else has no literal form.
-            if (f.Type.Unqualified is CType.Array)
+            if (f.Type.Unqualified is CType.Array { Element: var element })
             {
-                if (IsZero(fv)) { continue; }
-                throw new UnspliceableComptime();
+                if (IsZero(fv)) { continue; }   // C#'s zero-init
+                if (fv is not CtArray contents) { throw new UnspliceableComptime(); }
+                var flat = PinnedElements(contents with { Element = element });
+                members.Add(new FieldInit(f.Name, f.Type, new ArrayValue(flat.Element, flat.Elems ?? []) { Type = f.Type }));
+                continue;
             }
             members.Add(new FieldInit(f.Name, f.Type, SpliceAt(fv, f.Type)));
         }
         return new StructInit(members) { Type = named };
-    }
-
-    /// <summary>Splice a comptime struct whose array fields hold real values (std.bit_set's <c>full</c>, a
-    /// <c>.{ .masks = masks }</c> computed by a labeled block): the object initializer of every other field, and
-    /// each non-zero array field apart, for the caller to copy in after the literal (a C# object initializer
-    /// cannot set inline array storage). Null when the value is not a struct, or a field has no static form.</summary>
-    internal (CExpr Init, List<(string Field, CType.Array Type, CtArray Value)> Arrays)? SpliceStructDeferringArrays(ComptimeValue v)
-    {
-        if (v is not CtStruct s || s.Type.Unqualified is not CType.Named named
-            || !StructFields.TryGetValue(named.Name, out var fields) || StructIsUnion.GetValueOrDefault(named.Name))
-        {
-            return null;
-        }
-        var arrays = new List<(string Field, CType.Array Type, CtArray Value)>();
-        var members = new List<FieldInit>();
-        try
-        {
-            foreach (var f in fields)
-            {
-                if (f.Name.Length == 0 || !s.Fields.TryGetValue(f.Name, out var fv)) { continue; }
-                if (f.Type.Unqualified is CType.Array arrayType)
-                {
-                    if (IsZero(fv)) { continue; }
-                    if (fv is not CtArray arrayValue) { return null; }
-                    arrays.Add((f.Name, arrayType, arrayValue));
-                    continue;
-                }
-                members.Add(new FieldInit(f.Name, f.Type, SpliceAt(fv, f.Type)));
-            }
-        }
-        catch (UnspliceableComptime) { return null; }
-        return (new StructInit(members) { Type = named }, arrays);
     }
 
     /// <summary>A pointer to comptime data as a pointer into program-lifetime memory (task #100): E1 evaluates <c>&amp;arr</c> to
@@ -1015,17 +984,12 @@ internal sealed partial class IrModule
                     ? mv : null;
             }
 
-            // An array literal value (`.{…}` / `[N]T{…}` in a comptime body, or a return of one).
+            // An array literal value (`.{…}` / `[N]T{…}` in a comptime body, or a return of one), or the contents one gives
+            // a struct literal's array field.
             case StackArray sa:
-            {
-                var elems = new ComptimeValue[sa.Elems.Count];
-                for (int k = 0; k < sa.Elems.Count; k++)
-                {
-                    if (EvalComptime(sa.Elems[k]) is not { } ev) { return null; }
-                    elems[k] = StoreAs(ev, sa.Element);
-                }
-                return Shaped(new CtArray(elems, sa.Element, sa.Type), sa.Type);
-            }
+                return EvalComptimeElements(sa.Elems, sa.Element, sa.Type);
+            case ArrayValue av:
+                return EvalComptimeElements(av.Elems, av.Element, av.Type);
 
             // An array element read `t[i]` — the base is a comptime array, the index a comptime int.
             case Index ix:
@@ -1151,6 +1115,19 @@ internal sealed partial class IrModule
                 ComptimeMiss ??= "a " + e.GetType().Name + " expression";
                 return null;
         }
+    }
+
+    /// <summary>The comptime array of <paramref name="type"/> whose flat elements are <paramref name="elems"/>; null when one
+    /// does not evaluate.</summary>
+    private ComptimeValue? EvalComptimeElements(IReadOnlyList<CExpr> elems, CType element, CType type)
+    {
+        var values = new ComptimeValue[elems.Count];
+        for (var k = 0; k < values.Length; k++)
+        {
+            if (EvalComptime(elems[k]) is not { } value) { return null; }
+            values[k] = StoreAs(value, element);
+        }
+        return Shaped(new CtArray(values, element, type), type);
     }
 
     /// <summary>Evaluate a struct initializer at comptime: start from a fully zero-filled struct (so

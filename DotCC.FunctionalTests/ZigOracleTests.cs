@@ -10691,6 +10691,83 @@ public sealed class ZigOracleTests
                 return @intCast(all.len);
             }
             """, 16, "" },
+        // GH #374: a constant struct that holds an array, or that is built from other constants, is static data like any
+        // other constant, so a pointer into it outlives the function.
+        new object[] { "const_struct_arrays_outlive_the_frame", """
+            const table = [3]u8{ 21, 22, 23 };
+            const n: u8 = 5;
+            const cfg = S{ .x = 9, .k = table };
+            const S = struct { x: u8, k: [3]u8, m: [2][2]u8 = .{ .{ 1, 2 }, .{ 3, 4 } } };
+            const In = struct { k: [2]u16 };
+            const Out = struct { x: u8, in: In };
+            fn literal() []const u8 {
+                const s = S{ .x = 5, .k = .{ 7, 8, 9 } };
+                return &s.k;
+            }
+            fn nested() []const u16 {
+                const s = Out{ .x = 5, .in = .{ .k = .{ 70, 80 } } };
+                return &s.in.k;
+            }
+            fn named() *const u8 {
+                const s = S{ .x = 5, .k = table };
+                return &s.k[1];
+            }
+            fn defaulted() *const u8 {
+                const s = S{ .x = 5, .k = .{ 7, 8, 9 } };
+                return &s.m[1][0];
+            }
+            fn pointer() *const S {
+                return &.{ .x = 6, .k = .{ 7, 8, 9 } };
+            }
+            fn element() *const S {
+                const a = [2]S{ .{ .x = 1, .k = table }, .{ .x = 2, .k = .{ 4, 5, 6 } } };
+                return &a[1];
+            }
+            fn throughConsts() *const S {
+                const m = n;
+                const s = S{ .x = m + 1, .k = .{ table[1], cfg.x, n } };
+                return &s;
+            }
+            fn rows() *const [2][3]u8 {
+                const s = [2][3]u8{ table, .{ 7, 8, 9 } };
+                return &s;
+            }
+            fn copied() []const u8 {
+                const a = [_]u8{ 1, 2, 3 };
+                const b = a;
+                return &b;
+            }
+            fn oneAddress() bool {
+                const s = S{ .x = 5, .k = .{ 7, 8, 9 } };
+                const p = &s;
+                return &s.k[1] == &p.k[1];
+            }
+            fn runtime(v: u8) u8 {
+                const s = S{ .x = v, .k = .{ v, v + 1, v + 2 } };
+                const p = &s;
+                return p.k[2] + p.x;
+            }
+            fn churn(seed: u8) u8 {
+                var buf: [200]u8 = undefined;
+                for (&buf) |*b| b.* = seed;
+                var acc: u8 = 0;
+                for (buf) |b| acc +%= b;
+                return acc;
+            }
+            pub fn main() u8 {
+                const a = literal();
+                const b = nested();
+                const c = named();
+                const d = defaulted();
+                const e = pointer();
+                const f = element();
+                const g = throughConsts();
+                const h = rows();
+                const i = copied();
+                if (churn(3) != 88) return 1;
+                return a[2] + @as(u8, @intCast(b[1])) + c.* + d.* + e.k[2] + e.m[0][1] + f.k[0] + f.x + g.x + g.k[0] + g.k[1] + g.k[2] + h[0][1] + h[1][2] + i[2] + runtime(3) + @as(u8, @intFromBool(oneAddress()));
+            }
+            """, 216, "" },
         // GH #375: an array of pointers to arrays is not a two-dimensional array: `ps[1]` is the pointer stored there.
         new object[] { "array_pointers_in_a_struct", """
             const H = struct { rows: [2]*[3]u8 };

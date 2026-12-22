@@ -346,7 +346,7 @@ public sealed class ZigFileStructTests
         // Task #193 (std.Treap): `T.Node` with `const T = lib.Tree(u8, less);` names the nested type the owning module
         // registered when it reified the instance; and lib's own `const TestNode = TestTree.Node;` stays deferred, so its
         // (unreferenced, here unlowerable) `Tree(u8, 5)` is never evaluated. zig returns 42.
-        cs.ShouldContain("lib__Tree__u8_fnless__Node a = __anf0;");
+        cs.ShouldContain("lib__Tree__u8_fnless__Node a = lib__Tree__u8_fnless__Node.__dotcc_init(");
         cs.ShouldNotContain("fn5");
     }
 

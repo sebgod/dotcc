@@ -643,7 +643,7 @@ public sealed class ZigStdHelperShapesTests
     }
 
     [Fact]
-    public void A_global_struct_with_an_array_field_is_built_by_an_init_function()
+    public void A_global_struct_with_an_array_field_is_filled_in_static_storage()
     {
         var cs = EmitZig("""
             const alphabet = "ABCD".*;
@@ -653,11 +653,11 @@ public sealed class ZigStdHelperShapesTests
                 return codec.chars[@truncate(codec.pad & 3)] +% codec.table[7];
             }
             """);
-        // Task #78: the array fields are copied in by a synthesized initializer (a C# object initializer cannot set them);
-        // task #75: `"ABCD".*` is the array itself, `@splat` fills a `[N]T`, and an index takes a cast builtin's type.
-        cs.ShouldContain("Codec codec = __init_codec();");
-        cs.ShouldContain("memcpy(__anf0.chars, ");
-        cs.ShouldContain("stackalloc byte[]{ 255, 255, 255, 255, 255, 255, 255, 255 }");
+        // Task #78: the array fields are filled where the global lives (a C# object initializer cannot set them), and since
+        // GH #374 that is the static data the C front end emits too; task #75: `"ABCD".*` is the array itself, `@splat` fills a `[N]T`, and an index takes a cast builtin's type.
+        cs.ShouldContain("public static Codec codec;");
+        cs.ShouldContain("CopyBlockUnaligned(__o->chars, alphabet, 4 * (uint)sizeof(byte));");
+        cs.ShouldContain("CopyBlockUnaligned(__o->table, L(new byte[] { 255, 255, 255, 255, 255, 255, 255, 255 }), 8 * (uint)sizeof(byte));");
     }
 
     [Fact]
@@ -831,9 +831,9 @@ public sealed class ZigStdHelperShapesTests
         cs.ShouldContain("goto __lv0_end;");
         // Two silent miscompiles: `~@as(u64, 0) >> 42` had sign-extended to all ones, and the labeled block's struct had
         // lost its array field (the copy-in ran before the block's locals, and the interpreter skipped it). The const is
-        // now built by a synthesized initializer that copies the evaluated array in.
-        cs.ShouldContain("Words__u64__full__static = __init_Words__u64__full();");
-        cs.ShouldContain("new ulong[]{ 18446744073709551615UL, 4194303UL }");
+        // now static data holding the evaluated array.
+        cs.ShouldContain("public static Words__u64 Words__u64__full__static;");
+        cs.ShouldContain("CopyBlockUnaligned(__o->w, L(new ulong[] { 18446744073709551615UL, 4194303UL }), 2 * (uint)sizeof(ulong));");
     }
 
     [Fact]

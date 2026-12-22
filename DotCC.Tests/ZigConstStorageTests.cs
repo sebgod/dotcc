@@ -299,4 +299,49 @@ public sealed class ZigConstStorageTests
             pub const Box = struct { v: []const u8, n: u8 };
             pub const box: Box = .{ .v = &.{ 1, 2 }, .n = three() };
             """)).Message.ShouldContain("cannot assign to constant");
+
+    [Fact]
+    public void A_constant_struct_that_holds_an_array_is_static_when_its_address_is_taken()
+    {
+        // GH #374: the array was filled by statements after the literal, so the local no longer looked constant and the
+        // pointer into it dangled. Constants it reads by value, a local and a root table here, are followed to their values.
+        var cs = EmitZig("""
+            const table = [3]u8{ 21, 22, 23 };
+            const S = struct { x: u8, k: [3]u8, m: [2]u8 = .{ 1, 2 } };
+            fn field() *const u8 {
+                const n: u8 = 5;
+                const s = S{ .x = n, .k = table };
+                return &s.k[1];
+            }
+            pub fn main() u8 { return field().*; }
+            """);
+        cs.ShouldContain("ref root__anon0.k[0]))[1];");
+        cs.ShouldContain("__o->x = (byte)5;");
+        cs.ShouldContain("CopyBlockUnaligned(__o->k, L(\"\\x15\\x16\\x17\"u8), 3 * (uint)sizeof(byte));");
+    }
+
+    [Fact]
+    public void A_struct_literal_with_an_array_field_is_one_expression()
+    {
+        // GH #374: as the C front end writes one, through the struct's init helper; an array that lives somewhere is copied.
+        var cs = EmitZig("""
+            const S = struct { x: u8, k: [2]u8, r: [2]u8 };
+            fn f(n: u8, r: [2]u8) S { return .{ .x = n, .k = .{ n, n + 1 }, .r = r }; }
+            pub fn main() u8 { return f(1, .{ 2, 3 }).k[1]; }
+            """);
+        cs.ShouldContain("S.__dotcc_init(new S { x = n }, k: [n, (byte)(n + 1)], r: new System.ReadOnlySpan<byte>(r, 2))");
+        cs.ShouldNotContain("__anf");
+    }
+
+    [Fact]
+    public void A_struct_with_a_runtime_field_stays_on_the_frame()
+        => EmitZig("""
+            const S = struct { x: u8, k: [2]u8 };
+            fn f(n: u8) u8 {
+                const s = S{ .x = n, .k = .{ 1, 2 } };
+                const p = &s;
+                return p.x;
+            }
+            pub fn main() u8 { return f(1); }
+            """).ShouldNotContain("root__anon");
 }

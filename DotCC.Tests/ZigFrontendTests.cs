@@ -5433,23 +5433,22 @@ public sealed class ZigFrontendTests
     }
 
     [Fact]
-    public void A_non_undefined_array_field_in_a_struct_literal_is_copied_in_after_the_literal()
+    public void A_non_undefined_array_field_in_a_struct_literal_goes_through_the_init_helper()
     {
         // The other half of the same rule: an array field with real contents can't be set by a C# object initializer,
-        // so in a body the literal is a hoisted temp whose array field is copied in after it (task #78).
+        // so the literal goes through the struct's init helper, as a C initializer does (task #78, GH #374).
         var cs = EmitZig(
             "const B = struct { items: [4]u8, len: usize };\n" +
             "pub fn main() u8 {\n" +
             "    const b: B = .{ .items = [_]u8{ 1, 2, 3, 4 }, .len = 4 };\n" +
             "    return @intCast(b.len + b.items[3]);\n}\n");
-        cs.ShouldContain("B __anf0 = new B { len = 4 };");
-        cs.ShouldContain("memcpy(__anf0.items, ");
-        // At module scope the same statements run in a synthesized initializer, never a silent CS1666.
+        cs.ShouldContain("B b = B.__dotcc_init(new B { len = 4 }, items: [1, 2, 3, 4]);");
+        // At module scope the global's own storage is filled, never a silent CS1666.
         EmitZig(
             "const B = struct { items: [4]u8, len: usize };\n" +
             "const g: B = .{ .items = [_]u8{ 1, 2, 3, 4 }, .len = 4 };\n" +
             "pub fn main() u8 {\n" +
-            "    return @intCast(g.len);\n}\n").ShouldContain("B g = __init_g();");
+            "    return @intCast(g.len);\n}\n").ShouldContain("CopyBlockUnaligned(__o->items, ");
     }
 
     // ---- @typeInfo — comptime reflection, folded at lowering time (road-to-zig-std S5) ----
