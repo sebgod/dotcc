@@ -837,8 +837,7 @@ vector length feeds TYPES.
   `u8`); a question over a comptime aggregate (`cpu.has(…)`) asked of the interpreter; and in the interpreter:
   error unions (`ceilPowerOfTwo(…) catch unreachable`, `try`), `void` calls, `@max` / `@min` and zig's division
   builtins. An on-demand body whose lowering fails is un-marked, so its real error surfaces instead of an
-  "already started" miss. `prefer_256_bit` is reported where .NET keeps Vector512 unaccelerated on an AVX-512 host,
-  as LLVM's tuning does. Real-std differential `Dotcc_matches_zig_std_simd_suggest_vector_length_from_source`
+  "already started" miss. `prefer_256_bit` is reported on an Intel host with AVX-512VL, as in zig's CPU table (GH #368). Real-std differential `Dotcc_matches_zig_std_simd_suggest_vector_length_from_source`
   (host-dependent value, equality with zig). **Next:** mem_index now stops at `@Vector` itself (T5).
 - **E1 ✅** (the comptime engine, extending the IR interpreter by the maintainer's choice) a pointer to a
   comptime aggregate is the aggregate: `comptime total()` mutates a struct through `self: *Acc` and an array
