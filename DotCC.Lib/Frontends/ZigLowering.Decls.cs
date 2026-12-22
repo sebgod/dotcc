@@ -708,7 +708,7 @@ internal sealed partial class ZigLowering
                 $"zig: an in-function container (`{name}`) declares a nested container, which needs the top-level container "
                 + "machinery; declare it at top/container level");
         }
-        var mangled = _currentFnName.Length > 0 ? $"{_currentFnName}__{name}" : name;
+        var mangled = InFunctionName(name);
         if (!_localContainers.Add(mangled))
         {
             throw new IrUnsupportedException($"zig: duplicate in-function container `{name}` in `{_currentFnName}`");
@@ -766,7 +766,7 @@ internal sealed partial class ZigLowering
     /// member needs a container-level declaration.</summary>
     private CStmt LowerLocalEnumOrUnion(string name, object decl)
     {
-        var mangled = _currentFnName.Length > 0 ? $"{_currentFnName}__{name}" : name;
+        var mangled = InFunctionName(name);
         if (!_localContainers.Add(mangled))
         {
             throw new IrUnsupportedException($"zig: duplicate in-function container `{name}` in `{_currentFnName}`");

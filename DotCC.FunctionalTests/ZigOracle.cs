@@ -77,16 +77,19 @@ internal static class ZigOracle
     /// for a Zig program the exit code is itself an observable the differential
     /// compares (unlike the gcc oracle's C fixtures, which all exit 0).
     /// </summary>
-    public static (string stdout, int exit) CompileAndRun(string rootZig, string workDir, string[]? runArgs = null)
+    /// <param name="objectRoots">Further root <c>.zig</c> files, by path relative to
+    /// <paramref name="workDir"/> where they already are: each is compiled to an object of its own and
+    /// linked in, which is what several root files on dotcc's command line are.</param>
+    public static (string stdout, int exit) CompileAndRun(string rootZig, string workDir, string[]? runArgs = null, params string[] objectRoots)
     {
-        var (stdout, _, exit) = CompileAndRunStreams(rootZig, workDir, runArgs);
+        var (stdout, _, exit) = CompileAndRunStreams(rootZig, workDir, runArgs, objectRoots);
         return (stdout, exit);
     }
 
     /// <summary>As <see cref="CompileAndRun"/>, but also returns the produced binary's
     /// <c>stderr</c> — needed to validate <c>std.debug.print</c> (wall-plan W6), which
     /// real Zig writes to stderr, not stdout.</summary>
-    public static (string stdout, string stderr, int exit) CompileAndRunStreams(string rootZig, string workDir, string[]? runArgs = null)
+    public static (string stdout, string stderr, int exit) CompileAndRunStreams(string rootZig, string workDir, string[]? runArgs = null, params string[] objectRoots)
     {
         EnsureInitialised();
         if (!_available)
@@ -126,19 +129,32 @@ internal static class ZigOracle
         var cSources = Directory.EnumerateFiles(workDir, "*.c").Select(p => Path.GetFileName(p)!).ToArray();
         var buildArgs = new List<string> { "build-exe", rootName };
         buildArgs.AddRange(cSources);
+        for (var i = 0; i < objectRoots.Length; i++)
+        {
+            var objName = $"zig-oracle-{i}" + (OperatingSystem.IsWindows() ? ".obj" : ".o");
+            RunZig(workDir, "build-obj", objectRoots[i], "-lc", "-femit-bin=" + objName);
+            buildArgs.Add(objName);
+        }
         buildArgs.Add("-lc");
         buildArgs.Add("-femit-bin=" + binName);
-        var (cOut, cErr, cExit) = RunProcess("zig", workDir, buildArgs.ToArray());
-        if (cExit != 0)
-        {
-            throw new InvalidOperationException(
-                $"zig oracle: `zig build-exe` failed (exit {cExit}).\n--- zig stdout ---\n{cOut}\n--- zig stderr ---\n{cErr}");
-        }
+        RunZig(workDir, buildArgs.ToArray());
 
         // ── run produced binary ──
         var binPath = Path.Combine(workDir, binName);
         var (rOut, rErr, rExit) = RunProcess(binPath, workDir, runArgs ?? Array.Empty<string>());
         return (rOut, rErr, rExit);
+    }
+
+    /// <summary>Run a <c>zig</c> build command in <paramref name="workDir"/>, throwing with its
+    /// diagnostics when it fails.</summary>
+    private static void RunZig(string workDir, params string[] args)
+    {
+        var (stdout, stderr, exit) = RunProcess("zig", workDir, args);
+        if (exit != 0)
+        {
+            throw new InvalidOperationException(
+                $"zig oracle: `zig {args[0]}` failed (exit {exit}).\n--- zig stdout ---\n{stdout}\n--- zig stderr ---\n{stderr}");
+        }
     }
 
     /// <summary>Copy <paramref name="src"/> into <paramref name="destDir"/> under

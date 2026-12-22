@@ -93,7 +93,7 @@ internal sealed partial class CSharpBackend
             fns.Add(fnText);
             records.Add(new LinkRecord(LinkRecordKind.Function, fn.Sym.TargetName, fn.Sym.IsTuLocal, fnText));
 
-            if (fn.Sym.Name == "main")
+            if (fn.Sym is { Name: "main", IsTuLocal: false })
             {
                 mainArity = fn.Params.Count;
                 // A `void`-returning main (Zig's `pub fn main() void`, or a non-standard
@@ -114,7 +114,7 @@ internal sealed partial class CSharpBackend
             // A variadic function's `params VaArg[]` tail isn't a valid
             // [UnmanagedCallersOnly] signature, so it can't be exported, and neither can a
             // function whose signature names a type with no native form (a `va_list`).
-            else if (fn.Sym.Storage != Storage.Static && !fn.Variadic
+            else if (fn.Sym.Storage != Storage.Static && !fn.Sym.IsTuLocal && !fn.Variadic
                      && fn.Sym.Type is CType.Func f
                      && cg.HasNativeForm(f.Return) && fn.Params.All(p => IsVoidParam(p.Type) || cg.HasNativeForm(p.Type)))
             {

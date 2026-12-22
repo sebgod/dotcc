@@ -208,6 +208,12 @@ internal sealed partial class ZigLowering
     internal IEnumerable<string> TopLevelFunctionTargetNames()
         => _exportedFns.Values.Where(s => s.Kind == SymKind.Func).Select(s => s.TargetName);
 
+    /// <summary>This root unit's functions and objects that another unit may link to by name.</summary>
+    internal IEnumerable<Symbol> ExternalSymbols => _root?.ExternalNames.Select(_symbols.Resolve).OfType<Symbol>() ?? [];
+
+    /// <summary>This root unit's functions and objects the program knows by a qualified name, so only this unit's.</summary>
+    internal IReadOnlyList<Symbol> QualifiedSymbols => _symbols.Qualified;
+
     /// <summary>The top-level functions this unit declares, for an importer to call — see
     /// <see cref="_exportedFns"/>. Meaningful after <see cref="Lower"/> has run.</summary>
     internal IReadOnlyDictionary<string, Symbol> ExportedFns => _exportedFns;
@@ -741,6 +747,10 @@ internal sealed partial class ZigLowering
     /// (<see cref="ZigImportScope.ModulePrefixFor"/>).</summary>
     private readonly string? _modulePrefix;
 
+    /// <summary>The root file this lowers, which knows what its names are in the emitted program; null for an imported
+    /// module, whose names all carry <see cref="_modulePrefix"/>.</summary>
+    private readonly ZigRootUnit? _root;
+
     /// <summary>The file name (without <c>.zig</c>) of the unit being lowered, or null for an in-memory
     /// unit: the source name of the file-as-struct container (<see cref="_fileContainer"/>).</summary>
     private readonly string? _fileStem;
@@ -1111,7 +1121,8 @@ internal sealed partial class ZigLowering
     /// EMITTED name is qualified, which is what has to be unique program-wide.
     /// <para>A ROOT unit's name is qualified too when it is one the runtime declares
     /// (<see cref="RuntimeTypeNames"/> — <c>const Allocator = struct {…}</c> would otherwise emit a second
-    /// C# <c>Allocator</c> and fail to build): <c>root__Allocator</c>.</para></summary>
+    /// C# <c>Allocator</c> and fail to build): <c>root__Allocator</c>. So is a later root's
+    /// (<see cref="ZigRootUnit.TypeName"/>).</para></summary>
     /// <summary>True when an import spec, read relative to this module's directory, names the configured
     /// std ROOT (<c>std.zig</c> itself, as std's own files import it).</summary>
     private bool IsStdRootSpec(string spec)
@@ -1123,7 +1134,13 @@ internal sealed partial class ZigLowering
 
     private string QualifyTypeName(string name) => _modulePrefix is { } p
         ? $"{p}__{name}"
+        : _root?.TypeName(name) is { } own && own != name ? own
         : RuntimeTypeNames.IsReserved(name) ? $"root__{name}" : name;
+
+    /// <summary>The name of something dotcc declares for the body of the current function (an in-function container, a
+    /// closure's struct): the function's own name and <paramref name="suffix"/>, qualified by the file as a file-scope one is.</summary>
+    private string InFunctionName(string suffix)
+        => _currentFnName.Length == 0 ? suffix : QualifyTypeName($"{_currentFnName}__{suffix}");
 
     /// <summary>The comptime VALUE of each <c>const</c> that binds a comptime-known literal (a string or
     /// an integer today) — the seed of the comptime-value engine (road-to-zig-std S5). Populated as a
@@ -1397,9 +1414,10 @@ internal sealed partial class ZigLowering
 
     public ZigLowering(IrModule ir, INameLegalizer names, Dictionary<string, int>? errorCodes = null,
         bool testMode = false, ZigModuleGraph? moduleGraph = null, string? importerDir = null,
-        ZigImportScope? shared = null, string? modulePrefix = null, string? fileStem = null)
+        ZigImportScope? shared = null, string? modulePrefix = null, string? fileStem = null, ZigRootUnit? root = null)
     {
         _modulePrefix = modulePrefix;
+        _root = root;
         _fileStem = fileStem;
         _shared = shared ?? new ZigImportScope();
         _methods = _shared.Methods;
@@ -1407,7 +1425,7 @@ internal sealed partial class ZigLowering
         _lazyMethodDecls = _shared.LazyMethodDecls;
         _ir = ir;
         _names = names;
-        _symbols = new SymbolTable(names);
+        _symbols = new SymbolTable(names, root is null ? null : root.EmittedName);
         _errorCodes = errorCodes ?? new Dictionary<string, int>(System.StringComparer.Ordinal);
         _testMode = testMode;
         _moduleGraph = moduleGraph;
@@ -1569,7 +1587,7 @@ internal sealed partial class ZigLowering
         {
             // The stem is a file name, so it may hold any character (`my-file.zig`): keep it identifier-safe.
             var stem = new string((_fileStem ?? "root").Select(c => char.IsAsciiLetterOrDigit(c) ? c : '_').ToArray());
-            var fileContainer = _modulePrefix is null ? "root__" + stem : QualifyTypeName(stem);
+            var fileContainer = QualifyTypeName(stem) is var qualifiedStem && qualifiedStem != stem ? qualifiedStem : "root__" + stem;
             _fileContainer = fileContainer;
             _containerTypes[fileContainer] = new CType.Named(fileContainer);
             _shared.FileStructOwners[fileContainer] = this;
@@ -2523,6 +2541,52 @@ internal sealed partial class ZigLowering
         };
         if (name is not null) { InlineFnNameToks.AddOrUpdate(name, InlineMark); }
         return fnDef;
+    }
+
+    /// <summary>The name token of a top-level declaration, <c>extern</c> ones included; null for one that names nothing
+    /// (a <c>test</c> or <c>comptime</c> block, a file-struct's field).</summary>
+    internal static Item? DeclNameToken(Item decl) => Unwrap(decl).Content switch
+    {
+        Zig.FnDef f              => f.Arg1,
+        Zig.ExternFnProto f      => f.Arg4,
+        Zig.ExternVar v          => v.Arg5,
+        Zig.ExternConst c        => c.Arg4,
+        Zig.ConstDecl c          => c.Arg1,
+        Zig.ConstDeclTyped c     => c.Arg1,
+        Zig.ConstDeclMods c      => c.Arg1,
+        Zig.ConstDeclTypedMods c => c.Arg1,
+        Zig.VarDecl v            => v.Arg1,
+        Zig.VarDeclTyped v       => v.Arg1,
+        Zig.VarDeclMods v        => v.Arg1,
+        Zig.VarDeclTypedMods v   => v.Arg1,
+        Zig.VarDeclThreadLocal v => v.Arg2,
+        Zig.StructDecl s         => s.Arg1,
+        Zig.ExternStructDecl s   => s.Arg1,
+        Zig.PackedStructDecl s   => s.Arg1,
+        Zig.PackedStructDeclBacked s => s.Arg1,
+        Zig.EnumDecl e           => e.Arg1,
+        Zig.EnumDeclTyped e      => e.Arg1,
+        Zig.UnionDecl u          => u.Arg1,
+        _ => null,
+    };
+
+    /// <summary>The name a name token spells.</summary>
+    internal static string NameOf(Item nameToken) => Tok(nameToken);
+
+    /// <summary>True for a top-level container of fields alone: no function, constant or container of its own.</summary>
+    internal static bool IsPlainContainer(Item decl)
+    {
+        var members = Unwrap(decl).Content switch
+        {
+            Zig.StructDecl s             => s.Arg5,
+            Zig.ExternStructDecl s       => s.Arg6,
+            Zig.PackedStructDecl s       => s.Arg6,
+            Zig.PackedStructDeclBacked s => s.Arg9,
+            Zig.EnumDecl e               => e.Arg5,
+            Zig.EnumDeclTyped e          => e.Arg8,
+            _ => null,
+        };
+        return members is not null && Flatten(members).All(m => m.Content is Zig.MemberField or Zig.MemberFieldLast or Zig.EnumMemberField or Zig.EnumMemberFieldLast);
     }
 
     /// <summary>The value <see cref="InlineFnNameToks"/> maps to (only presence matters).</summary>

@@ -24,7 +24,7 @@ internal sealed class ZigFrontend : IFrontend
     {
         var names = request.Names ?? new Backends.CSharpNameLegalizer();
         var ir = new IrModule();
-        AddUnits(ir, request.InputPaths, names, request.TestMode);
+        AddUnits(ir, request.InputPaths, names, request.TestMode, asObject: request.ObjectKey is not null);
         if (request.ObjectKey is { } key) { ir.QualifyTuLocals(key); }
 
         var errors = ir.Diagnostics.Where(d => d.Severity == Severity.Error).ToList();
@@ -45,8 +45,9 @@ internal sealed class ZigFrontend : IFrontend
     /// lower the Zig units into the C front-end's already-built <see cref="IrModule"/>
     /// — one shared module, one emit (the C side's structs/enums/globals preserved),
     /// cross-language calls resolving as bare-name <c>DotCcProgram</c> methods. The
-    /// caller owns diagnostic flushing.</summary>
-    internal static void AddUnits(IrModule ir, IReadOnlyList<string> paths, INameLegalizer names, bool testMode = false)
+    /// caller owns diagnostic flushing. <paramref name="asObject"/>: the units are compiled to an object, which other
+    /// objects are linked with, so what only this file can name is marked as its own (GH #363).</summary>
+    internal static void AddUnits(IrModule ir, IReadOnlyList<string> paths, INameLegalizer names, bool testMode = false, bool asObject = false)
     {
         var lexerTable = Zig.BuildLexer();
         // One error-code registry shared across the build's units — a given `error.Foo`
@@ -62,6 +63,7 @@ internal sealed class ZigFrontend : IFrontend
         var moduleGraph = new ZigModuleGraph(stdRoot);
         // The comptime engine's E2: while Zig lowers, the interpreter may ask for a callee's body now.
         ir.DemandFuncBody = moduleGraph.TryLowerBodyOnDemand;
+        var files = new List<(string Path, string Source, Item Tree)>();
         foreach (var path in paths)
         {
             var source = File.ReadAllText(path);
@@ -85,10 +87,19 @@ internal sealed class ZigFrontend : IFrontend
             {
                 throw new CompileException($"parse failed in {Path.GetFileName(path)}: {root}");
             }
-            var lowering = new ZigLowering(ir, names, errorCodes, testMode, moduleGraph, Path.GetDirectoryName(path),
-                fileStem: Path.GetFileNameWithoutExtension(path));
+            files.Add((path, source, root));
+        }
+        var (functionsOfC, globalsOfC) = (ir.Functions.Count, ir.Globals.Count);
+        var external = new HashSet<Symbol>();
+        var privates = new List<Symbol>();
+        foreach (var unit in ZigRootUnit.ForBuild(files, ir, moduleGraph))
+        {
+            var lowering = new ZigLowering(ir, names, errorCodes, testMode, moduleGraph, Path.GetDirectoryName(unit.Path),
+                moduleGraph.Scope, fileStem: Path.GetFileNameWithoutExtension(unit.Path), root: unit);
             moduleGraph.RegisterRoot(lowering);
-            lowering.Lower(root);
+            lowering.Lower(unit.Tree);
+            external.UnionWith(lowering.ExternalSymbols);
+            privates.AddRange(lowering.QualifiedSymbols);
         }
         // Drain every lazily-imported module's referenced function bodies at top level (road-to-zig-std
         // S2). References were collected while the roots lowered; this lowers exactly those decls (and
@@ -102,6 +113,16 @@ internal sealed class ZigFrontend : IFrontend
         // rejected any runtime call to it, so its runtime copy, which C# could not spell, goes.
         ir.Functions.RemoveAll(f => ZigLowering.HasComptimeOnlySignature(f.Sym));
         ir.DemandFuncBody = null;
+        if (asObject)
+        {
+            privates.AddRange(ir.Functions.Skip(functionsOfC).Select(f => f.Sym).Concat(ir.Globals.Skip(globalsOfC).Select(g => g.Sym))
+                .Where(s => !external.Contains(s)));
+        }
+        foreach (var sym in privates)
+        {
+            sym.IsTuLocal = true;
+            ir.NoteReference(null, sym);
+        }
         // Carry the flat error set to the backend so it can emit the `@errorName` code→name
         // table (Milestone X). Merge into any existing map (a mixed build lowers C first, but C
         // contributes no Zig error names; this also stays correct if a future C path adds some).

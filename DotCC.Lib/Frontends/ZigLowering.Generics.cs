@@ -1070,7 +1070,7 @@ internal sealed partial class ZigLowering
         IReadOnlyList<ValueSeed> valueSeeds,
         IReadOnlyList<(string name, bool hasValue, long value, CType inner)> optionalSeeds)
     {
-        var anon = owner + "__Anon";
+        var anon = QualifyTypeName(owner + "__Anon");
         if (!_containerTypes.ContainsKey(anon))
         {
             var (fields, methods, consts, containers) = SplitMembers(fieldDecls);

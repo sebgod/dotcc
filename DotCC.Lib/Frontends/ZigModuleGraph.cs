@@ -159,13 +159,18 @@ internal sealed class ZigImportScope
         {
             rel = System.IO.Path.GetFileName(modulePath);
         }
+        return _modulePrefixes[modulePath] = UniquePrefix(rel);
+    }
+
+    /// <summary>A prefix no other module or root unit of the build has, from the file name <paramref name="rel"/>.</summary>
+    internal string UniquePrefix(string rel)
+    {
         if (rel.EndsWith(".zig", StringComparison.OrdinalIgnoreCase)) { rel = rel[..^4]; }
         var sb = new System.Text.StringBuilder(rel.Length);
         foreach (var ch in rel) { sb.Append(char.IsAsciiLetterOrDigit(ch) ? ch : '_'); }
         var baseName = sb.Length == 0 || char.IsAsciiDigit(sb[0]) ? "m" + sb : sb.ToString();
         var prefix = baseName;
         for (var n = 2; !_usedPrefixes.Add(prefix); n++) { prefix = baseName + "_" + n; }
-        _modulePrefixes[modulePath] = prefix;
         return prefix;
     }
 }
@@ -213,6 +218,45 @@ internal sealed class ZigModuleGraph
         _identId = Id("IDENT");
         _declKeywordIds = new HashSet<int> { Id("fn"), Id("const"), Id("var") };
         StdRootPath = stdRootPath;
+    }
+
+    /// <summary>What the build's modules share, whichever root unit imported them first.</summary>
+    internal ZigImportScope Scope { get; } = new();
+
+    /// <summary>The prefix that qualifies a root unit's own names (<see cref="ZigRootUnit"/>), by its file name.</summary>
+    internal string PrefixForRoot(string path) => Scope.UniquePrefix(Path.GetFileName(path));
+
+    /// <summary>One <c>const</c> declaration as its tokens: their texts, and the names among them that stand for another
+    /// declaration (not a field's own name, nor one read off a value).</summary>
+    internal readonly record struct DeclTokens(List<string> Texts, List<string> Names);
+
+    /// <summary>The tokens of each top-level <c>const NAME … ;</c> of <paramref name="source"/> among the declarations
+    /// <paramref name="names"/> name.</summary>
+    internal Dictionary<string, DeclTokens> ConstDeclTokens(string source, IEnumerable<Item> names)
+    {
+        var tokens = new List<Item>();
+        using (var lexer = BytesLexer.FromString(source, _lexerTable))
+        {
+            while (lexer.MoveNext() && lexer.Current is { } t && t.ID != Item.EOF.ID) { tokens.Add(t); }
+        }
+        var at = new Dictionary<long, int>();
+        for (var i = 0; i < tokens.Count; i++) { at[tokens[i].Position.ByteOffset] = i; }
+        string Text(int i) => i < tokens.Count ? tokens[i].Content as string ?? "" : "";
+        var decls = new Dictionary<string, DeclTokens>(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            if (!at.TryGetValue(name.Position.ByteOffset, out var start) || start == 0 || Text(start - 1) != "const") { continue; }
+            var decl = new DeclTokens([], []);
+            for (int i = start, depth = 0; i < tokens.Count && (depth > 0 || Text(i) != ";"); i++)
+            {
+                if (_openBrackets.Contains(tokens[i].ID)) { depth++; }
+                else if (_closeBrackets.Contains(tokens[i].ID)) { depth--; }
+                decl.Texts.Add(Text(i));
+                if (i > start && tokens[i].ID == _identId && Text(i - 1) != "." && Text(i + 1) != ":") { decl.Names.Add(Text(i)); }
+            }
+            decls[Text(start)] = decl;
+        }
+        return decls;
     }
 
     /// <summary>Resolve an <c>@import</c> spec to a module, parsing (resiliently) and caching on first
