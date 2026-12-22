@@ -18,6 +18,17 @@ namespace DotCC.Tests;
 /// </summary>
 public sealed class ZigSyntheticBuiltinTargetTests
 {
+    /// <summary>GH #368: <c>prefer_256_bit</c> is a property of the CPU model in zig's table, which every Intel core with
+    /// AVX-512VL has (skylake_avx512 to graniterapids) and no AMD one (znver4, znver5).</summary>
+    [Theory]
+    [InlineData("Genu", true, true)]
+    [InlineData("Genu", false, false)]
+    [InlineData("Auth", true, false)]
+    [InlineData("Auth", false, false)]
+    public void An_Intel_core_with_avx512vl_prefers_256_bit_vectors(string vendorStart, bool avx512vl, bool expected)
+        => ZigSyntheticModules.PrefersVector256(System.BitConverter.ToInt32(System.Text.Encoding.ASCII.GetBytes(vendorStart)), avx512vl)
+            .ShouldBe(expected);
+
     [Fact]
     public void With_a_std_root_the_cpu_is_a_typed_std_Target_Cpu_read_off_the_host()
     {

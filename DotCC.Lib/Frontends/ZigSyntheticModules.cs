@@ -215,12 +215,22 @@ internal static class ZigSyntheticModules
         Add(System.Runtime.Intrinsics.X86.Avx512DQ.IsSupported, "avx512dq");
         Add(System.Runtime.Intrinsics.X86.Avx512F.VL.IsSupported, "avx512vl");
         Add(System.Runtime.Intrinsics.X86.Avx512Vbmi.IsSupported, "avx512vbmi");
-        // LLVM's `prefer-256-bit` tuning (on most AVX-512 cores, where 512-bit ops throttle the clock) is the same
-        // judgement .NET's JIT makes when it keeps Vector512 unaccelerated on an AVX-512 host; zig's
-        // suggestVectorLength halves its answer for it.
-        Add(System.Runtime.Intrinsics.X86.Avx512F.IsSupported && !System.Runtime.Intrinsics.Vector512.IsHardwareAccelerated,
-            "prefer_256_bit");
+        // Not an ISA extension but LLVM's tuning of a CPU model; zig's suggestVectorLength halves its answer for it.
+        if (System.Runtime.Intrinsics.X86.X86Base.IsSupported)
+        {
+            var (_, vendor, _, _) = System.Runtime.Intrinsics.X86.X86Base.CpuId(0, 0);
+            Add(PrefersVector256(vendor, System.Runtime.Intrinsics.X86.Avx512F.VL.IsSupported), "prefer_256_bit");
+        }
         return features;
+    }
+
+    /// <summary>True for a CPU whose model in zig's table (<c>std.Target.x86.cpu</c>) has <c>prefer_256_bit</c>: every Intel
+    /// core with AVX-512VL, and no AMD one. .NET keeps <c>Vector512</c> unaccelerated on fewer of them, so its
+    /// judgement is not the one to report. <paramref name="vendor"/> is EBX of CPUID leaf 0.</summary>
+    internal static bool PrefersVector256(int vendor, bool avx512vl)
+    {
+        const int genu = 0x756E6547;   // "Genu", the start of GenuineIntel
+        return avx512vl && vendor == genu;
     }
 
     /// <summary>The x86-64 microarchitecture level the host reaches, as a <c>std.Target.x86.cpu</c> model name.</summary>
