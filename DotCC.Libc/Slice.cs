@@ -2,6 +2,11 @@
 
 namespace DotCC.Libc;
 
+// A `T` here is any blittable type, a value optional (`Nullable<T>`) included. C#'s `unmanaged` constraint refuses that
+// one, although C# has pointers to it and its layout is blittable, so there is no constraint (GH #130); CS8500 is the
+// warning that a pointer to an unconstrained `T` might be one to a managed type, which the lowering never makes.
+#pragma warning disable CS8500
+
 /// <summary>
 /// A Zig slice <c>[]T</c> — a fat pointer <c>{ ptr, len }</c> over a contiguous run of
 /// <typeparamref name="T"/>. This is the mutable form; <see cref="ConstSlice{T}"/> is
@@ -23,7 +28,7 @@ namespace DotCC.Libc;
 /// <c>usize</c> to <c>ulong</c> on its LP64 target, so <c>slice.len</c> reads as a
 /// <c>ulong</c> with no conversion friction.</para>
 /// </remarks>
-public struct Slice<T> where T : unmanaged
+public struct Slice<T>
 {
     private nint _ptr;
 
@@ -67,7 +72,7 @@ public struct Slice<T> where T : unmanaged
 /// Same <c>{ ptr, len }</c> representation; the const-ness lives in the type, mirroring Zig
 /// (and reusing dotcc's const-discard reasoning).
 /// </summary>
-public struct ConstSlice<T> where T : unmanaged
+public struct ConstSlice<T>
 {
     private nint _ptr;
 
@@ -114,7 +119,7 @@ public struct ConstSlice<T> where T : unmanaged
 /// a pointer type argument, so <c>Slice&lt;T*&gt;</c> cannot exist; this is the same <c>{ ptr, len }</c> fat pointer
 /// over pointees <typeparamref name="T"/>, its data pointer a <c>T**</c> and each element a <c>T*</c>.
 /// </summary>
-public struct PtrSlice<T> where T : unmanaged
+public struct PtrSlice<T>
 {
     private nint _ptr;
 
@@ -146,7 +151,7 @@ public struct PtrSlice<T> where T : unmanaged
 }
 
 /// <summary>The read-only counterpart of <see cref="PtrSlice{T}"/>: a Zig <c>[]const *T</c> / <c>[]const [*]T</c>.</summary>
-public struct ConstPtrSlice<T> where T : unmanaged
+public struct ConstPtrSlice<T>
 {
     private nint _ptr;
 
@@ -180,3 +185,5 @@ public struct ConstPtrSlice<T> where T : unmanaged
     /// <summary>The sub-slice <c>slice[lo..hi]</c>.</summary>
     public unsafe ConstPtrSlice<T> Sub(ulong lo, ulong hi) => new((T**)_ptr + lo, hi - lo);
 }
+
+#pragma warning restore CS8500

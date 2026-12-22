@@ -81,10 +81,7 @@ internal sealed partial class ZigLowering
     internal CExpr LowerTestingExpectEqualSlices(IReadOnlyList<Item> argItems)
     {
         var elem = LowerType(argItems[0]).Unqualified;
-        var sliceSink = new CType.Slice(elem.WithQuals(TypeQual.Const));
-        var slA = LowerExprSink(argItems[1], sliceSink);
-        var slB = LowerExprSink(argItems[2], sliceSink);
-        return new Call("ZigTesting.expectEqualSlices", new List<CExpr> { slA, slB })
+        return new Call("ZigTesting.expectEqualSlices", new List<CExpr> { ConstSliceArg(argItems[1], elem), ConstSliceArg(argItems[2], elem) })
         {
             Type = TestingResult,
         };
