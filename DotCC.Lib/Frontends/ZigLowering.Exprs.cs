@@ -728,8 +728,6 @@ internal sealed partial class ZigLowering
     /// <summary>Memo of <see cref="OwnContainerFnConst"/>: (container, const) → the function it names, or null.</summary>
     private readonly Dictionary<(string Container, string Name), Symbol?> _containerFnConsts = new();
 
-    /// <summary>Call a container function through its type (<c>Self.init(…)</c>, <c>Map(K, V).init(…)</c>): a
-    /// direct call, or, for a GENERIC method, an instantiation in the module that owns it.</summary>
     /// <summary>The function a top-level const aliases, when it names a container's function through a type
     /// (<c>pub const featureSet = CpuFeature.FeatureSetFns(Feature).featureSet;</c> in std/Target/x86.zig), resolved
     /// in this module (the type call reifies here); null for any other const.</summary>
@@ -748,6 +746,23 @@ internal sealed partial class ZigLowering
             : null;
     }
 
+    /// <summary>Call the function <paramref name="name"/> of <paramref name="container"/> through its type, however the
+    /// call spells that type (<c>Self.init(…)</c>, <c>Outer.Inner.init(…)</c>, <c>Map(K, V).init(…)</c>, or a decl literal
+    /// <c>.init(…)</c> at a sink of it). It is a method, a const naming a function, or a generic top-level function of a
+    /// file-as-struct module. Null when the container has none of that name, so the caller reports it.</summary>
+    private CExpr? TryCallContainerFn(string container, string name, IReadOnlyList<Item> argItems)
+    {
+        if (_shared.FileStructOwners.TryGetValue(container, out var fileOwner) && fileOwner.FileStructGenericTemplate(name) is { } template)
+        {
+            return CallExportedDecl(fileOwner, template, argItems);
+        }
+        return (EnsureMethodDeclared(container, name) ?? ContainerFnConst(container, name)) is { } fn
+            ? CallStaticMethod(fn, argItems)
+            : null;
+    }
+
+    /// <summary>Call a container function through its type (<c>Self.init(…)</c>, <c>Map(K, V).init(…)</c>): a
+    /// direct call, or, for a GENERIC method, an instantiation in the module that owns it.</summary>
     private CExpr CallStaticMethod(Symbol method, IReadOnlyList<Item> argItems)
     {
         if (_shared.GenericMethodOwners.TryGetValue(method, out var owner) && owner._genericFns.TryGetValue(method, out var g))
@@ -889,29 +904,16 @@ internal sealed partial class ZigLowering
             && ContainerTypeName(baseTy) is { } typeName
             && _symbols.Resolve(Tok(bid.Arg0)) is null)
         {
-            // A GENERIC top-level function of a file-as-struct module, called through the type (inside
-            // the module, `const Writer = @This(); Writer.print(w, …)`): an ordinary exported generic call.
-            if (_shared.FileStructOwners.TryGetValue(typeName, out var staticOwner)
-                && staticOwner.FileStructGenericTemplate(methodName) is { } template)
-            {
-                return CallExportedDecl(staticOwner, template, argItems);
-            }
-            if ((EnsureMethodDeclared(typeName, methodName) ?? ContainerFnConst(typeName, methodName)) is not { } staticSym)
-            {
-                throw new IrUnsupportedException($"'{typeName}' has no function '{methodName}'");
-            }
-            return CallStaticMethod(staticSym, argItems);
+            return TryCallContainerFn(typeName, methodName, argItems)
+                ?? throw new IrUnsupportedException($"'{typeName}' has no function '{methodName}'");
         }
         // (A1) `Outer.Inner.func(args)` — the same static call through a QUALIFIED nested container.
         if (fld.Arg0.Content is Zig.Field
             && TryResolveQualifiedNestedType(fld.Arg0) is { } qualifiedTy
             && ContainerTypeName(qualifiedTy) is { } qualifiedName)
         {
-            if (EnsureMethodDeclared(qualifiedName, methodName) is not { } qStaticSym)
-            {
-                throw new IrUnsupportedException($"'{qualifiedName}' has no function '{methodName}'");
-            }
-            return CallStaticMethod(qStaticSym, argItems);
+            return TryCallContainerFn(qualifiedName, methodName, argItems)
+                ?? throw new IrUnsupportedException($"'{qualifiedName}' has no function '{methodName}'");
         }
         // (A1b) `std.fmt.Placeholder.parse(…)` — a static call through a type ANOTHER module declares, named by
         // its module path. Also from a lazy module: this is body lowering, never a lazy module's pass 0, so
@@ -945,11 +947,8 @@ internal sealed partial class ZigLowering
             && TryEvalTypeReturningCall(fld.Arg0, out var reifiedBase)
             && ContainerTypeName(reifiedBase) is { } reifiedName)
         {
-            if ((EnsureMethodDeclared(reifiedName, methodName) ?? ContainerFnConst(reifiedName, methodName)) is not { } reifiedSym)
-            {
-                throw new IrUnsupportedException($"'{reifiedName}' has no function '{methodName}'");
-            }
-            return CallStaticMethod(reifiedSym, argItems);
+            return TryCallContainerFn(reifiedName, methodName, argItems)
+                ?? throw new IrUnsupportedException($"'{reifiedName}' has no function '{methodName}'");
         }
 
         // (B) `expr.method(args)` — the base is an instance of a container type.
