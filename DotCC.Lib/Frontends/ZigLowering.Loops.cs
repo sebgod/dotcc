@@ -416,15 +416,22 @@ internal sealed partial class ZigLowering
     /// <c>inline for</c> body, where unrolling removes the loop.</summary>
     private static bool HasLoopEscape(CStmt s) => s is Break or Continue || InSameLoop(s).Any(HasLoopEscape);
     /// <summary>Rebuild a loop statement with its body transformed by <paramref name="f"/> — used to
-    /// append a labeled loop's continue label to the end of the body. Defensive: anything that isn't a
-    /// loop is returned untouched (the grammar's <c>LoopStmt</c> guarantees a loop here).</summary>
-    private static CStmt WithLoopBody(CStmt loop, Func<CStmt, CStmt> f) => loop switch
+    /// append a labeled loop's continue label to the end of the body. A loop that reads something first (a <c>for</c>'s
+    /// objects) or has an <c>else</c> is a block: declarations, the loop, the else (GH #437).</summary>
+    private static CStmt WithLoopBody(CStmt loop, Func<CStmt, CStmt> f)
     {
-        While w  => new While(w.Cond, f(w.Body)),
-        For fr   => new For(fr.Init, fr.Cond, fr.Post, f(fr.Body)),
-        DoWhile d => new DoWhile(f(d.Body), d.Cond),
-        _ => loop,
-    };
+        switch (loop)
+        {
+            case While w: return new While(w.Cond, f(w.Body));
+            case For fr: return new For(fr.Init, fr.Cond, fr.Post, f(fr.Body));
+            case DoWhile d: return new DoWhile(f(d.Body), d.Cond);
+            case Block b when b.Stmts.SkipWhile(s => s is DeclStmt).FirstOrDefault() is { } inner:
+                return new Block(b.Stmts.Select(s => ReferenceEquals(s, inner) ? WithLoopBody(s, f) : s).ToList());
+            default:
+                throw new IrUnsupportedException("zig `continue :label` of a loop that lowers without one ("
+                    + loop.GetType().Name + ") is not supported yet");
+        }
+    }
     /// <summary>Append a (no-op-bodied) label to a statement, flattening into an existing block so the
     /// label sits at the body's end. The label wraps an empty <see cref="Block"/> (<c>lbl: { }</c>)
     /// because a C# label can't directly precede a declaration (CS1023).</summary>
@@ -512,12 +519,17 @@ internal sealed partial class ZigLowering
 
         List<CStmt> loopBody;
 
-        // Error-union capture-while: bind the success payload each turn; on error, bind `e` (the flat
-        // `ushort Code`) and run the mandatory `else |e|` branch, then break. Structured like
-        // LowerIfCapture's error-union arm (error branch = the C# `if`, success = `else`, so no `!`).
+        // With an `else`: the flag that the loop's own exit sets, the user body (does it break?), and what binds `|e|`.
+        var natural = elseInfo is null ? null : DeclareNaturalExit();
+        CStmt userBody;
+        (Symbol Code, string Name)? caught = null;
+
+        // Error-union capture-while: bind the success payload each turn; on error, keep the flat `ushort Code` for the
+        // mandatory `else |e|` and leave. Structured like LowerIfCapture's error-union arm (error branch = the C# `if`,
+        // success = `else`, so no `!`).
         if (ct is CType.ErrorUnion eu)
         {
-            if (elseInfo is not { errName: { } errName, body: var eErrBody })
+            if (elseInfo is not { errName: { } errName } || natural is null)
             {
                 throw new IrUnsupportedException(
                     "zig error-union capture `while (eu) |x|` requires an `else |e|` clause to handle the error");
@@ -533,26 +545,25 @@ internal sealed partial class ZigLowering
                 {
                     okStmts.Add(BindCapture(eu.Payload, new Member(capRef, "Value", false) { Type = eu.Payload }));
                 }
-                okStmts.Add(LowerStmt(bodyItem));
+                userBody = LowerStmt(bodyItem);
+                okStmts.Add(userBody);
             }
 
-            var errStmts = new List<CStmt>();
-            using (EnterSymbolScope())
+            var exit = NaturalExit(natural);
+            if (errName != "_")
             {
-                if (errName != "_")
-                {
-                    var errSym = _symbols.Declare(new Symbol { Name = errName, Kind = SymKind.Var, Type = CType.ErrorSet });
-                    errStmts.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(capRef, "Code", false) { Type = CType.ErrorSet }) }));
-                }
-                errStmts.Add(LowerStmt(eErrBody));
-                errStmts.Add(new Break());
+                var code = _symbols.Declare(new Symbol { Name = "__err" + _loopLabelCounter++, Kind = SymKind.Var, Type = CType.ErrorSet });
+                caught = (code, errName);
+                exit = new Block([
+                    new ExprStmt(new Assign(null, new VarRef(code) { Type = CType.ErrorSet, IsLValue = true },
+                        new Member(capRef, "Code", false) { Type = CType.ErrorSet }) { Type = CType.ErrorSet }),
+                    .. exit.Stmts]);
             }
-
             var isErr = new Member(capRef, "IsErr", false) { Type = CType.Bool };
             loopBody = new List<CStmt>
             {
                 new DeclStmt(new List<LocalDecl> { new(capTmp, cond) }),
-                new If(isErr, new Block(errStmts), new Block(okStmts)),
+                new If(isErr, exit, new Block(okStmts)),
             };
         }
         else
@@ -589,34 +600,79 @@ internal sealed partial class ZigLowering
             using (EnterSymbolScope())
             {
                 if (capName != "_" && contPost is null) { thenStmts.Add(BindCapture(payloadType, payloadInit)); }
-                thenStmts.Add(LowerStmt(bodyItem));
+                userBody = LowerStmt(bodyItem);
+                thenStmts.Add(userBody);
             }
 
-            // exit branch (payload null): run the `else` body (if any), then break. Kept a bare
-            // `break` when there's no else, preserving the plain capture-while emit shape.
-            CStmt exitBranch;
-            if (elseInfo is { body: var elseBody })
-            {
-                exitBranch = new Block(new List<CStmt> { LowerStmt(elseBody), new Break() });
-            }
-            else
-            {
-                exitBranch = new Break();
-            }
-
+            // The payload is null: leave, and say so to an `else`.
             loopBody = new List<CStmt>
             {
                 new DeclStmt(new List<LocalDecl> { new(capTmp, cond) }),
-                new If(test, new Block(thenStmts), exitBranch),
+                new If(test, new Block(thenStmts), natural is null ? new Break() : NaturalExit(natural)),
             };
         }
 
         // body: re-eval the condition each turn (via the fresh __cap), then bind+run or exit. A
         // continue-expression (`: (cont)`) lowers to the C `For` post, so `continue` runs the cont.
         var trueLit = new LitBool(true) { Type = CType.Bool };
-        return contPost is null
+        CStmt loop = contPost is null
             ? new While(trueLit, new Block(loopBody))
             : new For(hoistedCapture, trueLit, contPost(), new Block(loopBody));
+        if (elseInfo is not { body: var elseBody } || natural is null) { return loop; }
+        return WithLoopElse([], natural, loop, userBody, elseBody, caught);
+    }
+    /// <summary>Declare the flag that says a loop ended by its own condition, not by a <c>break</c>: its <c>else</c> runs
+    /// then. Numbered, since a nested loop's flag would otherwise shadow its enclosing one's, which C# refuses
+    /// (CS0136).</summary>
+    private VarRef DeclareNaturalExit()
+    {
+        var flag = _symbols.Declare(new Symbol { Name = "__natural" + _loopLabelCounter++, Kind = SymKind.Var, Type = CType.Bool });
+        return new VarRef(flag) { Type = CType.Bool, IsLValue = true };
+    }
+    /// <summary>The exit of a loop by its own condition: set <paramref name="natural"/> (<see cref="DeclareNaturalExit"/>)
+    /// and leave.</summary>
+    private static Block NaturalExit(VarRef natural) => new([
+        new ExprStmt(new Assign(null, natural, new LitBool(true) { Type = CType.Bool }) { Type = CType.Bool }),
+        new Break()]);
+    /// <summary>A loop with its <c>else</c>, for every form of loop: <paramref name="before"/> and the flag, the loop, then
+    /// the else, which runs when <paramref name="natural"/> was set. It stands after the loop and not in it, so a
+    /// <c>break</c> or <c>continue</c> in the else is the enclosing loop's, as in zig (GH #436), also from under a
+    /// <c>switch</c>. <paramref name="caught"/> is the local that holds an error union's error, and the name an
+    /// <c>else |e|</c> gives it.
+    /// <para>With no <c>break</c> out of <paramref name="userBody"/> the loop only ends naturally, so the else follows
+    /// unguarded: C# then sees an else that returns end the function (<c>for (…) { if (c) return i; } else return 50;</c>,
+    /// CS0161 otherwise).</para></summary>
+    private Block WithLoopElse(List<CStmt> before, VarRef natural, CStmt loop, CStmt userBody, Item elseItem,
+        (Symbol Code, string Name)? caught = null)
+    {
+        var stmts = new List<CStmt>(before)
+        {
+            new DeclStmt(new List<LocalDecl> { new(natural.Sym, new LitBool(false) { Type = CType.Bool }) }),
+        };
+        CStmt elseStmt;
+        using (EnterSymbolScope())
+        {
+            DeclStmt? bound = null;
+            if (caught is { } error)
+            {
+                stmts.Add(new DeclStmt(new List<LocalDecl> { new(error.Code, new DefaultLit { Type = CType.ErrorSet }) }));
+                var name = _symbols.Declare(new Symbol { Name = error.Name, Kind = SymKind.Var, Type = CType.ErrorSet });
+                bound = new DeclStmt(new List<LocalDecl> { new(name, new VarRef(error.Code) { Type = CType.ErrorSet, IsLValue = true }) });
+            }
+            elseStmt = LowerOutsideLoop(elseItem);
+            if (bound is not null) { elseStmt = new Block([bound, elseStmt]); }
+        }
+        stmts.Add(loop);
+        stmts.Add(BreaksOut(userBody) ? new If(natural, elseStmt, null) : elseStmt);
+        return new Block(stmts);
+    }
+    /// <summary>Lower the <c>else</c> of the loop being lowered: a <c>break</c> in it under a <c>switch</c> leaves the
+    /// ENCLOSING loop, so this one is no break target meanwhile (<see cref="LoopBreakTarget"/>).</summary>
+    private CStmt LowerOutsideLoop(Item elseItem)
+    {
+        if (!_loopBreakTargets.TryPop(out var own)) { return LowerStmt(elseItem); }
+        try { return LowerStmt(elseItem); }
+        finally { _loopBreakTargets.Push(own); }
     }
     /// <summary>How many <c>inline</c> loops are being unrolled around the current statement.</summary>
     private int _inlineUnrollDepth;
@@ -824,14 +880,8 @@ internal sealed partial class ZigLowering
         VarRef? natural = null;
         if (elseItem is not null)
         {
-            var flag = _symbols.Declare(new Symbol { Name = "__natural", Kind = SymKind.Var, Type = CType.Bool });
-            natural = new VarRef(flag) { Type = CType.Bool, IsLValue = true };
-            pre.Add(new DeclStmt(new List<LocalDecl> { new(flag, new LitBool(false) { Type = CType.Bool }) }));
-            bodyStmts.Add(new If(new Unary(UnOp.LogNot, cond) { Type = CType.Int }, new Block(new List<CStmt>
-            {
-                new ExprStmt(new Assign(null, natural, new LitBool(true) { Type = CType.Bool }) { Type = CType.Bool }),
-                new Break(),
-            }), null));
+            natural = DeclareNaturalExit();
+            bodyStmts.Add(new If(new Unary(UnOp.LogNot, cond) { Type = CType.Int }, NaturalExit(natural), null));
         }
         for (var k = 0; k < walks.Count; k++)
         {
@@ -864,50 +914,32 @@ internal sealed partial class ZigLowering
         bodyStmts.Add(userBody);
         symbolScope.Dispose();
         var forStmt = new For(init, natural is null ? cond : null, post, new Block(bodyStmts));
-        if (pre.Count == 0 && elseItem is null) { return forStmt; }
+        if (elseItem is not null && natural is not null) { return WithLoopElse(pre, natural, forStmt, userBody, elseItem); }
+        if (pre.Count == 0) { return forStmt; }
         pre.Add(forStmt);
-        if (elseItem is not null && natural is not null)
-        {
-            // With no `break` out of the body the loop only ends naturally, so the else follows unguarded: C# then sees
-            // an else that returns end the function (`for (…) { if (c) return i; } else return 50;`, CS0161 otherwise).
-            var elseStmt = LowerStmt(elseItem);
-            pre.Add(BreaksOut(userBody) ? new If(natural, elseStmt, null) : elseStmt);
-        }
         return new Block(pre);
     }
     /// <summary>Lower the statement <c>while (c) body else elsebody</c> (task #130, std.bit_set's findFirstSet) as the
     /// for-else is (<see cref="LowerForRuntime"/>): <c>while (true) { if (!c) { __natural = true; break; } body }</c>, then
-    /// the else when the condition, not a <c>break</c>, ended the loop. A <c>continue</c> in the body re-tests the condition,
-    /// as zig's does. With no <c>break</c> out of the body the else follows unguarded, so C# sees a returning else end
-    /// the function.</summary>
+    /// the else when the condition, not a <c>break</c>, ended the loop (<see cref="WithLoopElse"/>). A <c>continue</c> in
+    /// the body re-tests the condition, as zig's does.</summary>
     private CStmt LowerWhileElseStmt(Item condItem, Item bodyItem, Item elseItem, Func<CExpr>? contPost = null)
     {
         using var symbolScope = EnterSymbolScope();
-        // Numbered: a nested while-else's flag would otherwise shadow its enclosing one's, which C# refuses (CS0136).
-        var flag = _symbols.Declare(new Symbol { Name = "__natural" + _loopLabelCounter++, Kind = SymKind.Var, Type = CType.Bool });
-        var natural = new VarRef(flag) { Type = CType.Bool, IsLValue = true };
-        var exit = new If(new Unary(UnOp.LogNot, LowerExpr(condItem)) { Type = CType.Int }, new Block(new List<CStmt>
-        {
-            new ExprStmt(new Assign(null, natural, new LitBool(true) { Type = CType.Bool }) { Type = CType.Bool }),
-            new Break(),
-        }), null);
+        var natural = DeclareNaturalExit();
+        var exit = new If(new Unary(UnOp.LogNot, LowerExpr(condItem)) { Type = CType.Int }, NaturalExit(natural), null);
         var userBody = LowerStmt(bodyItem);
         // A continue-expression (`while (c) : (i += 1)`) is the C `for`'s post, so a `continue` runs it before the next test.
         CStmt loop = contPost is { } post
             ? new For(null, new LitBool(true) { Type = CType.Bool }, post(), new Block(new List<CStmt> { exit, userBody }))
             : new While(new LitBool(true) { Type = CType.Bool }, new Block(new List<CStmt> { exit, userBody }));
-        var elseStmt = LowerStmt(elseItem);
         symbolScope.Dispose();
-        return new Block(new List<CStmt>
-        {
-            new DeclStmt(new List<LocalDecl> { new(flag, new LitBool(false) { Type = CType.Bool }) }),
-            loop,
-            BreaksOut(userBody) ? new If(natural, elseStmt, null) : elseStmt,
-        });
+        return WithLoopElse([], natural, loop, userBody, elseItem);
     }
     /// <summary>True when <paramref name="s"/> contains a <c>break</c> that leaves the loop it sits in, one not inside a
-    /// nested loop or switch of its own (a labeled break lowers to a <c>goto</c> past the loop, so it counts too).</summary>
-    private static bool BreaksOut(CStmt s) => s is Break or Goto || InSameLoop(s).Any(BreaksOut);
+    /// nested loop or switch of its own. A <c>goto</c> does not count: a labeled break, or one from under a
+    /// <c>switch</c>, goes past the loop's <c>else</c> as well.</summary>
+    private static bool BreaksOut(CStmt s) => s is Break || InSameLoop(s).Any(BreaksOut);
     /// <summary>Can the body of a loop not change what <paramref name="e"/> evaluates to? True for a constant and for a name zig
     /// does not let anyone assign to: a <c>const</c>, a parameter.</summary>
     private bool IsFixedWhileLooping(CExpr e) => _ir.ConstEval(e) is not null || Unparen(e) switch
