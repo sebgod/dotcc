@@ -73,6 +73,60 @@ public sealed class MallocStackallocTests
         finally { File.Delete(src); }
     }
 
+    /// <summary>The user's part of what dotcc emits for <paramref name="body"/>.</summary>
+    private static string Emit(string body)
+    {
+        var src = WriteTemp(body);
+        try { return UserPortion(Compiler.EmitCSharp(new[] { src })); }
+        finally { File.Delete(src); }
+    }
+
+    [Theory]
+    [InlineData("if (x) free(p);")]
+    [InlineData("if (x) r++; else free(p);")]
+    [InlineData("while (x--) free(p);")]
+    [InlineData("do free(p); while (0);")]
+    [InlineData("for (; x; x--) free(p);")]
+    [InlineData("if (x) goto done; r++; done: free(p);")]
+    [InlineData("switch (x) { case 1: free(p); }")]
+    public void The_dropped_free_may_be_all_there_is_to_a_statement(string free)
+    {
+        // Each of these needs a statement where the free was (GH #388).
+        var cs = Emit($"int f(int x) {{ char *p = malloc(16); p[0] = 1; int r = p[0]; {free} return r; }}\nint main(void) {{ return f(0); }}\n");
+        cs.ShouldContain("byte* p = stackalloc byte[16]");
+        cs.ShouldNotContain("free(p)");
+    }
+
+    [Theory]
+    [InlineData("r += (free(p), 1);")]
+    [InlineData("x ? free(p) : (void)0;")]
+    [InlineData("for (; x; x = 0, free(p)) r++;")]
+    public void A_free_inside_a_larger_expression_keeps_the_heap_form(string free)
+    {
+        // Only a `free(p);` statement is dropped: one that stays needs memory it can free.
+        var cs = Emit($"int f(int x) {{ char *p = malloc(16); p[0] = 1; int r = p[0]; if (x > 9) {{ free(p); return 1; }} {free} return r; }}\nint main(void) {{ return f(0); }}\n");
+        cs.ShouldContain("malloc(16)");
+        cs.ShouldContain("free(p)");
+    }
+
+    [Fact]
+    public void A_promoted_struct_is_read_as_a_value_inside_a_compound_literal()
+    {
+        var cs = Emit("""
+            struct P { int x, y; };
+            static int two(int *a) { return a[0] + a[1]; }
+            int main(void) {
+                struct P *p = malloc(sizeof(struct P));
+                p->x = 4;
+                int r = two((int[]){ p->x, 1 });
+                free(p);
+                return r;
+            }
+            """);
+        cs.ShouldContain("P p = new P()");
+        cs.ShouldNotContain("p->x");
+    }
+
     [Fact]
     public void Unsigned_char_buffer_is_also_promoted()
     {

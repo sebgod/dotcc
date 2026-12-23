@@ -88,7 +88,7 @@ internal sealed partial class IrBuilder
         var bufInfo = bufferCands.Where(kv => promoteBuffer.Contains(kv.Key))
                                  .ToDictionary(kv => kv.Key, kv => kv.Value);
         var ctx = new PromoteCtx(promoteStruct, promoteBuffer, bufInfo);
-        return (Block)RewriteMallocStmt(body, ctx)!;
+        return body with { Stmts = RewriteMallocStmts(body.Stmts, ctx) };
     }
 
     /// <summary>Does <paramref name="init"/> match <c>[(T*)] malloc(sizeof(T))</c>
@@ -205,7 +205,8 @@ internal sealed partial class IrBuilder
     /// of <paramref name="sym"/> within it appears only in a use the candidate's
     /// promotion kind allows: for a STRUCT, the direct base of a <c>p-&gt;field</c>
     /// access; for a <paramref name="buffer"/>, the direct base of a <c>p[i]</c>
-    /// subscript; for either, the sole argument of <c>free(p)</c>. Any other
+    /// subscript. A <c>free(p)</c> inside a larger expression is none of these: only the
+    /// statement is dropped (<see cref="UsesAreSafe"/>). Any other
     /// occurrence — a bare reference (so passing <c>p</c> to a function, returning
     /// it, taking its address, or even a null test like <c>p == NULL</c> all escape)
     /// or any node shape this doesn't model — is unsafe (conservative, so a
@@ -221,8 +222,6 @@ internal sealed partial class IrBuilder
         // p[i] (buffer): the candidate as a subscript base — allowed, consumed here;
         // the index is checked but must not itself reference the candidate.
         Index { Base: var ib } ix when buffer && Unparen(ib) is VarRef iv && iv.Sym == sym => SafeExpr(ix.Idx, sym, buffer),
-        // free(p): the candidate as free's sole arg — allowed, consumed here.
-        Call { Callee: "free", Args: { Count: 1 } fa } when Unparen(fa[0]) is VarRef fv && fv.Sym == sym => true,
         Call c => c.Args.All(a => SafeExpr(a, sym, buffer)),
         IndirectCall ic => SafeExpr(ic.Callee, sym, buffer) && ic.Args.All(a => SafeExpr(a, sym, buffer)),
         Unary u => SafeExpr(u.Operand, sym, buffer),
@@ -329,6 +328,8 @@ internal sealed partial class IrBuilder
         VaArgGet va => va with { Ap = RewriteMallocExpr(va.Ap, ctx) },
         StructInit si => si with { Members = si.Members.Select(m => m with { Value = RewriteMallocExpr(m.Value, ctx) }).ToList() },
         ArrayValue av => av with { Elems = av.Elems.Select(x => RewriteMallocExpr(x, ctx)).ToList() },
+        StackArray sa => sa with { Elems = sa.Elems.Select(x => RewriteMallocExpr(x, ctx)).ToList() },
+        PinnedArray pa => pa with { Elems = pa.Elems?.Select(x => RewriteMallocExpr(x, ctx)).ToList(), Count = RewriteMallocExprN(pa.Count, ctx) },
         _ => e,
     };
 
@@ -347,18 +348,26 @@ internal sealed partial class IrBuilder
         return new ArrayDecl(ld.Sym, bp.Element, countLit, null) { Pos = pos };
     }
 
-    /// <summary>Rewrite a statement; returns null when it should be DROPPED (a
-    /// promoted <c>free(p)</c>).</summary>
-    private CStmt? RewriteMallocStmt(CStmt s, PromoteCtx ctx)
+    /// <summary>Is <paramref name="s"/> the <c>free(p);</c> of a promoted pointer, which has
+    /// nothing left to free?</summary>
+    private static bool IsPromotedFree(CStmt s, PromoteCtx ctx) =>
+        s is ExprStmt es && FreedSymbol(es.Expr) is { } freed && ctx.IsFreeable(freed);
+
+    /// <summary>Rewrite a list of statements, without the <see cref="IsPromotedFree"/>
+    /// ones.</summary>
+    private List<CStmt> RewriteMallocStmts(IReadOnlyList<CStmt> stmts, PromoteCtx ctx) =>
+        stmts.Where(s => !IsPromotedFree(s, ctx)).Select(s => RewriteMallocStmt(s, ctx)).ToList();
+
+    /// <summary>Rewrite a statement. The <c>free(p);</c> of a promoted pointer becomes an
+    /// empty one: it may be all there is to an <c>if</c>, a loop or a label, which need a
+    /// statement (GH #388).</summary>
+    private CStmt RewriteMallocStmt(CStmt s, PromoteCtx ctx)
     {
         switch (s)
         {
-            case Block b:
-                return b with { Stmts = b.Stmts.Select(x => RewriteMallocStmt(x, ctx)).Where(x => x is not null).Select(x => x!).ToList() };
-            case Seq q:
-                return q with { Stmts = q.Stmts.Select(x => RewriteMallocStmt(x, ctx)).Where(x => x is not null).Select(x => x!).ToList() };
-            case ExprStmt es when FreedSymbol(es.Expr) is { } fs && ctx.IsFreeable(fs):
-                return null;   // drop the free of a promoted pointer
+            case Block b: return b with { Stmts = RewriteMallocStmts(b.Stmts, ctx) };
+            case Seq q: return q with { Stmts = RewriteMallocStmts(q.Stmts, ctx) };
+            case ExprStmt when IsPromotedFree(s, ctx): return new Block([]) { Pos = s.Pos };
             // A sole-declarator buffer malloc → a stackalloc ArrayDecl (the whole
             // DeclStmt is replaced; CollectMallocBuffers only took Decls.Count == 1).
             case DeclStmt d when d.Decls.Count == 1 && ctx.Buffer.Contains(d.Decls[0].Sym):
@@ -369,16 +378,16 @@ internal sealed partial class IrBuilder
                         ? ld with { Init = new StackNew(ld.Sym.Type) { Type = ld.Sym.Type, Pos = ld.Init?.Pos ?? default } }
                         : ld with { Init = RewriteMallocExprN(ld.Init, ctx) }).ToList() };
             case ExprStmt es: return es with { Expr = RewriteMallocExpr(es.Expr, ctx) };
-            case If f: return f with { Cond = RewriteMallocExpr(f.Cond, ctx), Then = RewriteMallocStmt(f.Then, ctx)!, Else = f.Else is { } e ? RewriteMallocStmt(e, ctx) : null };
-            case While w: return w with { Cond = RewriteMallocExpr(w.Cond, ctx), Body = RewriteMallocStmt(w.Body, ctx)! };
-            case DoWhile dw: return dw with { Body = RewriteMallocStmt(dw.Body, ctx)!, Cond = RewriteMallocExpr(dw.Cond, ctx) };
-            case For fr: return fr with { Init = fr.Init is { } fi ? RewriteMallocStmt(fi, ctx) : null, Cond = RewriteMallocExprN(fr.Cond, ctx), Post = RewriteMallocExprN(fr.Post, ctx), Body = RewriteMallocStmt(fr.Body, ctx)! };
+            case If f: return f with { Cond = RewriteMallocExpr(f.Cond, ctx), Then = RewriteMallocStmt(f.Then, ctx), Else = f.Else is { } e ? RewriteMallocStmt(e, ctx) : null };
+            case While w: return w with { Cond = RewriteMallocExpr(w.Cond, ctx), Body = RewriteMallocStmt(w.Body, ctx) };
+            case DoWhile dw: return dw with { Body = RewriteMallocStmt(dw.Body, ctx), Cond = RewriteMallocExpr(dw.Cond, ctx) };
+            case For fr: return fr with { Init = fr.Init is { } fi ? RewriteMallocStmt(fi, ctx) : null, Cond = RewriteMallocExprN(fr.Cond, ctx), Post = RewriteMallocExprN(fr.Post, ctx), Body = RewriteMallocStmt(fr.Body, ctx) };
             case Return r: return r with { Value = RewriteMallocExprN(r.Value, ctx) };
-            case Labeled lb: return lb with { Body = RewriteMallocStmt(lb.Body, ctx)! };
-            case CaseLabelStmt cl: return cl with { CaseExpr = RewriteMallocExprN(cl.CaseExpr, ctx), Body = RewriteMallocStmt(cl.Body, ctx)! };
-            case Switch sw: return sw with { Subject = RewriteMallocExpr(sw.Subject, ctx), Sections = sw.Sections.Select(sec => sec with { Body = sec.Body.Select(x => RewriteMallocStmt(x, ctx)).Where(x => x is not null).Select(x => x!).ToList() }).ToList() };
+            case Labeled lb: return lb with { Body = RewriteMallocStmt(lb.Body, ctx) };
+            case CaseLabelStmt cl: return cl with { CaseExpr = RewriteMallocExprN(cl.CaseExpr, ctx), Body = RewriteMallocStmt(cl.Body, ctx) };
+            case Switch sw: return sw with { Subject = RewriteMallocExpr(sw.Subject, ctx), Sections = sw.Sections.Select(sec => sec with { Body = RewriteMallocStmts(sec.Body, ctx) }).ToList() };
             case SetjmpGuard sj: return sj with { Env = RewriteMallocExpr(sj.Env, ctx), TryBody = sj.TryBody is { } tb ? RewriteMallocStmt(tb, ctx) : null, CatchBody = sj.CatchBody is { } cb ? RewriteMallocStmt(cb, ctx) : null };
-            case SetjmpCapture sc: return sc with { Env = RewriteMallocExpr(sc.Env, ctx), Target = RewriteMallocExpr(sc.Target, ctx), Body = RewriteMallocStmt(sc.Body, ctx)! };
+            case SetjmpCapture sc: return sc with { Env = RewriteMallocExpr(sc.Env, ctx), Target = RewriteMallocExpr(sc.Target, ctx), Body = RewriteMallocStmt(sc.Body, ctx) };
             case ArrayDecl ad: return ad with { CountExpr = RewriteMallocExprN(ad.CountExpr, ctx), Inits = ad.Inits?.Select(x => RewriteMallocExpr(x, ctx)).ToList() };
             default: return s;
         }
