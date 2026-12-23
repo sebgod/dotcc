@@ -1498,7 +1498,13 @@ internal sealed partial class ZigLowering
             };
         }
         catch (System.OverflowException) { return null; }   // beyond 128 bits: left to the ordinary lowering (and its loud cuts)
-        var ordinary = CType.UsualArithmetic(left.Type, right.Type);
+        return WideComptimeInt(value, CType.UsualArithmetic(left.Type, right.Type));
+    }
+
+    /// <summary>The comptime_int <paramref name="value"/> as a literal of that type, or null when the type the expression has
+    /// otherwise, <paramref name="ordinary"/>, holds it.</summary>
+    private static CExpr? WideComptimeInt(System.Int128 value, CType ordinary)
+    {
         var fits = ordinary.Unqualified switch
         {
             CType.Prim { Integer: true, IsComptimeInt: true } => true,
@@ -1508,8 +1514,8 @@ internal sealed partial class ZigLowering
             _ => true,
         };
         if (fits) { return null; }
-        var magnitude = System.Int128.Abs(value).ToString(CultureInfo.InvariantCulture);
-        CExpr lit = new LitInt(magnitude, value >= long.MinValue && value <= long.MaxValue ? (long)value : null) { Type = CType.ComptimeInt };
+        var magnitude = System.Int128.Abs(value);
+        CExpr lit = new LitInt(magnitude.ToString(CultureInfo.InvariantCulture), magnitude <= long.MaxValue ? (long)magnitude : null) { Type = CType.ComptimeInt };
         return value < 0 ? new Unary(UnOp.Neg, lit) { Type = CType.ComptimeInt } : lit;
     }
 
@@ -1844,6 +1850,13 @@ internal sealed partial class ZigLowering
             return new Cast(narrow, complement) { Type = narrow };
         }
         var type = op == UnOp.LogNot ? CType.Int : CType.IntegerPromote(operand.Type);
+        // zig negates a comptime_int exactly, where the unsigned type of a literal past i64's range would wrap it:
+        // `-9223372036854775808` is the smallest i64.
+        if (op == UnOp.Neg && IsComptimeIntOperand(operandItem, operand) && _ir.ConstEval128(operand) is { } positive
+            && WideComptimeInt(-positive, type) is { } wide)
+        {
+            return wide;
+        }
         return new Unary(op, operand) { Type = type };
     }
 

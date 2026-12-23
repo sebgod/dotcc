@@ -254,4 +254,16 @@ public sealed class ZigComptimeEvalTests
             """);
         cs.ShouldNotBeNull();
     }
+
+    [Fact]
+    public void The_smallest_i64_is_a_literal_with_a_sign()
+    {
+        // The literal alone needs a u64; its negation is an exact comptime_int, not a wrapped u64.
+        var cs = EmitZig("""
+            const m: i64 = -9223372036854775808;
+            export fn f() i64 { return m; }
+            pub fn main() u8 { return 0; }
+            """);
+        cs.ShouldContain("-(System.Int128)9223372036854775808UL");
+    }
 }

@@ -1,0 +1,2 @@
+gcc's plain char is signed on x86-64, where dotcc's is unsigned; both are allowed (C11 6.2.5p15). The
+expected output is gcc's with -funsigned-char.

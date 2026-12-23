@@ -414,7 +414,9 @@ public abstract record CType
 
     public static readonly CType Void = new VoidType();
     public static readonly CType Bool = new Prim("_Bool", 1, true, false);
-    public static readonly CType Char = new Prim("char", 1, true, true);
+    /// <summary>Plain <c>char</c>, whose sign C leaves to the implementation (C11 6.2.5p15): dotcc's is unsigned, on every
+    /// target and in <c>&lt;limits.h&gt;</c> (a C# <c>byte</c>).</summary>
+    public static readonly CType Char = new Prim("char", 1, true, false);
     public static readonly CType SChar = new Prim("signed char", 1, true, true);
     public static readonly CType UChar = new Prim("unsigned char", 1, true, false);
 

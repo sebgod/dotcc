@@ -1,0 +1,1 @@
+cl.exe's plain char is signed, where dotcc's is unsigned; both are allowed (C11 6.2.5p15).
