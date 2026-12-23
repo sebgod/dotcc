@@ -8065,6 +8065,25 @@ public sealed class ZigOracleTests
             "    std.debug.print(\"{d} {d} {d} {d}\\n\", .{ e, calls, f, g });\n" +
             "}\n", 0,
             "3 3 1 4 9\n30 2 50 3" },
+        // A size needed as a constant comes from the layout model for every type (GH #384).
+        new object[] { "constant_sizes",
+            "const std = @import(\"std\");\n" +
+            "\n" +
+            "const S = struct { a: u32, b: u8 };\n" +
+            "const View = struct { bytes: []const u8, n: u32 };\n" +
+            "const Maybe = struct { value: ?u32, x: u32 };\n" +
+            "const Lanes = struct { v: @Vector(4, u32), x: u32 };\n" +
+            "\n" +
+            "pub fn main() void {\n" +
+            "    const a: [@sizeOf([4]S)]u8 = undefined;\n" +
+            "    const b: [@sizeOf(View)]u8 = undefined;\n" +
+            "    const c: [@sizeOf([3]Maybe)]u8 = undefined;\n" +
+            "    const d: [@sizeOf([2][]const u8)]u8 = undefined;\n" +
+            "    const e: [@sizeOf([2]?u8)]u8 = undefined;\n" +
+            "    const f: [@sizeOf(Lanes)]u8 = undefined;\n" +
+            "    std.debug.print(\"{d} {d} {d} {d} {d} {d}\\n\", .{ a.len, b.len, c.len, d.len, e.len, f.len });\n" +
+            "}\n", 0,
+            "32 24 36 32 4 32" },
         // Value loops over a range, several objects and a capture `while` (std's Io/Dispatch.zig, crypto/bcrypt.zig,
         // heap/ArenaAllocator.zig), with an `else` that never completes (`return`, a `{ … }` block) or yields a value.
         new object[] { "range_multi_capture_value_loops",

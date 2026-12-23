@@ -193,6 +193,7 @@ sizeof-expr
 sizeof-member
 sizeof-nested-member-chain
 sizeof-struct
+sizeof-struct-array
 sizeof-unsigned
 small-ops
 sprintf-snprintf

@@ -133,11 +133,17 @@ internal sealed partial class IrModule
 
     // ---- the compile-time layout model -------------------------------------
 
-    /// <summary>The constant byte size of a type — the layout model for a user
-    /// aggregate (so the size is exact for an array bound), else the type's own
-    /// <see cref="CType.SizeOf"/>.</summary>
-    internal long? SizeOfConst(CType t) =>
-        t.Unqualified is CType.Named n && StructFields.ContainsKey(n.Name) ? Layout(t).Size : t.SizeOf;
+    /// <summary>The constant byte size of a type, from the layout model, so an array bound over it is exact.
+    /// (<see cref="CType.SizeOf"/> alone is 0 for a struct, and so for an array of them.) Null for a type the model has
+    /// no fields for, or an array of one: its size is not known here, which is not the same as 0. GNU's
+    /// <c>sizeof(void)</c> is 1, where a zig <c>void</c> field takes no room.</summary>
+    internal long? SizeOfConst(CType t)
+    {
+        var element = t.Unqualified is CType.Array a ? a.FlatElement.Unqualified : t.Unqualified;
+        return element is CType.Named n && !StructFields.ContainsKey(n.Name) ? null
+            : t.Unqualified is CType.VoidType ? t.SizeOf
+            : Layout(t).Size;
+    }
 
     // ---- compile-time C-ABI layout (for offsetof / sizeof folding) --------
     // The .NET blittable layout dotcc emits (sequential structs, explicit unions,
@@ -174,8 +180,33 @@ internal sealed partial class IrModule
             case CType.Float128Type: return (16, 16);
             // double _Complex: two doubles, the real part first (C11 6.2.5p13).
             case CType.ComplexType: return (16, 8);
-            default: return (0, 1);
+            // zig's `void` and an enum literal's type take no room.
+            case CType.VoidType or CType.EnumLiteral: return (0, 1);
+            // Vector128<T> and its siblings are aligned to their size; a comparison's lane mask is a `ulong`.
+            case CType.Vector v: return (v.SizeOf, v.SizeOf);
+            // Nullable<T>: a flag, then the value.
+            case CType.Optional o: return Sequence([(1, 1), Layout(o.Inner)]);
+            // ErrUnion<T>: the error code, then the payload (one byte for `void`, an integer for a pointer).
+            case CType.ErrorUnion eu:
+                return Sequence([(2, 2), eu.Payload.Unqualified is CType.VoidType ? (1, 1) : Layout(eu.Payload)]);
+            // A tuple's fields go by descending alignment, so only its end is padded.
+            case CType.Tuple tuple: return Sequence(tuple.Elements.Select(Layout).OrderByDescending(e => e.Align));
+            // The runtime's own values: an error code, and the pointer-sized words of a slice, a list or an allocator.
+            default: return (t.SizeOf, Math.Min(8, t.SizeOf));
         }
+    }
+
+    /// <summary>The (size, alignment) of values laid out one after another, each at its own alignment and the whole
+    /// rounded up to the largest.</summary>
+    private static (int Size, int Align) Sequence(IEnumerable<(int Size, int Align)> parts)
+    {
+        int size = 0, align = 1;
+        foreach (var (partSize, partAlign) in parts)
+        {
+            size = RoundUp(size, partAlign) + partSize;
+            align = Math.Max(align, partAlign);
+        }
+        return (RoundUp(size, align), align);
     }
 
     /// <summary>The (size, alignment) of a registered struct/union: sequential
