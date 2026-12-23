@@ -102,7 +102,13 @@ public sealed record Binary(BinOp Op, CExpr Left, CExpr Right) : CExpr
 
 /// <summary>An assignment. <see cref="CompoundOp"/> is null for a plain
 /// <c>=</c>, or the arithmetic/bitwise op for a compound assignment (<c>+=</c>).</summary>
-public sealed record Assign(BinOp? CompoundOp, CExpr Target, CExpr Value) : CExpr;
+public sealed record Assign(BinOp? CompoundOp, CExpr Target, CExpr Value) : CExpr
+{
+    /// <summary>The type a compound assignment computes in. C converts the target's value and the right operand as the
+    /// plain operator would, and the result back to the target's type (C11 6.5.16.2p3), so <c>i *= 1.5</c> multiplies in
+    /// <c>double</c>. Null when the right operand already has the target's type (zig), which is then the type.</summary>
+    public CType? OpType { get; init; }
+}
 
 /// <summary>A function call by name (a named function or libc builtin).
 /// <see cref="ParamTypes"/> is the resolved callee's fixed-parameter types (null

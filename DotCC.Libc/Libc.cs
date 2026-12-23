@@ -650,6 +650,15 @@ public static unsafe partial class Libc
     /// </summary>
     public static ScanfReader sscanf(byte* src, byte* fmt) => new(src, fmt);
 
+    /// <summary>
+    /// <c>EvalOnce(&amp;a[i++], out var again)</c>: returns <paramref name="address"/>, and hands it to the rest of the
+    /// expression as <paramref name="again"/>. The emitter writes a compound assignment out as a read and a store when C
+    /// computes it in a wider type than C#'s own operator would; C evaluates the target once (C11 6.5.16.2p3), so a
+    /// target with side effects is evaluated for the store and read through this pointer.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void* EvalOnce(void* address, out void* again) => again = address;
+
     // ---------------------------------------------------------------------
     // String literal lowering
     // ---------------------------------------------------------------------
