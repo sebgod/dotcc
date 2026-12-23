@@ -25,6 +25,7 @@ atomic-counter
 atomic-narrow
 atomic-stdlib
 auto-infer
+bitfield-assign-value
 bitfield-lists
 bitfields
 bitwise
