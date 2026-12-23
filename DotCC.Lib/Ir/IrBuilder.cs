@@ -3635,20 +3635,25 @@ internal sealed partial class IrBuilder
         var raw = Tok(c.Arg0);
         if (raw is null || raw.Length < 3) { return new LitInt("0", 0) { Type = CType.Int }; }
         var units = CharConstantUnits(raw[1..^1]);
-        var value = units.Count == 1 ? DecodeCharConstant(units[0]) : MultiCharValue(units, SrcPos.From(c.Arg0));
+        var value = units.Count == 1 ? units[0] : MultiCharValue(units, SrcPos.From(c.Arg0));
         return new LitInt(value.ToString(System.Globalization.CultureInfo.InvariantCulture), value) { Type = CType.Int };
     }
 
-    /// <summary>The characters of a character constant's body, each a plain char or
-    /// an escape sequence (<c>\n</c>, <c>\x41</c>, <c>\101</c>).</summary>
-    private static List<string> CharConstantUnits(string inner)
+    /// <summary>The values of the characters in a character constant's body: an escape sequence
+    /// (<c>\n</c>, <c>\x41</c>, <c>\101</c>) is one, and a source character is its UTF-8
+    /// bytes, as in a string literal, so <c>'é'</c> is two.</summary>
+    private static List<int> CharConstantUnits(string inner)
     {
-        var units = new List<string>();
+        var units = new List<int>();
         for (var i = 0; i < inner.Length;)
         {
             var start = i;
-            if (inner[i] != '\\' || i + 1 >= inner.Length) { i++; }
-            else if (inner[i + 1] == 'x')
+            if (inner[i] != '\\' || i + 1 >= inner.Length)
+            {
+                foreach (var b in DotCC.EmitHelpers.Utf8Bytes(DotCC.EmitHelpers.ReadCodePoint(inner, ref i))) { units.Add(b); }
+                continue;
+            }
+            if (inner[i + 1] == 'x')
             {
                 i += 2;
                 while (i < inner.Length && char.IsAsciiHexDigit(inner[i])) { i++; }
@@ -3659,7 +3664,7 @@ internal sealed partial class IrBuilder
                 while (i < inner.Length && i - start < 4 && inner[i] is >= '0' and <= '7') { i++; }
             }
             else { i += 2; }
-            units.Add(inner[start..i]);
+            units.Add(DecodeCharConstant(inner[start..i]));
         }
         return units;
     }
@@ -3667,7 +3672,7 @@ internal sealed partial class IrBuilder
     /// <summary>A multi-character constant's value as gcc computes it (C11 6.4.4.4p10
     /// leaves it implementation-defined): each character's byte shifted in from the
     /// right, keeping the last four, with gcc's warnings.</summary>
-    private int MultiCharValue(List<string> units, SrcPos pos)
+    private int MultiCharValue(List<int> units, SrcPos pos)
     {
         Diagnostics.Add(new Diagnostic(Severity.Warning, "multi-character character constant [-Wmultichar]", pos, _file));
         if (units.Count > 4)
@@ -3675,19 +3680,19 @@ internal sealed partial class IrBuilder
             Diagnostics.Add(new Diagnostic(Severity.Warning, "character constant too long for its type", pos, _file));
         }
         var value = 0;
-        foreach (var u in units) { value = unchecked((value << 8) | (DecodeCharConstant(u) & 0xFF)); }
+        foreach (var u in units) { value = unchecked((value << 8) | (u & 0xFF)); }
         return value;
     }
 
     private CExpr BuildU16Chr(C.U16chr c)
     {
         // u'x' — a C11 char16_t character constant. Unlike a plain char constant
-        // (type int), this has type char16_t (→ C# char). Decode the value the same
-        // way (DecodeCharConstant keeps full 16-bit \x / octal), tag it char16_t.
+        // (type int), this has type char16_t (→ C# char). DecodeCharConstant keeps
+        // full 16-bit \x / octal; tag the value char16_t.
         var raw = Tok(c.Arg0);   // u'x'
         var lit0 = new LitInt("0", 0) { Type = CType.Int };
         if (raw is null || raw.Length < 4) { return new Cast(CType.Char16, lit0) { Type = CType.Char16 }; }
-        var value = DecodeCharConstant(raw[2..^1]);   // strip the `u'` prefix and `'`
+        var value = OneCodeUnit(raw[2..^1], char.MaxValue, c.Arg0);   // strip the `u'` prefix and `'`
         // Wrap in an explicit (char16_t)→C# (char) cast: a bare integer literal is a
         // C# int, and C# has no implicit int→char conversion (even for constants), so
         // the value must be cast — and an int inner literal avoids the `u` suffix a
@@ -3704,7 +3709,7 @@ internal sealed partial class IrBuilder
         var raw = Tok(c.Arg0);   // L'x'
         var lit0 = new LitInt("0", 0) { Type = CType.Int };
         if (raw is null || raw.Length < 4) { return new Cast(CType.WChar, lit0) { Type = CType.WChar }; }
-        var value = DecodeCharConstant(raw[2..^1]);   // strip the `L'` prefix and `'`
+        var value = OneCodeUnit(raw[2..^1], char.MaxValue, c.Arg0);   // strip the `L'` prefix and `'`
         var inner = new LitInt(value.ToString(System.Globalization.CultureInfo.InvariantCulture), value) { Type = CType.Int };
         return new Cast(CType.WChar, inner) { Type = CType.WChar };
     }
@@ -3734,18 +3739,32 @@ internal sealed partial class IrBuilder
         var raw = Tok(c.Arg0);   // u8'x'
         var lit0 = new LitInt("0", 0) { Type = CType.Int };
         if (raw is null || raw.Length < 5) { return new Cast(CType.Char8, lit0) { Type = CType.Char8 }; }
-        var value = DecodeCharConstant(raw[3..^1]);   // strip the `u8'` prefix and `'`
+        var value = OneCodeUnit(raw[3..^1], 0x7F, c.Arg0);   // strip the `u8'` prefix and `'`
         var inner = new LitInt(value.ToString(System.Globalization.CultureInfo.InvariantCulture), value) { Type = CType.Int };
         return new Cast(CType.Char8, inner) { Type = CType.Char8 };
     }
 
+    /// <summary>The value of a prefixed character constant of 8 or 16 bits. A source character must fit
+    /// one code unit of its type (C23 6.4.4.5p10: <c>u'😀'</c> takes two and <c>u8'é'</c> does too);
+    /// <paramref name="largest"/> is the last one that does.</summary>
+    private int OneCodeUnit(string inner, int largest, Item at)
+    {
+        var value = DecodeCharConstant(inner);
+        if (value > largest && inner[0] != '\\')
+        {
+            Diagnostics.Add(new Diagnostic(Severity.Error, "character too large for enclosing character literal type", SrcPos.From(at), _file));
+        }
+        return value;
+    }
+
     /// <summary>Decode the body of a C character constant (the chars between the
-    /// quotes) to its integer value: a single char, a named escape, a
+    /// quotes) to its integer value: a source character's code point, a named escape, a
     /// <c>\xHH</c> hex escape, or a <c>\NNN</c> octal escape.</summary>
     private static int DecodeCharConstant(string inner)
     {
         if (inner.Length == 0) { return 0; }
-        if (inner[0] != '\\') { return inner[0]; }
+        var at = 0;
+        if (inner[0] != '\\') { return DotCC.EmitHelpers.ReadCodePoint(inner, ref at); }
         var esc = inner[1];
         switch (esc)
         {

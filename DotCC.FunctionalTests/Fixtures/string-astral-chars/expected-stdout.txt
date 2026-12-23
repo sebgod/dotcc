@@ -1,0 +1,10 @@
+5 5 6
+plain: 61 f0 9f 98 80 62
+after a byte escape: ff f0 9f 98 80
+joined: 78 f0 9f 98 80 c3 a9 e6 bc a2
+4 80 0
+🎉 3 😀
+1f600 6f22
+3 d83d de00
+3 1f600
+f09f9880 c3a9

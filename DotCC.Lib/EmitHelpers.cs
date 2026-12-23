@@ -94,8 +94,9 @@ internal static class EmitHelpers
         _csReservedKeywords.Contains(name) ? "@" + name : name;
 
     // ---- C string/char escape decoding ----------------------------------
-    // One element of a decoded body: either a literal source character (to be
-    // UTF-8 encoded by the C# u8 literal) or a decoded escape byte (0–255).
+    // One element of a decoded body: either a literal source character, as its whole
+    // code point (C# reads one past U+FFFF as two chars, and half of it has no UTF-8
+    // or UTF-32 form), or a decoded escape's value (0–255 in a byte string).
     private readonly record struct StrItem(bool IsByte, int Value);
 
     private static string StripStrQuotes(string raw) =>
@@ -109,9 +110,10 @@ internal static class EmitHelpers
     private static StrItem DecodeEscapeOrChar(string body, ref int i, int escapeMask = 0xFF)
     {
         char c = body[i];
-        if (c != '\\' || i + 1 >= body.Length) { i++; return new StrItem(false, c); }
+        if (c != '\\' || i + 1 >= body.Length) { return new StrItem(false, ReadCodePoint(body, ref i)); }
         i++;                  // consume the backslash
         char e = body[i];
+        if (char.IsHighSurrogate(e)) { return new StrItem(false, ReadCodePoint(body, ref i)); }
         i++;                  // consume the escape selector (octal/hex re-advance below)
         switch (e)
         {
@@ -143,6 +145,22 @@ internal static class EmitHelpers
             default: return new StrItem(false, e);  // unknown escape → the char itself
         }
     }
+
+    /// <summary>The code point of the source character at <paramref name="i"/>, which moves past it: two C# chars for one
+    /// past U+FFFF, else one.</summary>
+    internal static int ReadCodePoint(string text, ref int i)
+    {
+        var codePoint = char.IsSurrogatePair(text, i) ? char.ConvertToUtf32(text, i) : text[i];
+        i += codePoint > 0xFFFF ? 2 : 1;
+        return codePoint;
+    }
+
+    /// <summary>The UTF-8 bytes of a source character, C's encoding of it in a narrow literal.</summary>
+    internal static byte[] Utf8Bytes(int codePoint) => Encoding.UTF8.GetBytes(Utf16Text(codePoint));
+
+    /// <summary>A code point as C# text: a surrogate pair past U+FFFF, else the one char.</summary>
+    private static string Utf16Text(int codePoint) =>
+        codePoint > 0xFFFF ? char.ConvertFromUtf32(codePoint) : ((char)codePoint).ToString();
 
     private static void DecodeCStringBody(string body, List<StrItem> into, int escapeMask = 0xFF)
     {
@@ -181,9 +199,9 @@ internal static class EmitHelpers
         {
             if (!it.IsByte)
             {
-                char ch = (char)it.Value;
-                if (ch < 0x80)
+                if (it.Value < 0x80)
                 {
+                    char ch = (char)it.Value;
                     len += 1;
                     if (ch == '"') { sb.Append("\\\""); prevHex = false; }
                     else if (ch == '\\') { sb.Append("\\\\"); prevHex = false; }
@@ -198,8 +216,8 @@ internal static class EmitHelpers
                 {
                     // Non-ASCII source char → emit literally; the u8 literal
                     // UTF-8-encodes it (matches C's UTF-8 source bytes).
-                    len += System.Text.Encoding.UTF8.GetByteCount(ch.ToString());
-                    sb.Append(ch);
+                    len += Utf8Bytes(it.Value).Length;
+                    sb.Append(Utf16Text(it.Value));
                     prevHex = false;
                 }
             }
@@ -241,18 +259,7 @@ internal static class EmitHelpers
     // byte length (excluding the NUL the caller accounts for).
     private static (string Text, int ByteLen) EmitByteArray(List<StrItem> items)
     {
-        var bytes = new List<int>(items.Count + 1);
-        foreach (var it in items)
-        {
-            if (it.IsByte) { bytes.Add(it.Value & 0xFF); }
-            else
-            {
-                foreach (var u in System.Text.Encoding.UTF8.GetBytes(((char)it.Value).ToString()))
-                {
-                    bytes.Add(u);
-                }
-            }
-        }
+        var bytes = ByteValues(items);
         var sb = new StringBuilder("new byte[]{ ");
         foreach (var b in bytes) { sb.Append("0x").Append(b.ToString("X2")).Append(", "); }
         sb.Append("0 }");  // NUL terminator
@@ -281,11 +288,17 @@ internal static class EmitHelpers
     {
         var items = new List<StrItem>();
         foreach (var seg in rawQuotedSegments) { DecodeCStringBody(StripStrQuotes(seg), items); }
+        return ByteValues(items);
+    }
+
+    /// <summary>The bytes of a decoded narrow string: an escape's own byte, a source character's UTF-8.</summary>
+    private static List<int> ByteValues(List<StrItem> items)
+    {
         var bytes = new List<int>(items.Count);
         foreach (var it in items)
         {
             if (it.IsByte) { bytes.Add(it.Value & 0xFF); }
-            else { foreach (var u in System.Text.Encoding.UTF8.GetBytes(((char)it.Value).ToString())) { bytes.Add(u); } }
+            else { foreach (var u in Utf8Bytes(it.Value)) { bytes.Add(u); } }
         }
         return bytes;
     }
@@ -330,13 +343,9 @@ internal static class EmitHelpers
     }
 
     // ---- char16_t (UTF-16) literals -------------------------------------
-    // A char16_t literal is a sequence of UTF-16 code units. A decoded source
-    // char's StrItem.Value is ALREADY a UTF-16 code unit (the .NET `char` read
-    // from the source — a non-BMP char arrives as a surrogate PAIR, i.e. two
-    // items, which is exactly correct UTF-16). An escape's value is taken at full
-    // 16-bit width (escapeMask 0xFFFF) rather than the byte path's 0xFF. So for
-    // char16_t the code unit is simply `it.Value` for both kinds — no UTF-8
-    // re-encoding (that's the byte path's job).
+    // A char16_t literal is a sequence of UTF-16 code units: a source character's
+    // one or two, an escape's value at full 16-bit width (escapeMask 0xFFFF) rather
+    // than the byte path's 0xFF.
 
     /// <summary>Decode adjacent <c>u"…"</c> segments (each already <c>u</c>-prefix
     /// stripped to a plain quoted lexeme) to their UTF-16 code units, EXCLUDING the
@@ -347,7 +356,11 @@ internal static class EmitHelpers
         var items = new List<StrItem>();
         foreach (var seg in rawQuotedSegments) { DecodeCStringBody(StripStrQuotes(seg), items, 0xFFFF); }
         var units = new List<int>(items.Count);
-        foreach (var it in items) { units.Add(it.Value & 0xFFFF); }
+        foreach (var it in items)
+        {
+            if (it.IsByte) { units.Add(it.Value & 0xFFFF); }
+            else { foreach (var unit in Utf16Text(it.Value)) { units.Add(unit); } }
+        }
         return units;
     }
 
@@ -381,11 +394,9 @@ internal static class EmitHelpers
 
     // ---- char32_t (UTF-32) literals -------------------------------------
     // A char32_t literal is a sequence of UTF-32 code units (one per Unicode
-    // scalar). Decoding yields UTF-16 StrItems — a source astral char arrives as a
-    // surrogate PAIR (two items), which is exactly correct UTF-16 — so we let the
-    // BCL fold UTF-16 → UTF-32 (System.Text.Rune) rather than hand-rolling
-    // surrogate arithmetic. That's the char32_t payoff: `U"😀"` is ONE code unit
-    // (+ NUL), whereas the char16_t `u"😀"` is two surrogates (+ NUL).
+    // scalar): `U"😀"` is ONE code unit (+ NUL), whereas the char16_t `u"😀"` is two
+    // surrogates (+ NUL). The body is rebuilt as a C# string, which the emitted L32
+    // literal needs anyway, and the BCL folds it to UTF-32 (System.Text.Rune).
 
     /// <summary>Rebuild the decoded body of adjacent wide segments as a UTF-16 C#
     /// string: source chars pass through (an astral char stays a surrogate pair) and
@@ -401,8 +412,7 @@ internal static class EmitHelpers
         var sb = new StringBuilder(items.Count);
         foreach (var it in items)
         {
-            if (it.Value >= 0x10000 && Rune.IsValid(it.Value)) { sb.Append(char.ConvertFromUtf32(it.Value)); }
-            else { sb.Append((char)(it.Value & 0xFFFF)); }
+            sb.Append(Rune.IsValid(it.Value) ? Utf16Text(it.Value) : ((char)(it.Value & 0xFFFF)).ToString());
         }
         return sb.ToString();
     }
