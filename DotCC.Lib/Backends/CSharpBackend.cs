@@ -1572,18 +1572,107 @@ internal sealed partial class CSharpBackend
     /// <c>Atomic.VolatileLoad</c> / <c>VolatileStore</c> instead.</summary>
     private bool HasVolatileOverload(CType t) => _volatileOverloads.Contains(Cs(t.Unqualified));
 
+    // ---- compound assignment ---------------------------------------------
+
+    /// <summary>Whether C#'s own <c>x op= y</c> computes what C's does. C computes in the operands' common type and
+    /// converts the result back (<see cref="Assign.OpType"/>); C# wants <c>y</c> in the target's type, so where it does not
+    /// convert by itself the emitted operator casts it. That is the same only when the target's type is the common type,
+    /// when the cast keeps the value, or for an integer operator whose low bits do not depend on the high ones (all but
+    /// <c>/</c> and <c>%</c>).</summary>
+    private bool IsCSharpCompound(Assign a, BinOp op)
+    {
+        var target = a.Target.Type.Unqualified;
+        // A pointer steps in both languages, and a complex has the runtime type's operators.
+        if (a.OpType is not { } common || !target.IsArithmetic) { return true; }
+        // Storing into a _Bool tests the result against 0, and C# has no such operators on an enum.
+        if (target is CType.Enum or CType.Prim { Name: "_Bool" }) { return false; }
+        // The count takes no part in a shift's type.
+        if (op is BinOp.Shl or BinOp.Shr) { return true; }
+        var to = Cs(target);
+        var from = Cs(DecayEnum(a.Value).Type.Unqualified);
+        if (from == to || Cs(common.Unqualified) == to || CsConvertsFreely(from, to)) { return true; }
+        return common is CType.Prim { Integer: true, Signed: var signed }
+            && (op is not (BinOp.Div or BinOp.Mod)
+                || FoldConst(a.Value, out var k) && k > 0 && ConstFitsTarget(k, to) && (signed || target is CType.Prim { Signed: false }));
+    }
+
+    /// <summary>The compound assignment <c>x op= y</c> as the plain <c>x = (T)(x op y)</c> it stands for, with <c>x</c>
+    /// still evaluated once: the plain operator, conversion and store then do what they do everywhere else.</summary>
+    private Assign WrittenOut(Assign a, BinOp op)
+    {
+        var (target, again) = EvaluatedOnce(a.Target);
+        var type = a.Target.Type.Unqualified;
+        var common = (a.OpType ?? (type.IsArithmetic ? CType.UsualArithmetic(type, type) : type)).Unqualified;
+        CExpr value = new Binary(op, again, a.Value) { Type = common, UsualConversions = op is not (BinOp.Shl or BinOp.Shr), Pos = a.Pos };
+        if (Cs(common) != Cs(type)) { value = new Cast(type, value) { Type = type, Pos = a.Pos }; }
+        return a with { CompoundOp = null, OpType = null, Target = target, Value = value };
+    }
+
+    /// <summary>An lvalue as the two mentions of one object that a written-out compound assignment makes: the first
+    /// evaluates it, the second names the same object. Both are the lvalue itself when evaluating it twice changes
+    /// nothing; else the pointer it goes through is evaluated by the first and read back by the second. A bit-field has no
+    /// address, but the struct it is in has.</summary>
+    private (CExpr First, CExpr Again) EvaluatedOnce(CExpr lvalue)
+    {
+        switch (lvalue)
+        {
+            case Paren p:
+                return EvaluatedOnce(p.Inner);
+            case VarRef or NameRef:
+                return (lvalue, lvalue);
+            case Member { Arrow: false } m:
+            {
+                var (first, again) = EvaluatedOnce(m.Base);
+                return (m with { Base = first }, m with { Base = again });
+            }
+            case Member m:
+            {
+                var (first, again) = PointerOnce(m.Base);
+                return (m with { Base = first }, m with { Base = again });
+            }
+            case Unary { Op: UnOp.Deref } u:
+            {
+                var (first, again) = PointerOnce(u.Operand);
+                return (u with { Operand = first }, u with { Operand = again });
+            }
+            case DotCC.Ir.Index ix when IsPure(ix.Base) && IsPure(ix.Idx):
+                return (lvalue, lvalue);
+            default:
+            {
+                var (first, again) = PointerOnce(new Unary(UnOp.AddrOf, lvalue) { Type = new CType.Pointer(lvalue.Type) });
+                return (new Unary(UnOp.Deref, first) { Type = lvalue.Type, IsLValue = true },
+                        new Unary(UnOp.Deref, again) { Type = lvalue.Type, IsLValue = true });
+            }
+        }
+    }
+
+    /// <summary><see cref="EvaluatedOnce"/> for a pointer value.</summary>
+    private (CExpr First, CExpr Again) PointerOnce(CExpr pointer)
+    {
+        if (IsPure(pointer)) { return (pointer, pointer); }
+        var type = pointer.Type.Unqualified is CType.Array a ? new CType.Pointer(a.Element) : pointer.Type.Unqualified;
+        var name = $"__lv{_lvCounter++}";
+        return (new Cast(type, new PointerCapture(pointer, name) { Type = type }) { Type = type },
+                new Cast(type, new NameRef(name) { Type = type }) { Type = type });
+    }
+
+    private int _lvCounter;
+
+    /// <summary>A pointer value that also declares <paramref name="Name"/>, a <c>void*</c> holding it for the rest of the
+    /// statement (the runtime's <c>EvalOnce</c>).</summary>
+    private sealed record PointerCapture(CExpr Pointer, string Name) : CExpr;
+
     /// <summary>The <c>Atomic.*Fetch</c> helper for a compound assignment / step
-    /// that returns the NEW value (C's <c>x op= n</c> result). Throws for an
+    /// that returns the NEW value (C's <c>x op= n</c> result), or null for an
     /// operator with no lock-free primitive.</summary>
-    private static string AtomicFetchHelper(BinOp op, string csType) => op switch
+    private static string? AtomicFetchHelper(BinOp op) => op switch
     {
         BinOp.Add => "AddFetch",
         BinOp.Sub => "SubFetch",
         BinOp.BitAnd => "AndFetch",
         BinOp.BitOr => "OrFetch",
         BinOp.BitXor => "XorFetch",
-        _ => throw new IrUnsupportedException(
-            $"atomic compound assignment `{BinSym(op)}=` on `{csType}` (no lock-free primitive)"),
+        _ => null,
     };
 
     /// <summary>The fenced read of a volatile lvalue text — C's volatile read.</summary>
@@ -1845,9 +1934,7 @@ internal sealed partial class CSharpBackend
             var s = Cs(src);
             var t2 = Cs(tgt);
             if (s == t2) { return false; }
-            var implicitOk = (t2 == "double" && (s == "float" || IsIntegerCs(s)))
-                          || (t2 == "float" && IsIntegerCs(s));
-            if (implicitOk) { return false; }
+            if (CsConvertsFreely(s, t2)) { return false; }
             text = $"({t2})({Expr(value)})";
             return true;
         }
@@ -1935,6 +2022,14 @@ internal sealed partial class CSharpBackend
         var tgtUnsigned = tgt is "byte" or "ushort" or "uint" or "ulong" or "nuint" or "System.UInt128";
         return srcUnsigned ? tw > sw : (!tgtUnsigned && tw > sw);
     }
+
+    /// <summary>Whether C# implicitly converts a value of the arithmetic type <paramref name="src"/> to
+    /// <paramref name="tgt"/>: an integer to a wider one (<see cref="CsImplicitInt"/>), and any of them to a wider
+    /// floating type.</summary>
+    private static bool CsConvertsFreely(string src, string tgt) =>
+        CsImplicitInt(src, tgt)
+        || tgt == "double" && (src == "float" || IsIntegerCs(src))
+        || tgt == "float" && IsIntegerCs(src);
 
     // Fold a simple integer-constant expression (literal, parens, unary +/-/~) so a
     // store coercion can range-check it for the unchecked / null-pointer rules.
@@ -2373,6 +2468,7 @@ internal sealed partial class CSharpBackend
             }
             // A bare unresolved identifier: the backend escapes the raw name.
             case NameRef nr: return (DotCC.EmitHelpers.Id(nr.RawName), PPrimary);
+            case PointerCapture pc: return ($"Libc.EvalOnce({Sub(pc.Pointer, PAssign)}, out var {pc.Name})", PPrimary);
             // An enumerator of a real enum: EnumName.Member (member access). If a
             // global variable shadows the enum TYPE name (C keeps `enum E` in the
             // tag namespace and a variable `E` in the ordinary namespace; `using
@@ -2671,44 +2767,44 @@ internal sealed partial class CSharpBackend
                     // type so the generic Atomic.* call infers one element type.
                     var lv = BareLValue(a.Target);
                     var cs = Cs(a.Target.Type.Unqualified);
-                    var text = a.CompoundOp is { } cop
-                        ? $"Atomic.{AtomicFetchHelper(cop, cs)}(ref {lv}, ({cs})({Sub(a.Value, PAssign)}))"
-                        : $"Atomic.Store(ref {lv}, ({cs})({Sub(a.Value, PAssign)}))";
-                    return (text, PPrimary);
+                    if (a.CompoundOp is not { } cop)
+                    {
+                        return ($"Atomic.Store(ref {lv}, ({cs})({Sub(a.Value, PAssign)}))", PPrimary);
+                    }
+                    if (IsCSharpCompound(a, cop) && AtomicFetchHelper(cop) is { } helper)
+                    {
+                        return ($"Atomic.{helper}(ref {lv}, ({cs})({Sub(a.Value, PAssign)}))", PPrimary);
+                    }
+                    // Any other step is written out, over the value read and the right operand (evaluated once), for
+                    // the helper's compare-and-swap loop.
+                    var step = WrittenOut(a with
+                    {
+                        Target = new NameRef("__old") { Type = a.Target.Type.Unqualified, IsLValue = true },
+                        Value = new NameRef("__arg") { Type = a.Value.Type.Unqualified },
+                    }, cop).Value;
+                    return ($"Atomic.UpdateFetch<{cs}, {Cs(a.Value.Type.Unqualified)}>(ref {lv}, {Sub(a.Value, PAssign)}, static (__old, __arg) => {Expr(step)})", PPrimary);
                 }
+            // C's volatile compound assignment is a fenced read, the step, and a fenced write.
+            case Assign { CompoundOp: { } wop } a when a.Target.Type.IsVolatile || !IsCSharpCompound(a, wop):
+                return Render(WrittenOut(a, wop));
             case Assign a when a.Target.Type.IsVolatile:
                 {
-                    // A volatile lvalue stores through Volatile.Write(ref lv, …); a
-                    // compound op is a fenced read-modify-write. (Returns void, so —
-                    // like the legacy — only valid in statement position.)
+                    // A volatile lvalue stores through Volatile.Write(ref lv, …).
+                    // (Returns void, so only valid in statement position.)
                     var lv = BareLValue(a.Target);
+                    var stored = Coerced(a.Value, a.Target.Type);
                     // A pointer/fn-ptr volatile target can't be a Volatile.Write<T>
                     // type arg (CS0306): reinterpret the slot as `nint` (a global
                     // stored-as-nint already IS a nint field; otherwise via address)
                     // and cast the stored value to nint.
                     if (a.Target.Type.IsPointerLowered)
                     {
-                        var pty = Cs(a.Target.Type.Unqualified);
                         var slot = StoredAsNint(a.Target) ? lv : $"*(nint*)&{lv}";
-                        var pstored = a.CompoundOp is { } pcop
-                            ? $"({pty}){VolatileRead(slot)} {BinSym(pcop)} {Sub(a.Value, Prec(pcop) + 1)}"
-                            : Coerced(a.Value, a.Target.Type);
-                        return ($"global::System.Threading.Volatile.Write(ref {slot}, {(a.CompoundOp is null ? NintValue(pstored, a.Value) : $"(nint)({pstored})")})", PPrimary);
+                        return ($"global::System.Threading.Volatile.Write(ref {slot}, {NintValue(stored, a.Value)})", PPrimary);
                     }
-                    if (!HasVolatileOverload(a.Target.Type) && a.CompoundOp is null)
-                    {
-                        return ($"Atomic.VolatileStore(ref {lv}, {Coerced(a.Value, a.Target.Type)})", PPrimary);
-                    }
-                    var stored = a.CompoundOp is { } cop
-                        ? $"{VolatileRead(lv)} {BinSym(cop)} {Sub(a.Value, Prec(cop) + 1)}"
-                        : Coerced(a.Value, a.Target.Type);
-                    // `volatile unsigned char r; r |= x ^ y;` computes in int (C's promotions); the
-                    // store converts it back, which C# needs spelled out (CS1503).
-                    if (a.CompoundOp is not null && Cs(a.Target.Type.Unqualified) is "byte" or "sbyte" or "short" or "ushort" or "char")
-                    {
-                        stored = $"({Cs(a.Target.Type.Unqualified)})({stored})";
-                    }
-                    return ($"global::System.Threading.Volatile.Write(ref {lv}, {stored})", PPrimary);
+                    return HasVolatileOverload(a.Target.Type)
+                        ? ($"global::System.Threading.Volatile.Write(ref {lv}, {stored})", PPrimary)
+                        : ($"Atomic.VolatileStore(ref {lv}, {stored})", PPrimary);
                 }
             case Assign a when StoredAsNint(a.Target):
                 {
@@ -2724,33 +2820,18 @@ internal sealed partial class CSharpBackend
                 }
             case Assign { CompoundOp: { } cop } a:
                 {
-                    // C's `x op= y` evaluates `x op y` under the usual arithmetic
-                    // conversions, then stores back into x. C# applies the store-back
-                    // narrowing implicitly, but rejects the *operation* when the operand
-                    // types don't share one (e.g. `ulong op= int` — CS0034, since dotcc
-                    // types strlen et al. as int). Cast the RHS to the common type — but
-                    // only when that common type isn't already the RHS's (so `short +=
-                    // int` keeps the int and lets C# narrow), and never for a shift
+                    // C#'s own operator (IsCSharpCompound) narrows the RESULT back only when
+                    // the RHS is implicitly convertible to the target (12.21.4), so `int +=
+                    // long`, `long |= ulong` and `byte |= intExpr` are CS0266/CS0019 where C
+                    // converts freely: the RHS is cast to the target type. Never for a shift
                     // (whose count is independent) or pointer/non-arithmetic arithmetic.
                     var rhs = Sub(a.Value, PAssign);
                     if (cop is not (BinOp.Shl or BinOp.Shr)
                         && a.Target.Type.IsArithmetic && a.Value.Type.IsArithmetic)
                     {
-                        // C#'s compound assignment only narrows the RESULT back when the
-                        // RHS is implicitly convertible to the target (12.21.4) — so
-                        // `int += long`, `long |= ulong`, `byte |= intExpr` are all
-                        // CS0266/CS0019 where C converts freely. Cast the RHS to the
-                        // target type: for the modular ops that land here (the shifts are
-                        // excluded above) truncate-first equals truncate-after, so C's
-                        // result is preserved. (Known hole: a compound `/=` or `%=` whose
-                        // RHS is wider than the target divides in the narrower type where
-                        // C divides wide-then-truncates — not yet observed in practice.)
                         var tt = Cs(a.Target.Type.Unqualified);
                         var vt = Cs(a.Value.Type.Unqualified);
-                        var fits = CsImplicitInt(vt, tt)
-                            || (tt == "double" && (vt == "float" || IsIntegerCs(vt)))
-                            || (tt == "float" && IsIntegerCs(vt));
-                        if (tt != vt && !fits)
+                        if (tt != vt && !CsConvertsFreely(vt, tt))
                         {
                             rhs = CoercionCast(a.Value, tt);
                         }
@@ -2790,13 +2871,12 @@ internal sealed partial class CSharpBackend
             };
             return ($"Atomic.{helper}(ref {lv}, ({cs})1)", PPrimary);
         }
-        // ++/-- of a volatile lvalue is a fenced read-modify-write (returns void —
-        // statement position only, like the legacy). Handled before the plain forms.
+        // ++/-- of a volatile lvalue is `+= 1` / `-= 1` (6.5.3.1p2), whose store returns void:
+        // statement position only. Handled before the plain forms.
         if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && u.Operand.Type.IsVolatile)
         {
-            var lv = BareLValue(u.Operand);
-            var step = u.Op is UnOp.PreInc or UnOp.PostInc ? "+" : "-";
-            return ($"global::System.Threading.Volatile.Write(ref {lv}, {VolatileRead(lv)} {step} 1)", PPrimary);
+            var one = new LitInt("1", 1) { Type = CType.Int };
+            return Render(new Assign(u.Op is UnOp.PreInc or UnOp.PostInc ? BinOp.Add : BinOp.Sub, u.Operand, one) { Type = u.Operand.Type, Pos = u.Pos });
         }
         switch (u.Op)
         {

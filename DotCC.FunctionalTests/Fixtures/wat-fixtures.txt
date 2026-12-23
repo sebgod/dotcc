@@ -20,6 +20,7 @@ array-param-decay
 array-sum
 array-typedef
 assert-basic
+atomic-compound-assign
 atomic-counter
 atomic-narrow
 atomic-stdlib
@@ -63,6 +64,7 @@ comma-void-control
 comma-void-value
 comparison-as-int
 complex-numbers
+compound-assign-conversions
 compound-literals
 comptime-const-fold
 cond-int-types
@@ -252,6 +254,7 @@ usual-arith-conv
 varargs
 void-ternary-stmt
 volatile-access
+volatile-compound-assign
 volatile-pointer
 wchar-io
 wchar-literals

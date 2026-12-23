@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -135,6 +136,13 @@ public static class Atomic
     { T old; do { old = Load(ref loc); } while (!TryCas(ref loc, old - arg, old)); return old; }
     public static T SubFetch<T>(ref T loc, T arg) where T : unmanaged, INumber<T>
     { T old, neu; do { old = Load(ref loc); neu = old - arg; } while (!TryCas(ref loc, neu, old)); return neu; }
+
+    /// <summary>Atomically replace the value at <paramref name="loc"/> by <paramref name="step"/> of it and
+    /// <paramref name="arg"/>, and return the NEW value: a compound assignment that is none of the operations here
+    /// (<c>a *= 3</c>) or that C computes in another type (<c>a -= 0.5</c> on an <c>int</c>). The step runs again when
+    /// another thread stored in between, so it must have no effect of its own.</summary>
+    public static T UpdateFetch<T, TArg>(ref T loc, TArg arg, Func<T, TArg, T> step) where T : unmanaged
+    { T old, neu; do { old = Load(ref loc); neu = step(old, arg); } while (!TryCas(ref loc, neu, old)); return neu; }
 
     // ---- bitwise RMW (IBinaryInteger) --------------------------------------
 

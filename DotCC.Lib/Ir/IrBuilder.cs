@@ -3040,7 +3040,7 @@ internal sealed partial class IrBuilder
         // Plain `p = q` losing a pointee const is a qualifier discard (compound
         // assignment doesn't convert the RHS to the LHS pointer type).
         if (op is null) { CheckQualifierDiscard(re, le.Type, SrcPos.From(l), "assignment"); }
-        return new Assign(op, le, re) { Type = le.Type, IsLValue = false };
+        return new Assign(op, le, re) { Type = le.Type, IsLValue = false, OpType = op is { } o ? BinaryType(o, le.Type, re.Type) : null };
     }
 
     /// <summary>Diagnose a write through a <c>const</c>-qualified lvalue (assignment
