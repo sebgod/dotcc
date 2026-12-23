@@ -214,6 +214,7 @@ stdint-fixed-widths
 stdio-limits
 stdio-putchar
 stdlib-core
+step-operator-types
 storage-class-order
 string-astral-chars
 string-char-escapes
