@@ -1,0 +1,3 @@
+cl.exe leaves a _Bool that holds 0 at 0 after `b--` (seen on the CI runner image and with the
+local Visual Studio 2026). C11 6.5.2.4p3 makes the stored value 0 - 1 converted to _Bool, which
+is 1; gcc, which the gcc oracle compares with, does that.
