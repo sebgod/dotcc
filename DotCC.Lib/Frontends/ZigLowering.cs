@@ -1932,13 +1932,16 @@ internal sealed partial class ZigLowering
     private void LowerGlobal(Item nameTok, Item? typeItem, Item rhsItem, bool threadLocal = false, bool isConst = false)
     {
         // A container-level initializer is evaluated at compile time (task #92).
-        using (EnterComptime()) { LowerGlobalCore(nameTok, typeItem, rhsItem, threadLocal, isConst); }
+        using (EnterComptime()) { LowerGlobalCore(Tok(nameTok), Tok(nameTok), typeItem, rhsItem, threadLocal, isConst); }
         // A top-level `const` is immutable: a store to it is zig's "cannot assign to constant" (task #95).
         if (isConst && _symbols.Resolve(Tok(nameTok)) is { IsGlobal: true } declared) { _zigConstBindings.Add(declared); }
     }
 
-    /// <summary>Lower a top-level <c>const</c> / <c>var</c> declaration (see <see cref="LowerGlobal"/>).</summary>
-    private void LowerGlobalCore(Item nameTok, Item? typeItem, Item rhsItem, bool threadLocal, bool isConst)
+    /// <summary>Lower a top-level <c>const</c> / <c>var</c> declaration (see <see cref="LowerGlobal"/>), or a container's
+    /// <c>var</c> (<see cref="LowerContainerVar"/>), to the global <paramref name="name"/>; <paramref name="spelled"/> is how a
+    /// message names it.</summary>
+    /// <returns>The declared global, or null for a comptime-only constant, which has none.</returns>
+    private Symbol? LowerGlobalCore(string name, string spelled, Item? typeItem, Item rhsItem, bool threadLocal, bool isConst)
     {
         // `threadlocal` V1: a SCALAR only. The array/aggregate paths below don't
         // carry the marker (their pinned backing store is process-wide by
@@ -1948,7 +1951,7 @@ internal sealed partial class ZigLowering
         if (threadLocal && (IsSentinelArrayType(typeItem) || rhsItem.Content is Zig.UndefinedLit or Zig.LabeledBlock))
         {
             throw new IrUnsupportedException(
-                $"threadlocal '{Tok(nameTok)}': only a scalar threadlocal is supported (not an array, `undefined` or a labeled block)");
+                $"threadlocal '{spelled}': only a scalar threadlocal is supported (not an array, `undefined` or a labeled block)");
         }
         // A labeled value-block initializer (`const table = blk: { … break :blk t; };`) runs at compile time, as in
         // zig: its value becomes the static initializer (task #79).
@@ -1956,11 +1959,10 @@ internal sealed partial class ZigLowering
         if (rhsItem.Content is Zig.LabeledBlock)
         {
             var (blockType, blockValue) = ComptimeLabeledBlockInit(
-                $"the global '{Tok(nameTok)}'", rhsItem, typeItem is not null ? LowerType(typeItem) : null);
+                $"the global '{spelled}'", rhsItem, typeItem is not null ? LowerType(typeItem) : null);
             if (blockType.Unqualified is CType.Array blockArray)
             {
-                AddArrayGlobal(Tok(nameTok), blockArray, blockValue);
-                return;
+                return AddArrayGlobal(name, blockArray, blockValue);
             }
             blockInit = blockValue;
         }
@@ -1984,7 +1986,7 @@ internal sealed partial class ZigLowering
                 if (sVal == 0)
                 {
                     var np1 = sN + 1;
-                    AddArrayGlobal(Tok(nameTok), sArr, new PinnedArray(sArr.Element, null,
+                    return AddArrayGlobal(name, sArr, new PinnedArray(sArr.Element, null,
                         new LitInt(np1.ToString(inv), np1) { Type = CType.Int }) { Type = ptrTy });
                 }
                 else
@@ -1992,37 +1994,35 @@ internal sealed partial class ZigLowering
                     var zeros = new List<CExpr>();
                     for (var k = 0; k < sN; k++) { zeros.Add(new LitInt("0", 0) { Type = CType.Int }); }
                     zeros.Add(sentLit);
-                    AddArrayGlobal(Tok(nameTok), sArr, new PinnedArray(sArr.Element, zeros, null) { Type = ptrTy });
+                    return AddArrayGlobal(name, sArr, new PinnedArray(sArr.Element, zeros, null) { Type = ptrTy });
                 }
-                return;
             }
             // An array literal (`.{…}` / `[N]T{…}`) → a StackArray; append the sentinel to its elems so
             // the pinned store lays down N+1 slots (`g[N]` reads the sentinel back).
             if (LowerExprSink(rhsItem, sArr) is not StackArray sSa)
             {
                 throw new IrUnsupportedException(
-                    $"a `[N:s]T` sentinel array global '{Tok(nameTok)}' must be initialized with an array literal (`.{{…}}` / `[N]T{{…}}`) or `undefined`");
+                    $"a `[N:s]T` sentinel array global '{spelled}' must be initialized with an array literal (`.{{…}}` / `[N]T{{…}}`) or `undefined`");
             }
             var sElems = new List<CExpr>(sSa.Elems) { sentLit };
-            AddArrayGlobal(Tok(nameTok), sArr, new PinnedArray(sSa.Element, sElems, null) { Type = ptrTy });
-            return;
+            return AddArrayGlobal(name, sArr, new PinnedArray(sSa.Element, sElems, null) { Type = ptrTy });
         }
         var declared = typeItem is not null ? LowerType(typeItem) : null;
         // `[N]T = undefined` → a zeroed, pinned, program-lifetime backing store (the array-literal
         // forms fall through to the StackArray pinning below, which also catches an inferred
-        // `const more = [_]T{…}` with no annotation).
+        // `const more = [_]T{…}` with no annotation). A multi-dimensional one is one flat run of the innermost
+        // element, as its literal and a local's are (LowerLocalDecl).
         if (declared is CType.Array uarr && rhsItem.Content is Zig.UndefinedLit)
         {
-            var n = uarr.Count ?? 0;
-            AddArrayGlobal(Tok(nameTok), uarr, new PinnedArray(uarr.Element, null,
-                new LitInt(n.ToString(CultureInfo.InvariantCulture), n) { Type = CType.Int }) { Type = new CType.Pointer(uarr.Element) });
-            return;
+            var n = (uarr.Count ?? 0) * RowFlatCount(uarr);
+            return AddArrayGlobal(name, uarr, new PinnedArray(uarr.FlatElement, null,
+                new LitInt(n.ToString(CultureInfo.InvariantCulture), n) { Type = CType.Int }) { Type = new CType.Pointer(uarr.FlatElement) });
         }
-        var init = blockInit ?? LowerGlobalInit(Tok(nameTok), rhsItem, declared);
+        var init = blockInit ?? LowerGlobalInit(name, rhsItem, declared);
         // A bare enum literal (`const mode = @import("builtin").mode;`, the synthetic builtin's `.ReleaseFast`, task #161) is
         // comptime-only in zig: it has no runtime form until it meets a typed sink, and a read of the name folds through
         // its declaration (TryEvalComptimeTag), so no global is emitted.
-        if (isConst && declared is null && init.Type?.Unqualified is CType.EnumLiteral) { return; }
+        if (isConst && declared is null && init.Type?.Unqualified is CType.EnumLiteral) { return null; }
         // A comptime ARRAY at a global `const` (`const TBL = comptime buildTable();`) would resolve
         // (in pass 3) to a StackArray, but by then this global is already a scalar GlobalVar — the
         // StackArray would emit as an invalid `static T* TBL = stackalloc …` field initializer. The
@@ -2034,7 +2034,7 @@ internal sealed partial class ZigLowering
         if (init is ComptimeFold cf && (declared ?? cf.Type).Unqualified is CType.Array)
         {
             throw new IrUnsupportedException(
-                $"a comptime array at a global `const` '{Tok(nameTok)}' is not supported — use a local "
+                $"a comptime array at a global `const` '{spelled}' is not supported — use a local "
                 + "`const x = comptime f();`, or drop the `comptime` keyword for a runtime-initialized "
                 + "global `const x = f();` (real zig rejects `comptime` on a container const anyway)");
         }
@@ -2046,24 +2046,24 @@ internal sealed partial class ZigLowering
             if (threadLocal)
             {
                 throw new IrUnsupportedException(
-                    $"threadlocal '{Tok(nameTok)}': only a scalar threadlocal is supported (not an array, `undefined` or a labeled block)");
+                    $"threadlocal '{spelled}': only a scalar threadlocal is supported (not an array, `undefined` or a labeled block)");
             }
             // A NESTED array (`const TABLE: [N][2]u64 = .{ .{…}, … }`, std.fmt.float's power-of-5 tables) is one flat
             // block of scalars, row after row, as every use indexes it (`TABLE + i * 2`); its rows had been emitted as
             // `stackalloc` pointers inside the static initializer, which neither builds nor outlives the initializer.
-            var (flatElement, flatElems) = FlattenArrayLiteral(Tok(nameTok), sa);
-            var arraySym = AddArrayGlobal(Tok(nameTok), (CType.Array)sa.Type,
+            var (flatElement, flatElems) = FlattenArrayLiteral(spelled, sa);
+            var arraySym = AddArrayGlobal(name, (CType.Array)sa.Type,
                 new PinnedArray(flatElement, flatElems, null) { Type = new CType.Pointer(flatElement) });
             // A const array is comptime-known, so a comptime use may read it (`Mixer(seed_a, 5)` passing it as a
             // `comptime seed: [4]u32` argument): the interpreter evaluates its literal.
             if (isConst) { _ir.ConstGlobalInits[arraySym] = sa; }
-            return;
+            return arraySym;
         }
         var type = declared ?? init.Type ?? CType.Int;
         var folded = isConst && type.Unqualified is CType.Prim { Integer: true } ? _ir.ConstEval(init) : null;
         var sym = _symbols.Declare(new Symbol
         {
-            Name = Tok(nameTok), Kind = SymKind.Var, Type = type, Storage = Storage.Static, IsGlobal = true,
+            Name = name, Kind = SymKind.Var, Type = type, Storage = Storage.Static, IsGlobal = true,
             IsThreadLocal = threadLocal,
             IsConstexpr = folded is not null,
             ConstValue = folded ?? 0,
@@ -2078,6 +2078,7 @@ internal sealed partial class ZigLowering
         // So is a top-level string CONST (std.Io.Writer's `const ANY = "any";`, read by printValue's `comptime
         // std.mem.eql(u8, fmt, ANY)`, task #121).
         if (isConst && init is LitStr) { _ir.ConstGlobalInits[sym] = init; }
+        return sym;
     }
 
     /// <summary>Lower a global's initializer. One that needs statements before its value (std.base64's
@@ -2172,36 +2173,21 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Pass 1.5: lower a container-level <c>var</c> (a namespaced mutable global, Milestone R
-    /// part 6) to a <see cref="GlobalVar"/> under a mangled <c>Container_name</c> symbol — the same
-    /// shape a top-level global takes, so the backend renders it as a <c>DotCcGlobals</c> field. The
-    /// initializer is lowered at module scope (with <see cref="_currentConstContainer"/> set so it may
-    /// reference a sibling const by bare name). The symbol is recorded in <see cref="_containerVars"/>
-    /// so a <c>Type.name</c> read/write resolves to its <see cref="VarRef"/>. An array container var takes the pinned store
-    /// a top-level array global does (task #130).</summary>
+    /// part 6) to a <see cref="GlobalVar"/> under a mangled <c>Container_name</c> symbol. It is a global like a
+    /// top-level one, and lowered as one (<see cref="LowerGlobalCore"/>), so every type and initializer that works there
+    /// works here (GH #405). Its type and initializer are read in the container's scope, as a container const's are: they
+    /// may name a sibling const or, in an instance of a generic, a comptime parameter. The symbol is recorded in
+    /// <see cref="_containerVars"/> so a <c>Type.name</c> read/write resolves to its <see cref="VarRef"/>.</summary>
     private void LowerContainerVar(string container, string name, Item? typeItem, Item rhsItem)
     {
         if (_containerVars.TryGetValue(container, out var done) && done.ContainsKey(name)) { return; }
-        var declared = typeItem is not null ? LowerType(typeItem) : null;
-        CExpr init;
-        using (EnterConstContainer(container)) { init = LowerExprSink(rhsItem, declared); }   // a container var's init may name a sibling const
-        Symbol sym;
-        if (init is StackArray sa)
+        using var constContainer = EnterConstContainer(container);
+        using var members = EnterMemberScope(container);
+        using var scope = EnterContainer(container);
+        using var comptime = EnterComptime();
+        if (LowerGlobalCore(container + "_" + name, container + "." + name, typeItem, rhsItem, threadLocal: false, isConst: false) is not { } sym)
         {
-            // An array container var (std.bit_set.DynamicBitSetUnmanaged's `var empty_masks_data = [_]MaskInt{ 0, undefined
-            // };`, task #130) lives in the pinned, program-lifetime store a top-level array global uses: a `stackalloc`
-            // cannot be a static field's initializer.
-            var (flatElement, flatElems) = FlattenArrayLiteral(container + "." + name, sa);
-            sym = AddArrayGlobal(container + "_" + name, (CType.Array)sa.Type,
-                new PinnedArray(flatElement, flatElems, null) { Type = new CType.Pointer(flatElement) });
-        }
-        else
-        {
-            var type = declared ?? init.Type ?? CType.Int;
-            sym = _symbols.Declare(new Symbol
-            {
-                Name = container + "_" + name, Kind = SymKind.Var, Type = type, Storage = Storage.Static, IsGlobal = true,
-            });
-            _ir.Globals.Add(new GlobalVar(sym, init));
+            throw new System.InvalidOperationException($"the container var '{container}.{name}' lowered to no global");
         }
         if (!_containerVars.TryGetValue(container, out var vars))
         {
