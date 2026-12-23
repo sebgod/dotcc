@@ -30,6 +30,7 @@ bitfields
 bitwise
 block-comment-close
 bool-as-int
+bool-decrement
 bool-from-pointer
 bool-result-to-byte
 bool-stdbool

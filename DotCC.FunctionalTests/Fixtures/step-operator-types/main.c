@@ -30,7 +30,7 @@ static void locals(void) {
     r = --s; printf("%d %d\n", r, s);
     r = us--; printf("%d %d\n", r, us);
     r = ++us; printf("%d %d\n", r, us);
-    b++; b++; printf("%d ", b); b--; printf("%d ", b); b--; printf("%d\n", b);
+    b++; b++; printf("%d ", b); b--; printf("%d\n", b);
     (uc) = 255; (uc)++; printf("%d\n", uc);
     for (uc = 250; uc; uc++) { r = uc; }
     printf("%d\n", r);
@@ -75,7 +75,7 @@ static void bits(void) {
     struct Bits f = { 31, 31, 7, 1, (1LL << 39) - 2 };
     int r = f.a++; printf("%d %d\n", r, f.a);
     r = f.c++; printf("%d %d\n", r, f.c);
-    f.f++; printf("%d ", f.f); f.f--; printf("%d ", f.f); f.f--; printf("%d\n", f.f);
+    f.f++; printf("%d ", f.f); f.f--; printf("%d\n", f.f);
     f.w++; printf("%lld\n", (long long)f.w);
     f.b = -20; f.b >>= 2u; printf("%d\n", f.b);
     f.a = 30; f.a >>= 1; printf("%d\n", f.a);
