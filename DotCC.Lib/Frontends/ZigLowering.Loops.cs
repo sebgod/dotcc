@@ -397,20 +397,24 @@ internal sealed partial class ZigLowering
         pre.Add(unroll.Finish());
         return pre.Count == 1 ? pre[0] : new Block(pre);
     }
+    /// <summary>The statements directly inside <paramref name="s"/> whose <c>break</c> and <c>continue</c> reach the same
+    /// loop as one in its place would. A nested loop or switch has none: a jump there binds to that construct. Neither has a
+    /// <c>defer</c>'s cleanup, which zig lets no jump leave, but the statements after the <c>defer</c>, which its guard
+    /// holds, do.</summary>
+    private static IEnumerable<CStmt> InSameLoop(CStmt s) => s switch
+    {
+        Block b => b.Stmts,
+        Seq q => q.Stmts,
+        If { Else: { } otherwise } i => [i.Then, otherwise],
+        If i => [i.Then],
+        Labeled l => [l.Body],
+        DeferGuard g => [g.Body],
+        _ => [],
+    };
     /// <summary>Does this statement contain a bare <c>break</c>/<c>continue</c> that would target an
     /// enclosing loop (as opposed to one nested inside it)? Used to reject loop-control inside an
-    /// <c>inline for</c> body, where unrolling removes the loop. Descends into blocks / sequences /
-    /// <c>if</c> branches / labeled statements, but NOT into a nested loop or switch — a
-    /// break/continue there binds to that construct, not to the unrolled <c>inline for</c>.</summary>
-    private static bool HasLoopEscape(CStmt s) => s switch
-    {
-        Break or Continue => true,
-        Block b           => b.Stmts.Any(HasLoopEscape),
-        Seq q             => q.Stmts.Any(HasLoopEscape),
-        If i              => HasLoopEscape(i.Then) || (i.Else is { } e && HasLoopEscape(e)),
-        Labeled l         => HasLoopEscape(l.Body),
-        _                 => false,
-    };
+    /// <c>inline for</c> body, where unrolling removes the loop.</summary>
+    private static bool HasLoopEscape(CStmt s) => s is Break or Continue || InSameLoop(s).Any(HasLoopEscape);
     /// <summary>Rebuild a loop statement with its body transformed by <paramref name="f"/> — used to
     /// append a labeled loop's continue label to the end of the body. Defensive: anything that isn't a
     /// loop is returned untouched (the grammar's <c>LoopStmt</c> guarantees a loop here).</summary>
@@ -903,16 +907,7 @@ internal sealed partial class ZigLowering
     }
     /// <summary>True when <paramref name="s"/> contains a <c>break</c> that leaves the loop it sits in, one not inside a
     /// nested loop or switch of its own (a labeled break lowers to a <c>goto</c> past the loop, so it counts too).</summary>
-    private static bool BreaksOut(CStmt? s) => s switch
-    {
-        Break or Goto => true,
-        Block b => b.Stmts.Any(BreaksOut),
-        Seq q => q.Stmts.Any(BreaksOut),
-        If f => BreaksOut(f.Then) || BreaksOut(f.Else),
-        Labeled l => BreaksOut(l.Body),
-        For or While or DoWhile or Switch => false,
-        _ => false,
-    };
+    private static bool BreaksOut(CStmt s) => s is Break or Goto || InSameLoop(s).Any(BreaksOut);
     /// <summary>Can the body of a loop not change what <paramref name="e"/> evaluates to? True for a constant and for a name zig
     /// does not let anyone assign to: a <c>const</c>, a parameter.</summary>
     private bool IsFixedWhileLooping(CExpr e) => _ir.ConstEval(e) is not null || Unparen(e) switch

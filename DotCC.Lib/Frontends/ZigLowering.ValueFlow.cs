@@ -423,6 +423,8 @@ internal sealed partial class ZigLowering
         // A hoisted return (`return math.powi(T, x, y) catch unreachable;` in std.math.pow): its temps come first.
         Seq q => q.Stmts.Count > 0 && Terminates(q.Stmts[^1]),
         If f => f.Else is { } e && Terminates(f.Then) && Terminates(e),
+        // The cleanup runs on the way out and adds no path of its own.
+        DeferGuard g => Terminates(g.Body),
         _ => false,
     };
     /// <summary>Lower <c>return e;</c>. In a <c>!T</c> function the value becomes an error

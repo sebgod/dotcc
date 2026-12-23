@@ -163,20 +163,20 @@ internal sealed partial class ZigLowering
                 var stmts = new List<CStmt>(q.Stmts.Take(q.Stmts.Count - 1)) { last };
                 return (new Seq(stmts), jump);
             }
+            // The cleanup still runs, then the copy ends.
+            case DeferGuard g:
+            {
+                var (body, jump) = TrimTrailingJump(g.Body, breakLabel);
+                return jump is null ? (s, null) : (g with { Body = body }, jump);
+            }
             default:
                 return (s, null);
         }
     }
-    /// <summary>True when a statement contains a <c>goto</c> to <paramref name="label"/> anywhere.</summary>
-    private static bool ContainsGotoTo(CStmt s, string label) => s switch
-    {
-        Goto g => g.Label == label,
-        Block b => b.Stmts.Any(x => ContainsGotoTo(x, label)),
-        Seq q => q.Stmts.Any(x => ContainsGotoTo(x, label)),
-        If i => ContainsGotoTo(i.Then, label) || (i.Else is { } e && ContainsGotoTo(e, label)),
-        Labeled l => ContainsGotoTo(l.Body, label),
-        _ => false,
-    };
+    /// <summary>True when a statement contains a <c>goto</c> to <paramref name="label"/> outside a nested loop or
+    /// switch.</summary>
+    private static bool ContainsGotoTo(CStmt s, string label) =>
+        s is Goto g && g.Label == label || InSameLoop(s).Any(x => ContainsGotoTo(x, label));
     /// <summary>The assignment an assignment prong performs (<c>lhs = rhs</c>, or a compound <c>lhs += rhs</c>), shared by
     /// the plain form and its capture twin (<c>.on =&gt; |v| total += v</c>, task #109). A saturating operator had read
     /// as a plain <c>=</c> here (<see cref="CompoundOpOf"/> has none), so <c>x +|= y</c> in a prong stored <c>y</c>.</summary>
