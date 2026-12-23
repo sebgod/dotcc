@@ -8003,6 +8003,180 @@ public sealed class ZigOracleTests
             "    std.debug.print(\"{d} {d}\\n\", .{ enclosing(), interrupted() });\n" +
             "}\n", 0,
             "1 8 99\n0 254 11\n1 7\n15219 210" },
+        // A `for` over an array walks its VALUE (GH #432): a store in the body, by name, through a pointer or in a call, does not
+        // show in the captures; `for (&a)` walks the array itself, where it does.
+        new object[] { "for_walks_array_value",
+            "const std = @import(\"std\");\n" +
+            "const S = struct {\n" +
+            "    arr: [4]u8,\n" +
+            "    n: u8,\n" +
+            "    fn set(self: *S) void { self.arr[3] = 100; }\n" +
+            "};\n" +
+            "var glob = [_]u8{ 1, 2, 3, 4 };\n" +
+            "fn bump() void { glob[3] = 100; }\n" +
+            "fn viaPtr(p: *[4]u8) usize { var t: usize = 0; for (p.*) |x| { p[3] = 100; t += x; } return t; }\n" +
+            "fn viaField(s: *S) usize { var t: usize = 0; for (s.arr) |x| { s.arr[3] = 100; t += x; } return t; }\n" +
+            "fn viaCall(s: *S) usize { var t: usize = 0; for (s.arr) |x| { s.set(); t += x; } return t; }\n" +
+            "fn poke(p: *u8) void { p.* = 100; }\n" +
+            "pub fn main() void {\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 }; var t: usize = 0;\n" +
+            "        for (a) |x| { a[3] = 100; t += x; }\n" +
+            "        std.debug.print(\"local {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 }; var t: usize = 0;\n" +
+            "        for (&a) |x| { a[3] = 100; t += x; }\n" +
+            "        std.debug.print(\"ref {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 }; var t: usize = 0;\n" +
+            "        for (a) |x| { a = .{ 9, 9, 9, 9 }; t += x; }\n" +
+            "        std.debug.print(\"whole {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 }; var t: usize = 0;\n" +
+            "        const p = &a[3];\n" +
+            "        for (a) |x| { p.* = 100; t += x; }\n" +
+            "        std.debug.print(\"alias {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 }; var t: usize = 0;\n" +
+            "        for (a) |x| { poke(&a[3]); t += x; }\n" +
+            "        std.debug.print(\"call {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var t: usize = 0;\n" +
+            "        for (glob) |x| { bump(); t += x; }\n" +
+            "        std.debug.print(\"global {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 };\n" +
+            "        std.debug.print(\"ptr {d}\\n\", .{viaPtr(&a)});\n" +
+            "        var s = S{ .arr = .{ 1, 2, 3, 4 }, .n = 0 };\n" +
+            "        std.debug.print(\"field {d}\\n\", .{viaField(&s)});\n" +
+            "        s = .{ .arr = .{ 1, 2, 3, 4 }, .n = 0 };\n" +
+            "        var t: usize = 0;\n" +
+            "        for (s.arr) |x| { s = .{ .arr = .{ 7, 7, 7, 7 }, .n = 1 }; t += x; }\n" +
+            "        std.debug.print(\"struct {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_][2]u8{ .{ 1, 2 }, .{ 3, 4 } }; var t: usize = 0;\n" +
+            "        for (a, 0..) |row, i| { a[i][0] = 50; a[1][1] = 60; t += row[0] + row[1]; }\n" +
+            "        std.debug.print(\"rows {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_][2]u8{ .{ 1, 2 }, .{ 3, 4 } }; var t: usize = 0;\n" +
+            "        for (a[1]) |x| { a[1][1] = 60; t += x; }\n" +
+            "        std.debug.print(\"row {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 }; var t: usize = 0;\n" +
+            "        for (a, 0..) |x, i| { a[3 - i] = 100; t += x; } else { t += 1000; }\n" +
+            "        std.debug.print(\"index {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 }; var t: usize = 0;\n" +
+            "        for (a, &a) |x, *y| { y.* = 9; a[3] = 77; t += x; }\n" +
+            "        std.debug.print(\"two {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 };\n" +
+            "        const f = for (a) |x| { a[3] = 100; if (x == 4) break x; } else 0;\n" +
+            "        std.debug.print(\"value {d}\\n\", .{f});\n" +
+            "    }\n" +
+            "    {\n" +
+            "        var a = [_]u8{ 1, 2, 3, 4 }; var t: usize = 0;\n" +
+            "        for (0..3) |k| { for (a) |x| { a[3] = @intCast(10 * k); t += x; } }\n" +
+            "        std.debug.print(\"nested {d}\\n\", .{t});\n" +
+            "    }\n" +
+            "}\n", 0,
+            "local 10\nref 106\nwhole 10\nalias 10\ncall 10\nglobal 10\nptr 10\nfield 10\nstruct 10\nrows 10\nrow 7\nindex 1010\ntwo 10\nvalue 4\nnested 32" },
+        // The same in a method, at compile time, in a `defer` / `errdefer`, under a labeled `continue`, for the rows of a slice, in an
+        // `inline for`, and in a loop that runs 300,000 times (the copy is one per call, not one per turn).
+        new object[] { "for_walks_array_value_everywhere",
+            "const std = @import(\"std\");\n" +
+            "const Pair = struct { k: u8, v: [2]u8 };\n" +
+            "const Box = struct {\n" +
+            "    items: [3]u32 = .{ 1, 2, 3 },\n" +
+            "    rows: [2][3]u8 = .{ .{ 1, 2, 3 }, .{ 4, 5, 6 } },\n" +
+            "    fn grow(self: *Box) u32 { var t: u32 = 0; for (self.items) |x| { self.items[2] += x; t += x; } return t; }\n" +
+            "    fn walk(self: *Box) usize { var t: usize = 0; for (self.rows) |row| { for (row) |c| { self.rows[1][2] = 100; t += c; } } return t; }\n" +
+            "    fn deep(self: *Box) usize { var t: usize = 0; for (self.rows[1]) |c| { self.rows[1][2] = 7; t += c; } return t; }\n" +
+            "};\n" +
+            "fn atComptime() u32 {\n" +
+            "    var a = [_]u32{ 1, 2, 3 }; var t: u32 = 0;\n" +
+            "    for (a) |x| { a[2] = 50; t += x; }\n" +
+            "    for (&a) |x| { a[2] = 60; t += x; }\n" +
+            "    return t;\n" +
+            "}\n" +
+            "const folded = atComptime();\n" +
+            "const table = blk: { var a = [_]u8{ 1, 2, 3, 4 }; var out: [4]u8 = undefined; for (a, 0..) |x, i| { a[3 - i] = 0; out[i] = x; } break :blk out; };\n" +
+            "fn failing(p: *[3]u8, stop: u8) !u32 {\n" +
+            "    var t: u32 = 0;\n" +
+            "    errdefer { for (p.*) |x| { p[2] = 1; t += x; } std.debug.print(\"errdefer {d}\\n\", .{t}); }\n" +
+            "    defer { var d: u32 = 0; for (p.*) |x| { p[1] = 9; d += x; } std.debug.print(\"defer {d}\\n\", .{d}); }\n" +
+            "    for (p.*) |x| { p[2] = 90; if (x == stop) return error.Stop; t += x; }\n" +
+            "    return t;\n" +
+            "}\n" +
+            "fn sumOf(comptime T: type, comptime n: usize, arr: *[n]T) T { var t: T = 0; for (arr.*) |x| { arr[n - 1] = 0; t += x; } return t; }\n" +
+            "fn first(a: *[4]u8, k: u8) ?usize { for (a.*, 0..) |x, i| { a[3] = k; if (x == k) return i; } return null; }\n" +
+            "pub fn main() void {\n" +
+            "    var b = Box{};\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ b.grow(), b.grow() });\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ b.walk(), b.deep() });\n" +
+            "    std.debug.print(\"{d} {d} {d}\\n\", .{ folded, comptime atComptime(), table[3] });\n" +
+            "    var p = [_]u8{ 1, 2, 3 };\n" +
+            "    std.debug.print(\"{d}\\n\", .{failing(&p, 77) catch 0});\n" +
+            "    p = .{ 1, 2, 3 };\n" +
+            "    std.debug.print(\"{d}\\n\", .{failing(&p, 2) catch 5});\n" +
+            "    var u = [_]u64{ 5, 6, 7 };\n" +
+            "    std.debug.print(\"{d}\\n\", .{sumOf(u64, 3, &u)});\n" +
+            "    var f = [_]u8{ 1, 2, 3, 4 };\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ first(&f, 8) orelse 77, first(&f, 8) orelse 77 });\n" +
+            "    var a = [_]u8{ 1, 2, 3, 4 };\n" +
+            "    var t: usize = 0;\n" +
+            "    outer: for (a) |x| { a[3] = 100; for (a, 0..) |y, i| { a[i] = 1; if (y == 3) continue :outer; t += @as(usize, y) * x; } }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    t = 0;\n" +
+            "    var n: usize = 0;\n" +
+            "    while (n < 300000) : (n += 1) { for (a) |x| { a[n & 3] = 5; t += x; } }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    var ps = [_]Pair{ .{ .k = 1, .v = .{ 1, 2 } }, .{ .k = 2, .v = .{ 3, 4 } } };\n" +
+            "    t = 0;\n" +
+            "    for (ps) |q| { ps[1].v[0] = 99; for (q.v) |c| { ps[1].v[1] = 98; t += c; } }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    const s: []Pair = &ps;\n" +
+            "    t = 0;\n" +
+            "    for (s) |q| { s[1].v[0] = 1; t += q.v[0]; }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    var m = [_][2][2]u8{ .{ .{ 1, 2 }, .{ 3, 4 } }, .{ .{ 5, 6 }, .{ 7, 8 } } };\n" +
+            "    t = 0;\n" +
+            "    for (m, 0..) |plane, i| { m[1][1][1] = 80; for (plane) |row| { m[i][0][0] = 70; for (row) |c| { m[1][0][1] = 60; t += c; } } }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    const sm: [][2][2]u8 = &m;\n" +
+            "    t = 0;\n" +
+            "    for (sm) |plane| { for (plane) |row| { sm[0][1][1] = 0; sm[1][1][1] = 0; for (row) |c| t += c; } }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    var one: u8 = 3; const op: *[1]u8 = &one; t = 0;\n" +
+            "    for (op.*) |c| { one = 9; t += c; }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    const opt: ?[3]u8 = .{ 1, 2, 3 }; t = 0;\n" +
+            "    if (opt) |arr| { for (arr) |c| { bumpAll(); t += c; } }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    comptime var cv = [_]u8{ 1, 2, 3 };\n" +
+            "    t = 0;\n" +
+            "    inline for (cv) |c| { cv[2] = 9; t += c; }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    t = 0;\n" +
+            "    inline for (a, 0..) |c, i| { a[3 - i] = 200; t += c; }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    var it = [_]u8{ 4, 5, 6 };\n" +
+            "    const r = blk: { for (it) |c| { it[2] = 0; if (c == 6) break :blk c; } break :blk 0; };\n" +
+            "    std.debug.print(\"{d}\\n\", .{r});\n" +
+            "}\n" +
+            "fn bumpAll() void {}\n", 0,
+            "6 12\n21 109\n69 69 4\ndefer 93\n6\ndefer 93\nerrdefer 101\n5\n18\n77 3\n930\n5999960\n10\n2\n36\n216\n3\n6\n6\n20\n6" },
         // A `for` evaluates its bounds, index starts and slices once, before the first iteration (GH #406): neither a store in the
         // body nor the next pass changes them.
         new object[] { "for_objects_evaluated_once",

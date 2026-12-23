@@ -158,9 +158,9 @@ internal sealed partial class ZigLowering
                         "`inline for` over an array requires a named array variable in V1 (so each "
                         + "element read is side-effect-free under unrolling)");
                 }
-                // Re-lower the operand per copy (a VarRef is idempotent) so each `arr[k]` is its own node.
-                return UnrollInlineFor(n, capture, arr.Element, body,
-                    k => new DotCC.Ir.Index(LowerExpr(objExpr), new LitInt(k.ToString(System.Globalization.CultureInfo.InvariantCulture), k) { Type = CType.ULong }) { Type = arr.Element });
+                var pre = new List<CStmt>();
+                var copies = UnrollInlineFor(n, capture, arr.Element, body, ArrayValueElements(operand, arr, pre));
+                return pre.Count == 0 ? copies : new Block([.. pre, copies]);
             }
         }
     }
@@ -417,7 +417,7 @@ internal sealed partial class ZigLowering
     private static bool HasLoopEscape(CStmt s) => s is Break or Continue || InSameLoop(s).Any(HasLoopEscape);
     /// <summary>Rebuild a loop statement with its body transformed by <paramref name="f"/> — used to
     /// append a labeled loop's continue label to the end of the body. A loop that reads something first (a <c>for</c>'s
-    /// objects) or has an <c>else</c> is a block: declarations, the loop, the else (GH #437).</summary>
+    /// objects) or has an <c>else</c> is a block: what it reads, the loop, the else (GH #437).</summary>
     private static CStmt WithLoopBody(CStmt loop, Func<CStmt, CStmt> f)
     {
         switch (loop)
@@ -425,7 +425,7 @@ internal sealed partial class ZigLowering
             case While w: return new While(w.Cond, f(w.Body));
             case For fr: return new For(fr.Init, fr.Cond, fr.Post, f(fr.Body));
             case DoWhile d: return new DoWhile(f(d.Body), d.Cond);
-            case Block b when b.Stmts.SkipWhile(s => s is DeclStmt).FirstOrDefault() is { } inner:
+            case Block b when b.Stmts.FirstOrDefault(s => s is not (DeclStmt or Seq)) is { } inner:
                 return new Block(b.Stmts.Select(s => ReferenceEquals(s, inner) ? WithLoopBody(s, f) : s).ToList());
             default:
                 throw new IrUnsupportedException("zig `continue :label` of a loop that lowers without one ("
@@ -791,7 +791,9 @@ internal sealed partial class ZigLowering
     /// dotcc does not check, its ReleaseFast stance on safety checks), or a bounded range's when there is no slice. A
     /// <c>_</c> capture binds nothing.
     /// <para>zig evaluates the objects ONCE, before the first iteration (GH #406), so whatever the body could change (a
-    /// <c>var</c>, a field, a call's result) is read into a temp first; a constant or an immutable name stays in place.</para>
+    /// <c>var</c>, a field, a call's result) is read into a temp first; a constant or an immutable name stays in place.
+    /// An array is a value like any other (GH #432): the loop walks a copy of it, and so is each row a <c>|row|</c>
+    /// capture binds, unless nothing in the body can store to it (<see cref="MayStoreTo"/>).</para>
     /// <para>With an <paramref name="elseItem"/> (<c>for (…) |…| body else elsebody</c>, task #108) the loop's own
     /// exit sets a flag the else is guarded by, after the loop: a <c>break</c> skips it, and a <c>break</c> inside the else
     /// still reaches an OUTER loop, as in zig.</para></summary>
@@ -799,7 +801,15 @@ internal sealed partial class ZigLowering
         Item? elseItem = null)
     {
         var pre = new List<CStmt>();
-        var walks = new List<(CExpr? Slice, CType.Slice? Type, int? ElemBits, CExpr? Start)>(objects.Count);
+        var walks = new List<(CExpr? Slice, CType.Slice? Type, int? ElemBits, CExpr? Start, bool IsArrayValue)>(objects.Count);
+        // The arrays the loop reads by value. Whether each is bound in place or as a copy is known once the body is lowered.
+        var arrayReads = new List<(List<CStmt> Into, CExpr Array, CType.Array Type, Func<CExpr, CStmt> Bind)>();
+        Seq ReadArray(CExpr array, CType.Array type, Func<CExpr, CStmt> bind)
+        {
+            var into = new List<CStmt>();
+            arrayReads.Add((into, array, type, bind));
+            return new Seq(into);
+        }
         CExpr? len = null;
         CExpr? rangeEnd = null;
         using var symbolScope = EnterSymbolScope();
@@ -832,7 +842,7 @@ internal sealed partial class ZigLowering
                     }
                     len ??= new Binary(BinOp.Sub, end, start) { Type = CType.ULong };
                 }
-                walks.Add((null, null, null, start));
+                walks.Add((null, null, null, start, false));
                 continue;
             }
             var value = LowerExpr(obj.Expr);
@@ -840,8 +850,17 @@ internal sealed partial class ZigLowering
             {
                 return LowerTupleFor(value, tuple, captures[k].Name, captures[k].ByRef, tupleIndex, bodyItem, elseItem);
             }
-            // `for (&arr, 0..) |*e, i|` (std.simd.iota) / `for (arr) |x|`: an array, or the address of one, is walked
-            // as a slice over it, so a by-reference capture writes the array's elements.
+            var elemBits = captures[k].ByRef ? null : DeclaredElemBitsOfValue(obj.Expr);
+            if (value.Type.Unqualified is CType.Array arrayType && !captures[k].ByRef)
+            {
+                var sliceType = new CType.Slice(arrayType.Element);
+                var walk = _symbols.Declare(new Symbol { Name = "__s", Kind = SymKind.Var, Type = sliceType });
+                pre.Add(ReadArray(value, arrayType, array => new DeclStmt(new List<LocalDecl> { new(walk, CoerceToSlice(array, sliceType)) })));
+                walks.Add((new VarRef(walk) { Type = sliceType, IsLValue = true }, sliceType, elemBits, null, true));
+                continue;
+            }
+            // `for (&arr, 0..) |*e, i|` (std.simd.iota): the address of an array is walked as a slice over it, so a
+            // by-reference capture writes the array's elements.
             var walkedElem = value.Type.Unqualified switch
             {
                 CType.Array arr => arr.Element,
@@ -854,7 +873,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     $"zig `for`: each object must be a slice, an array or a range; got {value.Type.Describe()}");
             }
-            walks.Add((Once(value, "__s"), slc, captures[k].ByRef ? null : DeclaredElemBitsOfValue(obj.Expr), null));
+            walks.Add((Once(value, "__s"), slc, elemBits, null, false));
         }
         // The first slice's length wins over a bounded range's: it is the object zig checks the others against.
         if (walks.FirstOrDefault(w => w.Slice is not null) is { Slice: { } firstSlice })
@@ -886,7 +905,7 @@ internal sealed partial class ZigLowering
         for (var k = 0; k < walks.Count; k++)
         {
             if (captures[k].Name == "_" || countsCapture) { continue; }
-            var (sref, st, elemBits, start) = walks[k];
+            var (sref, st, elemBits, start, isArrayValue) = walks[k];
             CType capType;
             CExpr capInit;
             if (start is not null)
@@ -907,11 +926,18 @@ internal sealed partial class ZigLowering
                 throw new System.InvalidOperationException("a multi-object `for` walk is neither a range nor a slice");
             }
             var sym = _symbols.Declare(new Symbol { Name = captures[k].Name, Kind = SymKind.Var, Type = capType });
+            _zigConstBindings.Add(sym);
             RecordValueBits(sym, start is not null ? 64 : elemBits, null);
-            bodyStmts.Add(new DeclStmt(new List<LocalDecl> { new(sym, capInit) }));
+            CStmt Capture(CExpr element) => new DeclStmt(new List<LocalDecl> { new(sym, element) });
+            // A row of a slice of arrays is a value as well; one of an array the loop walks by value cannot change.
+            bodyStmts.Add(capType.Unqualified is CType.Array row && !isArrayValue ? ReadArray(capInit, row, Capture) : Capture(capInit));
         }
         var userBody = LowerStmt(bodyItem);
         bodyStmts.Add(userBody);
+        foreach (var (into, array, type, bind) in arrayReads)
+        {
+            into.Add(bind(MayStoreTo(array, userBody) ? ArrayValueCopy(array, type, into) : array));
+        }
         symbolScope.Dispose();
         var forStmt = new For(init, natural is null ? cond : null, post, new Block(bodyStmts));
         if (elseItem is not null && natural is not null) { return WithLoopElse(pre, natural, forStmt, userBody, elseItem); }
@@ -944,7 +970,7 @@ internal sealed partial class ZigLowering
     /// does not let anyone assign to: a <c>const</c>, a parameter.</summary>
     private bool IsFixedWhileLooping(CExpr e) => _ir.ConstEval(e) is not null || Unparen(e) switch
     {
-        VarRef { Sym: var s } => _zigConstBindings.Contains(s) || s.Kind == SymKind.Param || _ir.ConstStatics.Contains(s),
+        VarRef { Sym: var s } => IsConstBinding(s),
         Cast c => IsFixedWhileLooping(c.Operand),
         _ => false,
     };

@@ -635,7 +635,14 @@ public readonly record struct SwitchLabel(CExpr? CaseExpr, CExpr? HiExpr = null)
 /// <see cref="Inits"/> non-null is the brace-initialized form
 /// (<c>stackalloc T[]{ … }</c>); otherwise <see cref="CountExpr"/> gives the
 /// dimension (<c>stackalloc T[n]</c>, C# zero-fills).</summary>
-public sealed record ArrayDecl(Symbol Sym, CType Element, CExpr? CountExpr, IReadOnlyList<CExpr>? Inits) : CStmt;
+public sealed record ArrayDecl(Symbol Sym, CType Element, CExpr? CountExpr, IReadOnlyList<CExpr>? Inits) : CStmt
+{
+    /// <summary>True for storage the function takes once per call, wherever in its body the declaration stands, and whose
+    /// elements the program writes before it reads them. A C# <c>stackalloc</c> inside a loop takes new stack on every
+    /// pass and gives none back before the function returns. The symbol's name is unique in the function, the extent is a
+    /// constant, and there is no initializer.</summary>
+    public bool OncePerCall { get; init; }
+}
 
 /// <summary>A local variable declaration with optional initializer.</summary>
 public sealed record LocalDecl(Symbol Sym, CExpr? Init);

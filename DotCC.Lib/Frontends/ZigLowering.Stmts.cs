@@ -339,8 +339,8 @@ internal sealed partial class ZigLowering
     private static bool IsArrayLvalue(CExpr e) =>
         e is VarRef or Member or DotCC.Ir.Index or CondExpr or Unary { Op: UnOp.Deref } || e is Paren p && IsArrayLvalue(p.Inner);
     /// <summary>Declare <paramref name="sym"/> as a fresh <c>[N]T</c> local and copy <paramref name="source"/>'s elements
-    /// into it.</summary>
-    private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, long count, CExpr source)
+    /// into it. With <paramref name="oncePerCall"/> the storage is the function's (<see cref="ArrayDecl.OncePerCall"/>).</summary>
+    private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, long count, CExpr source, bool oncePerCall = false)
     {
         _arrayCopySources[sym] = source;
         // A multi-dimensional array (`const plane = cube[1];` of a `[2][2][2]u8`, task #152) is one flat run: its storage
@@ -350,7 +350,7 @@ internal sealed partial class ZigLowering
         var target = new VarRef(sym) { Type = arr, IsLValue = true };
         return new Seq(new List<CStmt>
         {
-            new ArrayDecl(sym, arr.FlatElement, countLit, null),
+            new ArrayDecl(sym, arr.FlatElement, countLit, null) { OncePerCall = oncePerCall },
             new ExprStmt(ArrayElementCopy(target, source, arr, count)),
         });
     }
@@ -866,6 +866,8 @@ internal sealed partial class ZigLowering
     /// <summary>The zig bindings that are immutable, <c>const</c> locals and globals (a parameter is immutable too, and is
     /// known by its kind): a store to one, or through a pointer to one, is "cannot assign to constant" (task #95).</summary>
     private readonly HashSet<Symbol> _zigConstBindings = new();
+    /// <summary>True for a name zig lets nobody assign to: a <c>const</c>, a parameter, a by-value capture.</summary>
+    private bool IsConstBinding(Symbol s) => _zigConstBindings.Contains(s) || s.Kind == SymKind.Param || _ir.ConstStatics.Contains(s);
     /// <summary>Reject a store whose target zig cannot write (task #95): a <c>const</c> binding or parameter, a field or array
     /// element of one, or anything reached through a pointer or slice to const (<c>&amp;y</c> of a const <c>y</c> is a
     /// <c>*const T</c>). Always returns null (so it chains with <c>??</c>): a legal store lowers normally.</summary>
@@ -888,7 +890,7 @@ internal sealed partial class ZigLowering
         // `p[1] = v` with `p: *[2]u32` indexes the array `p` POINTS AT (PointedArray retypes the pointer to its array), so
         // the storage is the pointee, not the binding: a `const p` or a parameter still writes through.
         _ when PointedArrayPointee(lvalue) is { } pointee => pointee.IsConst,
-        VarRef { Sym: var s } => _zigConstBindings.Contains(s) || s.Kind == SymKind.Param || _ir.ConstStatics.Contains(s),
+        VarRef { Sym: var s } => IsConstBinding(s),
         Member { Arrow: true } m => m.Base.Type.Unqualified is CType.Pointer { Pointee.IsConst: true },
         Member m => IsConstStorage(m.Base),
         DotCC.Ir.Index ix => ix.Base.Type.Unqualified switch
