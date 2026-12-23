@@ -296,6 +296,21 @@ internal sealed partial class IrModule
         return null;
     }
 
+    /// <summary>The struct or union the member access <paramref name="m"/> reads from, or null when its base has no such
+    /// type.</summary>
+    internal static CType.Named? MemberOwner(Member m)
+    {
+        var owner = m.Arrow
+            ? m.Base.Type.Unqualified switch
+            {
+                CType.Pointer p => p.Pointee,
+                CType.Array a => a.Element,
+                var other => other,
+            }
+            : m.Base is VarRef { Sym.Type: var symType } && symType.Unqualified is CType.Named ? symType : m.Base.Type;
+        return owner.Unqualified as CType.Named;
+    }
+
     /// <summary>Every field's place in <paramref name="structName"/>, laid out as
     /// <see cref="LayoutAggregate"/> sizes it: a struct's fields in order, each aligned (none
     /// when packed), consecutive bit-fields sharing a unit of their type's size while they

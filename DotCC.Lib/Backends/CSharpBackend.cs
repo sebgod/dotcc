@@ -628,21 +628,57 @@ internal sealed partial class CSharpBackend
         var fid = DotCC.EmitHelpers.Id(f.Name);
         var (ut, ub) = BitStorage(unitBytes);         // unsigned backing type + its bit width
         var w = f.BitWidth!.Value;
-        var signed = IsSignedBitField(f.Type);
         var mw = ub <= 32 ? 32 : 64;                  // shift math is done in int/long (C# promotes < int)
         var mtU = mw == 32 ? "uint" : "ulong";
-        var mtS = mw == 32 ? "int" : "long";
         var unitAll = ub >= 64 ? ulong.MaxValue : (1UL << ub) - 1;
         var mask = w >= 64 ? ulong.MaxValue : (1UL << w) - 1;
         var clear = unitAll & ~((mask << off) & unitAll);
         var maskLit = mask.ToString(inv) + (mw == 32 ? "u" : "UL");
         var clearLit = LitForUnit(clear, unitBytes);
-        var extract = $"(({mtU})({unit} >> {off}) & {maskLit})";
-        var get = signed
-            ? $"({bt})((({mtS}){extract} << {mw - w}) >> {mw - w})"   // arithmetic shift sign-extends
-            : $"({bt})({extract})";
+        var get = BitFieldValue(f, w, $"{unit} >> {off}");
         var set = $"{unit} = ({ut})(({unit} & {clearLit}) | (({ut})((({mtU})value & {maskLit}) << {off})));";
         return $"    public {bt} {fid} {{ get => {get}; set => {set} }}\n";
+    }
+
+    /// <summary>The value the bit-field <paramref name="f"/>, <paramref name="width"/> bits wide, holds when its bits are the
+    /// low ones of the integer expression <paramref name="bits"/>, in the field's declared type: masked to the width and,
+    /// for a signed field, sign-extended from its top bit.</summary>
+    private string BitFieldValue(StructField f, int width, string bits)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var type = Cs(f.Type);
+        var wide = BitUnitBytes(f.Type) == 8;         // the math is done in int or long, as in BitFieldAccessor
+        var mask = width >= 64 ? ulong.MaxValue : (1UL << width) - 1;
+        var low = $"(({(wide ? "ulong" : "uint")})({bits}) & {mask.ToString(inv)}{(wide ? "UL" : "u")})";
+        if (!IsSignedBitField(f.Type)) { return $"({type})({low})"; }
+        var shift = (wide ? 64 : 32) - width;
+        return $"({type})((({(wide ? "long" : "int")}){low} << {shift}) >> {shift})";   // arithmetic shift sign-extends
+    }
+
+    /// <summary>The bit-field that <paramref name="e"/> stores into when its C# value is not the field's: an assignment, or a
+    /// prefix <c>++</c> / <c>--</c>. C# gives such an expression the value handed to the accessor, before the setter cuts
+    /// it to the field's width, where C gives the value the field then holds (C11 6.5.16p3). Null for any other expression,
+    /// and for a field that cuts nothing: one as wide as its type, or a <c>_Bool</c>, which is 0 or 1 already.</summary>
+    private (StructField Field, int Width)? CutByStore(CExpr e)
+    {
+        var target = e switch
+        {
+            Assign a => a.Target,
+            Unary { Op: UnOp.PreInc or UnOp.PreDec } u => u.Operand,
+            _ => null,
+        };
+        while (target is Paren p) { target = p.Inner; }
+        if (target is not Member m || IrModule.MemberOwner(m) is not { } owner || _module?.StructFieldsOf(owner.Name) is not { } fields)
+        {
+            return null;
+        }
+        foreach (var f in fields)
+        {
+            if (f.Name != m.Field) { continue; }
+            return f.BitWidth is { } width && width < f.Type.SizeOf * 8 && f.Type.Unqualified is not CType.Prim { Name: "_Bool" }
+                ? (f, width) : null;
+        }
+        return null;
     }
 
     /// <summary>Format an unsigned bit-mask literal in the right C# form for a unit's
@@ -1116,14 +1152,14 @@ internal sealed partial class CSharpBackend
                     // A for-init that declares no automatic object (a `static` local's
                     // storage is a DotCcGlobals field) leaves the clause empty.
                     DeclStmt { Decls.Count: > 0 } d => DeclInline(d),
-                    ExprStmt e => Expr(e.Expr),
+                    ExprStmt e => Effect(e.Expr),
                     _ => "",
                 };
                 // zig's `while (true) : (i -= 1)` (std.mem.findLastLinear) has no condition to spell, so C# sees the loop
                 // never falls out, as a bare `while (true)` does (CS0161 otherwise).
                 var forDelegatesMark = _commaDelegates;
                 var cond = fr.Cond is null or LitBool { Value: true } ? "" : Truth(fr.Cond).Text;
-                var post = fr.Post is null ? "" : Expr(fr.Post);
+                var post = fr.Post is null ? "" : Effect(fr.Post);
                 if (fr.Cond is { } forCond && _commaDelegates > forDelegatesMark)
                 {
                     // As for while: the condition's statements open each iteration's block; a
@@ -2252,6 +2288,15 @@ internal sealed partial class CSharpBackend
     /// no outer parens.</summary>
     private string Expr(CExpr e) => Render(e).Text;
 
+    /// <summary>Render an expression that stands for its effect, its value unread: a statement, or an operand of a
+    /// <c>for</c> header's comma list. C# takes neither in parentheses.</summary>
+    private string Effect(CExpr e) => PeelDiscard(e) switch
+    {
+        CommaSeq cs => string.Join(", ", cs.Items.Select(Effect)),
+        var store when CutByStore(store) is not null => RenderNode(store).Text,
+        var other => Sub(other, PAssign),
+    };
+
     /// <summary>Render <paramref name="e"/> as a sub-expression that must bind at
     /// least as tightly as <paramref name="minPrec"/>; wrap it in parens only when
     /// it doesn't.</summary>
@@ -2264,7 +2309,13 @@ internal sealed partial class CSharpBackend
     /// <summary>Render an expression to (text, precedence-of-result). The text
     /// carries NO redundant outer parens; callers add them via <see cref="Sub"/>
     /// when their context needs them.</summary>
-    private (string Text, int Prec) Render(CExpr e)
+    private (string Text, int Prec) Render(CExpr e) => CutByStore(e) is var (field, width)
+        ? (BitFieldValue(field, width, RenderNode(e).Text), PUnary)
+        : RenderNode(e);
+
+    /// <summary><see cref="Render"/> without the cut a store to a bit-field makes (<see cref="CutByStore"/>): the C#
+    /// expression that makes the store.</summary>
+    private (string Text, int Prec) RenderNode(CExpr e)
     {
         switch (e)
         {
@@ -2787,7 +2838,7 @@ internal sealed partial class CSharpBackend
                 }
             // C's volatile compound assignment is a fenced read, the step, and a fenced write.
             case Assign { CompoundOp: { } wop } a when a.Target.Type.IsVolatile || !IsCSharpCompound(a, wop):
-                return Render(WrittenOut(a, wop));
+                return RenderNode(WrittenOut(a, wop));
             case Assign a when a.Target.Type.IsVolatile:
                 {
                     // A volatile lvalue stores through Volatile.Write(ref lv, …).
@@ -2877,7 +2928,7 @@ internal sealed partial class CSharpBackend
         if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && u.Operand.Type.IsVolatile)
         {
             var one = new LitInt("1", 1) { Type = CType.Int };
-            return Render(new Assign(u.Op is UnOp.PreInc or UnOp.PostInc ? BinOp.Add : BinOp.Sub, u.Operand, one) { Type = u.Operand.Type, Pos = u.Pos });
+            return RenderNode(new Assign(u.Op is UnOp.PreInc or UnOp.PostInc ? BinOp.Add : BinOp.Sub, u.Operand, one) { Type = u.Operand.Type, Pos = u.Pos });
         }
         switch (u.Op)
         {
@@ -3696,7 +3747,7 @@ internal sealed partial class CSharpBackend
         {
             return $"if ({Truth(ct.Cond).Text}) {{ {RenderStmtExpr(ct.Then)}; }} else {{ {RenderStmtExpr(ct.Else)}; }}";
         }
-        return IsStmtExpr(e) ? Expr(e) : $"_ = {Sub(e, PAssign)}";
+        return IsStmtExpr(e) ? Effect(e) : $"_ = {Sub(e, PAssign)}";
     }
 
     /// <summary>An expression whose value is discarded, without the parentheses and

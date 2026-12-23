@@ -655,6 +655,28 @@ public sealed partial class CompilerTests
         finally { File.Delete(src); }
     }
 
+    [Theory]
+    [InlineData("int r = (s.a = 77);", "int r = (int)((uint)(((uint)(s.a = 77) & 31u)));")]
+    [InlineData("int r = (s.a += 40u);", "int r = (int)((uint)(((uint)(s.a += 40u) & 31u)));")]
+    [InlineData("int r = ++s.d;", "int r = (int)(((int)((uint)(++s.d) & 15u) << 28) >> 28);")]
+    // The old value is the field's already, and so is a _Bool or a value of a field as wide as its type.
+    [InlineData("int r = s.d++;", "int r = s.d++;")]
+    [InlineData("unsigned r = (s.full = 7u);", "uint r = s.full = 7u;")]
+    // Nobody reads the value.
+    [InlineData("s.a = 77; (void)(++s.d);", "s.a = 77;")]
+    [InlineData("for (s.a = 0; s.d; s.d--, (++s.a)) ;", "for (s.a = 0; s.d != 0; s.d--, ++s.a)")]
+    public void Bitfield_assignment_has_the_value_the_field_then_holds(string statement, string expected)
+    {
+        // C11 6.5.16p3 (GH #451). C# yields what it hands the property, before the setter cuts it.
+        var src = WriteTemp($$"""
+            struct S { int d : 4; unsigned a : 5; unsigned full : 32; };
+            void f(struct S s) { {{statement}} }
+            int main() { return 0; }
+            """);
+        try { Compiler.EmitCSharp(new[] { src }).ShouldContain(expected); }
+        finally { File.Delete(src); }
+    }
+
     [Fact]
     public void Bitfield_declarator_lists_pack_like_separate_declarations()
     {

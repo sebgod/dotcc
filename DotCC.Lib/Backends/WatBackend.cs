@@ -5836,22 +5836,8 @@ internal sealed partial class WatBackend
         Unit.FieldPlaceOf(MemberOwner(m), m.Field) is { Field.IsBitField: true } place ? place : null;
 
     /// <summary>The struct or union a member access reads from.</summary>
-    private string MemberOwner(Member m)
-    {
-        var owner = m.Arrow
-            ? m.Base.Type.Unqualified switch
-            {
-                CType.Pointer p => p.Pointee,
-                CType.Array a => a.Element,
-                var other => other,
-            }
-            : m.Base is VarRef { Sym.Type: var symType } && symType.Unqualified is CType.Named ? symType : m.Base.Type;
-        if (owner.Unqualified is not CType.Named n)
-        {
-            throw new IrUnsupportedException($"the wat target cannot take member '{m.Field}' of a {owner.Describe()}");
-        }
-        return n.Name;
-    }
+    private static string MemberOwner(Member m) => IrModule.MemberOwner(m)?.Name
+        ?? throw new IrUnsupportedException($"the wat target cannot take member '{m.Field}' of a {m.Base.Type.Describe()}");
 
     /// <summary>The unsigned integer type a bit-field's storage unit is read and written as.</summary>
     private static CType BitUnitType(IrModule.FieldPlace place) => place.UnitBytes switch
