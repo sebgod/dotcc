@@ -8065,6 +8065,107 @@ public sealed class ZigOracleTests
             "    std.debug.print(\"{d} {d} {d} {d}\\n\", .{ e, calls, f, g });\n" +
             "}\n", 0,
             "3 3 1 4 9\n30 2 50 3" },
+        // A `break` or `continue` after a `defer` is found by everything that asks where a loop's jumps go (GH #407): the else of a
+        // loop, an unrolled loop, a labeled loop and a switch prong.
+        new object[] { "jumps_after_a_defer",
+            "const std = @import(\"std\");\n" +
+            "\n" +
+            "var log: u32 = 0;\n" +
+            "fn note() void {\n" +
+            "    log += 1;\n" +
+            "}\n" +
+            "\n" +
+            "fn whileElse(n: u32) u32 {\n" +
+            "    log = 0;\n" +
+            "    var i: u32 = 0;\n" +
+            "    while (i < 3) : (i += 1) {\n" +
+            "        defer note();\n" +
+            "        if (i == n) break;\n" +
+            "    } else {\n" +
+            "        log += 100;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "fn forElse(n: u32) u32 {\n" +
+            "    log = 0;\n" +
+            "    for ([_]u32{ 1, 2, 3 }) |x| {\n" +
+            "        if (x == 1) continue;\n" +
+            "        defer note();\n" +
+            "        if (x == n) break;\n" +
+            "    } else {\n" +
+            "        log += 100;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "fn unrolled(n: u32) u32 {\n" +
+            "    log = 0;\n" +
+            "    inline for (0..3) |x| {\n" +
+            "        defer note();\n" +
+            "        if (x == n) break;\n" +
+            "        log += 10;\n" +
+            "    }\n" +
+            "    inline for (0..3) |x| {\n" +
+            "        defer note();\n" +
+            "        if (x == 1) continue;\n" +
+            "        log += 100;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "fn unrolledWhile() u32 {\n" +
+            "    log = 0;\n" +
+            "    comptime var i = 0;\n" +
+            "    inline while (i < 5) : (i += 1) {\n" +
+            "        defer note();\n" +
+            "        log += 10;\n" +
+            "        if (i == 1) break;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "fn labeled(n: u32) u32 {\n" +
+            "    log = 0;\n" +
+            "    outer: while (true) {\n" +
+            "        defer log += 1000;\n" +
+            "        var j: u32 = 0;\n" +
+            "        while (j < 4) : (j += 1) {\n" +
+            "            defer note();\n" +
+            "            if (j == n) break :outer;\n" +
+            "        } else {\n" +
+            "            log += 100;\n" +
+            "        }\n" +
+            "        break;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "fn prong(n: u32) u32 {\n" +
+            "    log = 0;\n" +
+            "    var i: u32 = 0;\n" +
+            "    while (i < 4) : (i += 1) {\n" +
+            "        switch (i) {\n" +
+            "            0 => {\n" +
+            "                defer note();\n" +
+            "                continue;\n" +
+            "            },\n" +
+            "            1 => {\n" +
+            "                defer note();\n" +
+            "                if (n == 1) break;\n" +
+            "            },\n" +
+            "            else => log += 10,\n" +
+            "        }\n" +
+            "        log += 100;\n" +
+            "    } else {\n" +
+            "        log += 1000;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "\n" +
+            "pub fn main() void {\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ whileElse(1), whileElse(9) });\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ forElse(2), forElse(9) });\n" +
+            "    std.debug.print(\"{d} {d} {d}\\n\", .{ unrolled(1), unrolled(9), unrolledWhile() });\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ labeled(1), labeled(9) });\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ prong(1), prong(2) });\n" +
+            "}\n", 0,
+            "2 103\n1 102\n215 236 22\n1002 1104\n2 1322" },
         // A size needed as a constant comes from the layout model for every type (GH #384).
         new object[] { "constant_sizes",
             "const std = @import(\"std\");\n" +

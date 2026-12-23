@@ -306,6 +306,7 @@ internal sealed partial class ZigLowering
                     case Seq q: return new Seq(q.Stmts.Select(Retarget).ToList());
                     case If i: return new If(i.Cond, Retarget(i.Then), i.Else is { } e ? Retarget(e) : null);
                     case Labeled l: return new Labeled(l.Name, Retarget(l.Body));
+                    case DeferGuard g: return g with { Body = Retarget(g.Body) };
                     default: return s;
                 }
             }
@@ -333,6 +334,7 @@ internal sealed partial class ZigLowering
             Break => true,
             Block b => b.Stmts.Count > 0 && AlwaysBreaks(b.Stmts[^1]),
             Seq q => q.Stmts.Count > 0 && AlwaysBreaks(q.Stmts[^1]),
+            DeferGuard g => AlwaysBreaks(g.Body),
             _ => false,
         };
     }
