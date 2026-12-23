@@ -1,6 +1,8 @@
 #nullable enable
 
+using System;
 using System.IO;
+using System.Linq;
 using DotCC;
 using Shouldly;
 using Xunit;
@@ -25,6 +27,52 @@ public sealed class WatBackendTests
         File.WriteAllText(path, body);
         try { return Compiler.EmitWat(new[] { path }); }
         finally { File.Delete(path); }
+    }
+
+    /// <summary>The body of the emitted function <paramref name="name"/>, one instruction per
+    /// line without indentation.</summary>
+    private static string Body(string wat, string name)
+    {
+        var start = wat.IndexOf($"(func ${name} ", StringComparison.Ordinal);
+        start.ShouldBeGreaterThan(-1, $"no function ${name} in the module");
+        var end = wat.IndexOf("\n  (func ", start, StringComparison.Ordinal);
+        return string.Join('\n', wat[start..(end < 0 ? wat.Length : end)].Split('\n').Select(l => l.Trim()));
+    }
+
+    [Theory]
+    [InlineData("int", "unsigned", "i32.shr_s")]
+    [InlineData("int", "unsigned long long", "i32.shr_s")]
+    [InlineData("long long", "unsigned", "i64.shr_s")]
+    [InlineData("signed char", "unsigned", "i32.shr_s")]
+    [InlineData("unsigned", "int", "i32.shr_u")]
+    public void A_compound_shift_takes_the_type_of_its_left_operand(string left, string count, string shift)
+    {
+        // As `x >> n` does (C11 6.5.7p3): the count takes no part, so an unsigned one leaves a
+        // signed shift arithmetic (GH #420).
+        foreach (var step in new[] { "x >>= n;", "x = x >> n;", "s.m >>= n;" })
+        {
+            var wat = Wat($"struct S {{ {left} m; }} s;\nint f({left} x, {count} n) {{ {step} return (int)x; }}\nint main(void) {{ return f(1, 1); }}");
+            var body = Body(wat, "f");
+            body.ShouldContain(shift);
+            body.ShouldNotContain(shift.EndsWith('s') ? shift[..^1] + "u" : shift[..^1] + "s");
+        }
+    }
+
+    [Theory]
+    [InlineData("unsigned char", "i32.const 255\ni32.and")]
+    [InlineData("signed char", "i32.extend8_s")]
+    [InlineData("short", "i32.extend16_s")]
+    [InlineData("unsigned short", "i32.const 65535\ni32.and")]
+    [InlineData("_Bool", "i32.const 0\ni32.ne")]
+    public void An_increment_stores_and_yields_a_value_of_the_operands_type(string type, string narrowed)
+    {
+        // `++x` is `x += 1`, which converts the sum to the type of x (GH #420). A local and an
+        // object in memory step the same way.
+        foreach (var step in new[] { "++x", "x++", "++*p", "(*p)++" })
+        {
+            var wat = Wat($"int f({type} x, {type} *p) {{ return {step}; }}\nint main(void) {{ {type} v = 1; return f(v, &v); }}");
+            Body(wat, "f").ShouldContain("i32.const 1\ni32.add\n" + narrowed);
+        }
     }
 
     /// <summary>Emit wat for a Zig translation unit (the <c>.zig</c> extension routes

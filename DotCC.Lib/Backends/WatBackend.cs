@@ -2998,33 +2998,20 @@ internal sealed partial class WatBackend
 
     /// <summary><c>++</c>/<c>--</c>. On a fast local it read-modify-writes the local;
     /// on a memory lvalue (frame scalar, <c>*p</c>, <c>a[i]</c>) it goes through the
-    /// address. A pointer steps by its pointee size.</summary>
+    /// address. The new value is <see cref="EmitStepByOne"/>'s.</summary>
     private void EmitIncDec(Unary u)
     {
-        var t = u.Operand.Type.Unqualified;
-        var vt = ValType(u.Operand.Type);
-        var op = u.Op is UnOp.PreInc or UnOp.PostInc ? "add" : "sub";
-        var step = t is CType.Pointer or CType.Array ? WasmSizeOf(ElementType(t)) : 1;
+        // Parentheses around the operand change nothing, as around an assignment's target.
+        while (u.Operand is Paren inner) { u = u with { Operand = inner.Inner }; }
         var post = u.Op is UnOp.PostInc or UnOp.PostDec;
 
         if (u.Operand is VarRef vr && !vr.Sym.IsGlobal && !_frame.ContainsKey(vr.Sym))
         {
             var name = LocalName(vr.Sym);
-            if (post)
-            {
-                Line($"local.get ${name}");
-                Line($"local.get ${name}");
-                Line($"{vt}.const {step}");
-                Line($"{vt}.{op}");
-                Line($"local.set ${name}");
-            }
-            else
-            {
-                Line($"local.get ${name}");
-                Line($"{vt}.const {step}");
-                Line($"{vt}.{op}");
-                Line($"local.tee ${name}");
-            }
+            if (post) { Line($"local.get ${name}"); }
+            Line($"local.get ${name}");
+            EmitStepByOne(u.Op, vr.Type);
+            Line($"{(post ? "local.set" : "local.tee")} ${name}");
             return;
         }
 
@@ -3044,8 +3031,7 @@ internal sealed partial class WatBackend
         Line($"local.set {valScratch}");   // keep it
         Line($"local.get {addr}");
         Line($"local.get {valScratch}");
-        Line($"{vt}.const {step}");
-        Line($"{vt}.{op}");                 // new value
+        EmitStepByOne(u.Op, u.Operand.Type);   // new value
         if (!post) { Line($"local.tee {valScratch}"); }   // pre: result is the new value
         Line(StoreInstr(u.Operand.Type));
         Line($"local.get {valScratch}");    // post: old; pre: new (tee'd above)
@@ -3083,34 +3069,28 @@ internal sealed partial class WatBackend
             return;
         }
 
-        // A shift is the exception to the usual-arithmetic rule: its result type is the
-        // PROMOTED LEFT operand's type (the right operand doesn't take part — C99
-        // 6.5.7), which the IR already recorded as b.Type. wasm requires both operands
-        // of shl/shr to share a type, so the count is coerced to the left's width too
-        // (its value is taken mod the width, so the coercion is value-preserving for
-        // any in-range count).
-        if (b.Op is BinOp.Shl or BinOp.Shr)
-        {
-            var resT = b.Type.Unqualified;
-            EmitExpr(b.Left);
-            EmitConvert(b.Left.Type, resT);
-            EmitExpr(b.Right);
-            EmitConvert(b.Right.Type, resT);
-            Line(IntBinOp(b.Op, resT));
-            return;
-        }
-
-        // Every other arithmetic / relational op: both operands take the usual
-        // arithmetic conversions to a common type first (the IR records each operand's
-        // own type but does NOT pre-insert the coercion). Converting here is what makes
-        // mixed-width integer ops (int + long) and any float op (double + int)
-        // type-check on the wasm stack.
-        var common = CType.UsualArithmetic(b.Left.Type, b.Right.Type);
         EmitExpr(b.Left);
-        EmitConvert(b.Left.Type, common);
-        EmitExpr(b.Right);
-        EmitConvert(b.Right.Type, common);
-        Line(ArithBinOp(b.Op, common));
+        EmitOperator(b.Op, b.Left.Type, () => EmitExpr(b.Right), b.Right.Type);
+    }
+
+    /// <summary>With the left operand of an arithmetic or relational operator (of type
+    /// <paramref name="left"/>) on the stack, push the right one with
+    /// <paramref name="pushRight"/> and apply the operator, each operand converted as C has it.
+    /// The one place that decides this, for <c>x OP y</c>, <c>x OP= y</c> and <c>++x</c> alike.
+    /// Returns the type the operator computes in.
+    /// <para>The usual arithmetic conversions take both operands to a common type; the IR records
+    /// each operand's own type but does not insert the conversion, and wasm type-checks only with
+    /// it (int + long, double + int). A shift is the exception: it computes in the promoted type
+    /// of its left operand alone (C11 6.5.7p3). wasm wants the count in that type too, which keeps
+    /// the value of any count in range.</para></summary>
+    private CType EmitOperator(BinOp op, CType left, Action pushRight, CType right)
+    {
+        var common = (op is BinOp.Shl or BinOp.Shr ? CType.IntegerPromote(left) : CType.UsualArithmetic(left, right)).Unqualified;
+        EmitConvert(left, common);
+        pushRight();
+        EmitConvert(right, common);
+        Line(ArithBinOp(op, common));
+        return common;
     }
 
     /// <summary>Pointer +/- integer (scaled by the pointee size), pointer - pointer
@@ -3163,19 +3143,16 @@ internal sealed partial class WatBackend
         // that copy (CPython's merge_lo `ssa = ms->a;`), it does not point it elsewhere.
         if (a.Target is VarRef vr && !vr.Sym.IsGlobal && !_frame.ContainsKey(vr.Sym) && !IsAggregate(vr.Type))
         {
-            CType produced;
             if (a.CompoundOp is { } cop)
             {
                 Line($"local.get ${LocalName(vr.Sym)}");
                 EmitCompoundStep(cop, vr.Type, a.Value);
-                produced = vr.Type;
             }
             else
             {
                 EmitExpr(a.Value);
-                produced = a.Value.Type;
+                EmitConvert(a.Value.Type, vr.Type);
             }
-            EmitConvert(produced, vr.Type);
             Line($"local.tee ${LocalName(vr.Sym)}");
             return;
         }
@@ -3246,7 +3223,8 @@ internal sealed partial class WatBackend
     /// <summary>With a compound assignment's target value (of type <paramref name="target"/>) on
     /// the stack, leave <c>target OP value</c> as the target's type: a pointer stepped by
     /// <paramref name="value"/> elements for <c>+=</c>/<c>-=</c> (6.5.16.2, so <c>p += n</c> is
-    /// <c>p + n</c>), any other operand pair under the usual arithmetic conversions.</summary>
+    /// <c>p + n</c>), any other pair as the plain operator computes it
+    /// (<see cref="EmitOperator"/>).</summary>
     private void EmitCompoundStep(BinOp op, CType target, CExpr value)
     {
         if (target.Unqualified is CType.Pointer && op is BinOp.Add or BinOp.Sub)
@@ -3255,12 +3233,24 @@ internal sealed partial class WatBackend
             Line(op == BinOp.Add ? "i32.add" : "i32.sub");
             return;
         }
-        var common = CType.UsualArithmetic(target, value.Type);
-        EmitConvert(target, common);
-        EmitExpr(value);
-        EmitConvert(value.Type, common);
-        Line(ArithBinOp(op, common));
-        EmitConvert(common, target);
+        EmitConvert(EmitOperator(op, target, () => EmitExpr(value), value.Type), target);
+    }
+
+    /// <summary>With the value of <c>++</c>'s or <c>--</c>'s operand (of type
+    /// <paramref name="target"/>) on the stack, leave the value it stores: a pointer stepped by
+    /// one element, anything else what <c>x += 1</c> or <c>x -= 1</c> stores (C11 6.5.3.1p2), so
+    /// a <c>char</c> wraps and a <c>_Bool</c> stays 0 or 1.</summary>
+    private void EmitStepByOne(UnOp step, CType target)
+    {
+        var op = step is UnOp.PreInc or UnOp.PostInc ? BinOp.Add : BinOp.Sub;
+        if (target.Unqualified is CType.Pointer or CType.Array)
+        {
+            Line($"i32.const {WasmSizeOf(ElementType(target))}");
+            Line(op == BinOp.Add ? "i32.add" : "i32.sub");
+            return;
+        }
+        var one = CType.IntegerPromote(target).Unqualified;
+        EmitConvert(EmitOperator(op, target, () => Line($"{ValType(one)}.const 1"), one), target);
     }
 
     private void EmitCast(Cast c)
@@ -5944,18 +5934,12 @@ internal sealed partial class WatBackend
         {
             old = AcquireScratch(fieldType);
             Line($"local.tee {old}");
-            Line($"{ValType(fieldType)}.const 1");
-            Line($"{ValType(fieldType)}.{(step is UnOp.PreInc or UnOp.PostInc ? "add" : "sub")}");
+            EmitStepByOne(step, fieldType);
             EmitConvert(fieldType, unit);
         }
         else if (op is { } bop && rhs is not null)
         {
-            var common = CType.UsualArithmetic(fieldType, rhs.Type);
-            EmitConvert(fieldType, common);
-            EmitExpr(rhs);
-            EmitConvert(rhs.Type, common);
-            Line(ArithBinOp(bop, common));
-            EmitConvert(common, fieldType);
+            EmitCompoundStep(bop, fieldType, rhs);
             EmitConvert(fieldType, unit);
         }
         else if (rhs is not null)
