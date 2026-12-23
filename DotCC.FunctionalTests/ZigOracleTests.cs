@@ -8614,6 +8614,85 @@ public sealed class ZigOracleTests
             "    walked();\n" +
             "}\n", 0,
             "40 7\n40 2 3\n40 7 40 7 6\n105420 6\n5\n101 2\n20" },
+        // A container-level `var` takes every type and initializer a top-level one does: an `undefined` array, nested or with a
+        // sentinel, a labeled block, a call, and in an instance of a generic its parameters (GH #405).
+        new object[] { "container_var_globals",
+            "const std = @import(\"std\");\n" +
+            "var top: [3][2]u16 = undefined;\n" +
+            "const P = struct { x: u32, y: u32 = 5 };\n" +
+            "const E = enum { a, b };\n" +
+            "fn mk(comptime n: u32) [3]u32 {\n" +
+            "    var r: [3]u32 = undefined;\n" +
+            "    for (&r, 0..) |*e, i| e.* = @as(u32, @intCast(i)) * n;\n" +
+            "    return r;\n" +
+            "}\n" +
+            "const C = struct {\n" +
+            "    const n = 3;\n" +
+            "    var grid: [n][2]u16 = undefined;\n" +
+            "    var sent: [4:0]u8 = undefined;\n" +
+            "    var lit: [3:0]u8 = .{ 'a', 'b', 'c' };\n" +
+            "    var lits: [n]u32 = .{ 1, 2, 3 };\n" +
+            "    var ps: [2]P = undefined;\n" +
+            "    var p: P = undefined;\n" +
+            "    var pd: P = .{ .x = 4 };\n" +
+            "    var v: u32 = undefined;\n" +
+            "    var opt: ?u32 = null;\n" +
+            "    var e: E = .b;\n" +
+            "    var tbl = blk: {\n" +
+            "        var t: [4]u32 = undefined;\n" +
+            "        for (&t, 0..) |*q, i| q.* = @as(u32, @intCast(i * i));\n" +
+            "        break :blk t;\n" +
+            "    };\n" +
+            "    var called = mk(7);\n" +
+            "    var name: []const u8 = \"hey\";\n" +
+            "    var sum: u32 = blk: {\n" +
+            "        var s: u32 = 0;\n" +
+            "        for (0..5) |i| s += @intCast(i);\n" +
+            "        break :blk s;\n" +
+            "    };\n" +
+            "    const Inner = struct {\n" +
+            "        var deep: [2]i64 = undefined;\n" +
+            "    };\n" +
+            "    fn fill() void {\n" +
+            "        for (&grid, 0..) |*row, i| {\n" +
+            "            row[0] = @intCast(i);\n" +
+            "            row[1] = @intCast(i * 10);\n" +
+            "        }\n" +
+            "    }\n" +
+            "};\n" +
+            "fn G(comptime T: type, comptime k: usize) type {\n" +
+            "    return struct {\n" +
+            "        var store: [k]T = undefined;\n" +
+            "        var last: T = undefined;\n" +
+            "        fn put(i: usize, v: T) void {\n" +
+            "            store[i] = v;\n" +
+            "            last = v;\n" +
+            "        }\n" +
+            "    };\n" +
+            "}\n" +
+            "pub fn main() void {\n" +
+            "    top[1][1] = 4;\n" +
+            "    std.debug.print(\"{d}\\n\", .{top[1][1]});\n" +
+            "    C.fill();\n" +
+            "    std.debug.print(\"{d} {d} {d}\\n\", .{ C.grid[2][1], C.grid[1][0], C.grid.len });\n" +
+            "    C.sent[0] = 'x';\n" +
+            "    std.debug.print(\"{d} {c}\\n\", .{ C.sent.len, C.sent[0] });\n" +
+            "    std.debug.print(\"{s} {d} {d}\\n\", .{ C.lit[0..], C.lit[3], C.lits[2] });\n" +
+            "    C.ps[1] = .{ .x = 8 };\n" +
+            "    C.p = .{ .x = 1, .y = 2 };\n" +
+            "    C.v = 6;\n" +
+            "    std.debug.print(\"{d} {d} {d} {d} {d}\\n\", .{ C.ps[1].x, C.ps[1].y, C.p.y, C.pd.y, C.v });\n" +
+            "    C.tbl[0] = 50;\n" +
+            "    std.debug.print(\"{d} {d} {d} {s} {d}\\n\", .{ C.tbl[0], C.tbl[3], C.called[2], C.name, C.sum });\n" +
+            "    C.opt = 3;\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ C.opt.?, @intFromEnum(C.e) });\n" +
+            "    const A = G(u16, 3);\n" +
+            "    const B = G(i32, 2);\n" +
+            "    A.put(2, 700);\n" +
+            "    B.put(1, -3);\n" +
+            "    std.debug.print(\"{d} {d} {d} {d}\\n\", .{ A.store[2], A.last, B.store[1], B.store.len });\n" +
+            "}\n", 0,
+            "4\n20 1 3\n4 x\nabc 0 3\n8 5 2 5 6\n50 9 14 hey 10\n3 1\n700 700 -3 2" },
         // Value loops over a range, several objects and a capture `while` (std's Io/Dispatch.zig, crypto/bcrypt.zig,
         // heap/ArenaAllocator.zig), with an `else` that never completes (`return`, a `{ … }` block) or yields a value.
         new object[] { "range_multi_capture_value_loops",

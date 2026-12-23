@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using Shouldly;
 using Xunit;
 
@@ -1789,6 +1790,50 @@ public sealed class ZigFrontendTests
         cs.ShouldContain("Counter_total = 0");   // the namespaced var → a mangled global field
         cs.ShouldContain("Counter_total =");     // `Counter.total = …` writes the global
         cs.ShouldContain("int n;");              // the instance field stays a real struct member
+    }
+
+    [Fact]
+    public void A_container_var_is_lowered_as_a_top_level_one()
+    {
+        // The same declarations at the top level and in a container give the same stores (GH #405).
+        const string vars =
+            "    var bytes: [4]u8 = undefined;\n" +
+            "    var grid: [3][2]u16 = undefined;\n" +
+            "    var text: [3:0]u8 = .{ 'a', 'b', 'c' };\n" +
+            "    var table = blk: { var t: [2]u32 = undefined; t[0] = 5; t[1] = 6; break :blk t; };\n";
+        const string use = "bytes[1] = 7; {0}grid[2][1] = 8; return {0}bytes[1] + @as(u8, @intCast({0}grid[2][1])) + {0}text[0] + @as(u8, @intCast({0}table[1]));";
+        var top = EmitZig(vars + "pub fn main() u8 { " + string.Format(use, "") + " }\n");
+        var member = EmitZig("const C = struct {\n" + vars + "};\npub fn main() u8 { C." + string.Format(use, "C.") + " }\n");
+        foreach (var name in new[] { "bytes", "grid", "text", "table" })
+        {
+            var store = StoreOf(top, name);
+            store.ShouldStartWith("Libc.GlobalArray");
+            StoreOf(member, "C_" + name).ShouldBe(store);
+        }
+        StoreOf(member, "C_bytes").ShouldBe("Libc.GlobalArrayZeroed<byte>(4)");
+        StoreOf(member, "C_grid").ShouldBe("Libc.GlobalArrayZeroed<ushort>(6)");
+
+        static string StoreOf(string cs, string global)
+        {
+            var line = cs.Split('\n').Single(l => l.Contains($" {global} = Libc.GlobalArray", StringComparison.Ordinal));
+            return line[(line.IndexOf('=') + 1)..].Trim().TrimEnd(';');
+        }
+    }
+
+    [Fact]
+    public void A_container_vars_type_may_name_a_sibling_or_a_comptime_parameter()
+    {
+        var cs = EmitZig(
+            "const C = struct { const n = 3; var buf: [n]u8 = undefined; };\n" +
+            "fn Store(comptime T: type, comptime k: usize) type { return struct { var items: [k]T = undefined; }; }\n" +
+            "pub fn main() u8 {\n" +
+            "    const S = Store(u16, 5);\n" +
+            "    C.buf[2] = 1;\n" +
+            "    S.items[4] = 2;\n" +
+            "    return C.buf[2] + @as(u8, @intCast(S.items[4]));\n" +
+            "}\n");
+        cs.ShouldContain("C_buf = Libc.GlobalArrayZeroed<byte>(3)");
+        cs.ShouldContain("_items = Libc.GlobalArrayZeroed<ushort>(5)");
     }
 
     [Fact]
