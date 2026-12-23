@@ -5995,7 +5995,7 @@ internal sealed partial class WatBackend
 
     private void NarrowI32(CType to)
     {
-        var u = to.Unqualified;
+        var u = CType.OperandType(to).Unqualified;
         if (u is CType.Prim { Name: "_Bool" })
         {
             Line("i32.const 0");
@@ -6031,7 +6031,7 @@ internal sealed partial class WatBackend
     private string ValType(CType t) => _wat.RenderType(t);
 
     private static bool IsSignedInt(CType t) =>
-        t.Unqualified is CType.Prim { Integer: true, Signed: true } or CType.Enum;
+        CType.OperandType(t).Unqualified is CType.Prim { Integer: true, Signed: true };
 
     private void Line(string text) => _out.Append(' ', Math.Min(_indent, MaxIndent) * 2).Append(text).Append('\n');
 

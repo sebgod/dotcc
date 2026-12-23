@@ -3025,10 +3025,7 @@ internal sealed partial class IrBuilder
         {
             return lPtr && rPtr ? CType.Long : Decay(lPtr ? l : r);
         }
-        if (op is BinOp.Shl or BinOp.Shr)
-        {
-            return l.Unqualified is CType.Prim { Integer: true, Bytes: < 4 } ? CType.Int : l.Unqualified;
-        }
+        if (op is BinOp.Shl or BinOp.Shr) { return CType.IntegerPromote(l).Unqualified; }
         return CType.UsualArithmetic(l, r);
     }
 

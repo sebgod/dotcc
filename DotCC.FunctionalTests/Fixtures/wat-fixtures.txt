@@ -86,7 +86,9 @@ designated-paths
 digit-separators
 embed-basic
 empty-initializer
+enum-arithmetic
 enum-day
+enum-fixed-arithmetic
 enum-flags
 enum-from-int
 enum-shadow

@@ -552,7 +552,7 @@ public sealed partial class CompilerTests
             var emitted = Compiler.EmitCSharp(new[] { src });
             emitted.ShouldContain("enum Color : int");     // real C# enum, not const-int
             emitted.ShouldContain("Color c = Color.Green;");// enum = enum, no cast
-            emitted.ShouldContain("int n = (int)(c);");     // enum → int decay
+            emitted.ShouldContain("int n = (int)c;");       // enum → int decay
             emitted.ShouldContain("int m = (int)c + 1;");   // enum operand decays in +
             emitted.ShouldContain("Color e = (Color)(2);"); // int → enum cast
         }

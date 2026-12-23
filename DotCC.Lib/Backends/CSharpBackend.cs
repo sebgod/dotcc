@@ -1888,10 +1888,11 @@ internal sealed partial class CSharpBackend
             text = $"({Cs(te)})({Sub(value, PUnary)})";
             return true;
         }
-        // Enum source into an integer sink: C# requires the explicit `(int)` decay.
-        if (tgt is CType.Prim { Integer: true } && src is CType.Enum)
+        // Enum source into any other arithmetic sink: C# converts no enum implicitly, so it is its underlying
+        // integer first, and that is stored as it always is (`double d = c;`, `_Bool b = c;`).
+        if (src is CType.Enum && tgt is not CType.Enum && tgt.IsArithmetic)
         {
-            text = $"({Cs(tgt)})({Sub(value, PUnary)})";
+            text = CoercedArg(DecayEnum(value), target);
             return true;
         }
         // A function stored into an object pointer (CPython's `{Py_tp_new, abc_new}` into a
