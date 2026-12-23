@@ -635,7 +635,7 @@ public sealed class WatBackendTests
         var wat = Wat("int main(void){ char *s = \"hi\"; return s[0]; }");
         wat.ShouldContain("(memory 1)");
         wat.ShouldContain("(data (i32.const 1024)");
-        wat.ShouldContain("i32.load8_s");   // a char read
+        wat.ShouldContain("i32.load8_u");   // a char read: plain char is unsigned
     }
 
     [Fact]

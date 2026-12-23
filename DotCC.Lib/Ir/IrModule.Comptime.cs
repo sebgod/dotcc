@@ -851,7 +851,7 @@ internal sealed partial class IrModule
             case CondExpr q:
             {
                 var arm = EvalComptime(q.Cond) is { } cnd ? EvalComptime(Truthy(cnd) ? q.Then : q.Else) : null;
-                return arm is not null && q.UsualConversions ? RetypeTo(arm, q.Type) : arm;
+                return arm is not null && q.UsualConversions ? ConvertTo(arm, q.Type) : arm;
             }
 
             // A value switch (`switch (cpu.arch) { .x86_64, .aarch64 => 128, … }` in std.atomic.cacheLineForCpu).
@@ -1176,53 +1176,32 @@ internal sealed partial class IrModule
         _ => null,
     };
 
-    /// <summary>Fold a cast at comptime. An arithmetic target converts/re-types the
-    /// value (int↔float, bool→int); a non-arithmetic target (a pointer cast) is
-    /// transparent — the operand's value flows through unchanged, matching the legacy
-    /// integer-constant-expression rule (a C constant expression cast does not
-    /// truncate). Truncation to the target width is the backend's job at emit.</summary>
+    /// <summary>Fold a cast at comptime: the conversion every store makes (<see cref="ConvertTo"/>). A target with no
+    /// arithmetic of its own (a pointer cast) lets the operand's value through unchanged. A number out of something
+    /// that is none (an array's address) is not a compile-time value.</summary>
     private ComptimeValue? EvalCast(Cast c)
     {
         if (EvalComptime(c.Operand) is not { } v) { return null; }
         if (v is CtNull) { return c.Target.Unqualified is CType.Optional or CType.Pointer ? new CtNull(c.Target) : null; }
-        if (c.Target.Unqualified is not CType.Prim p) { return v; }
-        if (p.Integer)
-        {
-            var raw = v switch
-            {
-                CtInt i => i.Value,
-                CtBool b => b.Value ? System.Int128.One : System.Int128.Zero,
-                CtFloat f => (System.Int128)f.Value,
-                _ => System.Int128.Zero,
-            };
-            // A cast wraps to its type, as C's conversion does and as zig's `x +% 100` (lowered to `(byte)(x + 100)`) needs:
-            // `(u8)300` is 44, and `@intFromEnum` of a `u64` member held as -1 is 18446744073709551615 (task #171; comparisons
-            // over such consts had folded the wrong way). Not for plain `char`, which dotcc emits as a `byte`.
-            return new CtInt(p.Name != "char" ? WrapToWidth(raw, p) : raw, c.Target);
-        }
-        return new CtFloat(ToDouble(v), c.Target);
+        return v is CtInt or CtFloat or CtBool || c.Target.Unqualified is not CType.Prim ? ConvertTo(v, c.Target) : null;
     }
 
     private ComptimeValue? EvalUnary(Unary u)
     {
         if (EvalComptime(u.Operand) is not { } v) { return null; }
+        // The operand takes the operator's type first, C's integer promotions (`~(unsigned char)0` is -1), and the result
+        // wraps to it (`-1u` is 2^32 - 1 and `~@as(u64, 0)` is 2^64 - 1, not the 128-bit -1).
+        if (u.Op is UnOp.Plus or UnOp.Neg or UnOp.BitNot) { v = ConvertTo(v, u.Type); }
         return u.Op switch
         {
             UnOp.Plus => v,
             UnOp.Neg => v switch
             {
-                CtInt i => new CtInt(unchecked(-i.Value), i.Type),
+                CtInt i => ConvertTo(new CtInt(unchecked(-i.Value), i.Type), u.Type),
                 CtFloat f => new CtFloat(-f.Value, f.Type),
-                CtBool b => new CtInt(b.Value ? System.Int128.NegativeOne : System.Int128.Zero, CType.Int),
                 _ => null,
             },
-            UnOp.BitNot => v switch
-            {
-                // `~@as(u64, 0)` is 2^64 - 1, not the 128-bit -1: complemented at the operand's own width.
-                CtInt i => new CtInt(i.Type.Unqualified is CType.Prim { Integer: true } ip ? WrapToWidth(~i.Value, ip) : ~i.Value, i.Type),
-                CtBool b => new CtInt(~(b.Value ? System.Int128.One : System.Int128.Zero), CType.Int),
-                _ => null,
-            },
+            UnOp.BitNot => v is CtInt i ? ConvertTo(new CtInt(~i.Value, i.Type), u.Type) : null,
             UnOp.LogNot => new CtBool(!Truthy(v)),
             _ => null,   // ++/--/&/* are not compile-time values
         };
@@ -1244,15 +1223,13 @@ internal sealed partial class IrModule
         if (b.UsualConversions && b.Left.Type.IsArithmetic && b.Right.Type.IsArithmetic)
         {
             var common = CType.UsualArithmetic(b.Left.Type, b.Right.Type);
-            (l, r) = (RetypeTo(l, common), RetypeTo(r, common));
+            (l, r) = (ConvertTo(l, common), ConvertTo(r, common));
         }
         var combined = CombineBin(b.Op, l, r);
         // Arithmetic wraps at the width the expression is typed (task #171): zig's `a +% 2` over a `u32` is a `Binary` typed
         // `uint` (no cast below 4 bytes' promotion), whose exact 128-bit sum had folded 0xFFFFFFFF +% 2 to 2^32 + 1, not 1.
-        // That is C's unsigned modulo and C#'s unchecked overflow too. A comptime_int (and plain `char`, emitted as a `byte`)
-        // stays exact.
+        // That is C's unsigned modulo and C#'s unchecked overflow too. A comptime_int stays exact.
         return combined is CtInt { Value: var exact } && b.Type?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false } wrapAt
-               && wrapAt.Name is not ("char" or "_Bool")
             ? new CtInt(WrapToWidth(exact, wrapAt), ((CtInt)combined).Type)
             : combined;
     }
@@ -1481,7 +1458,7 @@ internal sealed partial class IrModule
                 reversed = (reversed << 1) | (src & 1);
                 src >>= 1;
             }
-            return RetypeTo(new CtInt(unchecked((System.Int128)reversed), c.Type), c.Type);
+            return ConvertTo(new CtInt(unchecked((System.Int128)reversed), c.Type), c.Type);
         }
         if (c is { Callee: "ZigMath.ByteSwap", Args: [var bsArg] })
         {
@@ -1491,7 +1468,7 @@ internal sealed partial class IrModule
                 return null;
             }
             var swapped = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(unchecked((ulong)(long)sv.Value)) >> (64 - bsBytes * 8);
-            return RetypeTo(new CtInt(swapped, c.Type), c.Type);
+            return ConvertTo(new CtInt(swapped, c.Type), c.Type);
         }
         // `@max` / `@min` and zig's integer division builtins over values known only during the evaluation
         // (`@max(8, ceilPowerOfTwo(…))` in std.simd): the runtime helpers they lower to, over 128-bit integers.
@@ -1587,7 +1564,7 @@ internal sealed partial class IrModule
         catch (ComptimeReturn r)
         {
             if (r.Value is null && c.Type.Unqualified is CType.VoidType) { return CtVoid.Value; }   // a bare `return;`
-            return r.Value is { } rv ? RetypeTo(rv, c.Type) : null;
+            return r.Value is { } rv ? ConvertTo(rv, c.Type) : null;
         }
         finally
         {
@@ -1633,9 +1610,6 @@ internal sealed partial class IrModule
         return null;
     }
 
-    /// <summary>Re-type a comptime scalar to a target arithmetic type (so a parameter binding /
-    /// return value carries the declared type, driving usual-arithmetic + the splice carrier).
-    /// A bool target / non-arithmetic target leaves the value unchanged.</summary>
     /// <summary><paramref name="value"/> wrapped to the width of the 1-, 2-, 4- or 8-byte integer <paramref name="p"/>
     /// (sign-extended when it is signed). A <c>_Bool</c>, <c>comptime_int</c> or 128-bit carrier keeps the value.</summary>
     private static System.Int128 WrapToWidth(System.Int128 value, CType.Prim p)
@@ -1649,7 +1623,7 @@ internal sealed partial class IrModule
     /// <summary>What a place of type <paramref name="t"/> holds once <paramref name="v"/> is stored in it: a number at that
     /// type, and a struct or an array as a COPY, so a later write to the original does not show through (<c>const t = s;
     /// s.n = 5;</c>) and the two are different memory.</summary>
-    private ComptimeValue StoreAs(ComptimeValue v, CType t) => v is CtStruct or CtArray ? CloneComptime(v, t) : RetypeTo(v, t);
+    private ComptimeValue StoreAs(ComptimeValue v, CType t) => v is CtStruct or CtArray ? CloneComptime(v, t) : ConvertTo(v, t);
 
     /// <summary>A comptime array whose elements the IR lists flat (a <c>[2][2]u8</c> as four bytes) as the array of rows its
     /// <paramref name="type"/> says it is; any other array unchanged.</summary>
@@ -1669,26 +1643,19 @@ internal sealed partial class IrModule
         return new CtArray(shaped, element, type);
     }
 
-    private static ComptimeValue RetypeTo(ComptimeValue v, CType t)
+    /// <summary>The number <paramref name="v"/> converted to the arithmetic type <paramref name="t"/>, the one conversion a
+    /// cast, a store, an argument, a return and an operand all make (C11 6.3.1): to an integer, the value without its
+    /// fraction, wrapped to the type's width, since the arithmetic runs in 128 bits (std.hash.crc's non-reflected table:
+    /// <c>crc = (crc &lt;&lt; 1) ^ …</c> on a u32); to <c>_Bool</c>, whether it is not 0; to a floating type, rounded to its
+    /// precision. An enum converts as its underlying integer. Any other value, or one going to a type without arithmetic,
+    /// is unchanged.</summary>
+    private static ComptimeValue ConvertTo(ComptimeValue v, CType t)
     {
-        if (t.Unqualified is not CType.Prim p) { return v; }
-        if (p.Integer)
-        {
-            return v switch
-            {
-                // The arithmetic runs in 128 bits, so a store to a fixed-width integer wraps to its width, as the
-                // runtime conversion does (std.hash.crc's non-reflected table: `crc = (crc << 1) ^ …` on a u32).
-                CtInt i => new CtInt(WrapToWidth(i.Value, p), t),
-                CtFloat f => new CtInt((System.Int128)f.Value, t),
-                _ => v,   // a bool stays a bool
-            };
-        }
-        return v switch
-        {
-            CtInt i => new CtFloat((double)i.Value, t),
-            CtFloat f => new CtFloat(f.Value, t),
-            _ => v,
-        };
+        if (v is not (CtInt or CtFloat or CtBool) || CType.OperandType(t).Unqualified is not CType.Prim p) { return v; }
+        if (p.Name == "_Bool") { return new CtBool(Truthy(v)); }
+        if (p.Integer) { return new CtInt(WrapToWidth(v is CtFloat f ? (System.Int128)f.Value : ToInt128(v), p), t); }
+        if (p.Bytes != sizeof(float)) { return new CtFloat(ToDouble(v), t); }
+        return new CtFloat(v is CtInt i ? (float)i.Value : (float)ToDouble(v), t);   // rounded once
     }
 
     /// <summary>The array and absolute element index an <see cref="Index"/> names: the base is a comptime array, an

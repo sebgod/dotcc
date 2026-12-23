@@ -72,6 +72,7 @@ cond-int-types
 console-utf8
 const-cast-unchecked
 const-qualifiers
+constant-casts
 constructor-atexit
 cs-contextual-tags
 cs-contextual-tags-enum
@@ -174,6 +175,7 @@ octal-binary-literals
 offsetof
 offsetof-path
 paren-fn-name
+plain-char-unsigned
 pragma-pack
 predefined-ids
 preproc-cond
