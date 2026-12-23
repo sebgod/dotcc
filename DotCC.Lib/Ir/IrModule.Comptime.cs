@@ -1157,8 +1157,7 @@ internal sealed partial class IrModule
         {
             return null;
         }
-        var size = element.SizeOf;
-        if (size <= 0 || bytes % size != 0) { return null; }
+        if (SizeOfConst(element) is not { } size || size <= 0 || bytes % size != 0) { return null; }
         var count = (long)(bytes / size);
         if (dstOffset + count > dst.Length || srcOffset + count > src.Length) { return null; }
         var copied = new ComptimeValue[count];

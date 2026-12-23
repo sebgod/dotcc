@@ -410,19 +410,19 @@ internal sealed partial class ZigLowering
             // `const blk: [4]u64 = @bitCast([_][16]u8{ … });` and `const wide: [2]u64 = @bitCast(@as(u128, a) *% b);`
             // (std.hash.XxHash3, task #176): the local gets its own storage and the operand's bytes are copied in, an
             // array from its storage, a scalar through an addressable temp. Both sizes must be known and equal, as zig requires.
-            if (!sentinel && arr.Count is { } bitCount
+            if (!sentinel && arr.Count is not null
                 && initExpr.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var bitCastTok } bitCastCall && Tok(bitCastTok) == "@bitCast"
                 && Flatten(bitCastCall.Arg2) is [var bitCastArg])
             {
                 var source = LowerExpr(bitCastArg);
-                long destBytes = (long)bitCount * RowFlatCount(arr) * arr.FlatElement.SizeOf;
+                long destBytes = _ir.SizeOfConst(arr) ?? 0;
                 long? sourceBytes = source.Type.Unqualified switch
                 {
-                    CType.Array { Count: { } sourceCount } sourceArr => (long)sourceCount * RowFlatCount(sourceArr) * sourceArr.FlatElement.SizeOf,
+                    CType.Array { Count: not null } sourceArr => _ir.SizeOfConst(sourceArr),
                     CType.Prim { Integer: true, IsComptimeInt: false } or CType.Prim { Integer: false } => source.Type.Unqualified.SizeOf,
                     // `@bitCast(secret[56..72].*)` (XxHash3's `flip`, task #178): a slice with comptime-known bounds, zig's array.
                     CType.Slice { Element: var sliceElem } when source is SliceNew { Len: var sliceLen } && _ir.ConstEval(sliceLen) is { } knownLen
-                        => knownLen * sliceElem.Unqualified.SizeOf,
+                        => knownLen * _ir.SizeOfConst(sliceElem),
                     CType.Vector { Element: var laneType, Count: var laneCount } => (long)laneCount * laneType.Unqualified.SizeOf,
                     _ => null,
                 };

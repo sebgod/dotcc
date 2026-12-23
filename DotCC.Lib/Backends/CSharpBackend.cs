@@ -883,8 +883,9 @@ internal sealed partial class CSharpBackend
                     }
                     else
                     {
-                        // No initializer → zeroed stackalloc of the given extent.
-                        var count = a.CountExpr is { } ce ? Expr(ce) : "0";
+                        // No initializer → zeroed stackalloc of the given extent, which C# takes as an
+                        // int: `char b[sizeof(jmp_buf)]`, whose size only C# knows, has a size_t one.
+                        var count = a.CountExpr is { } ce ? Coerced(ce, CType.Int) : "0";
                         sb.Append(pad).Append($"{elemCs}* {a.Sym.TargetName} = stackalloc {elemCs}[{count}];\n");
                     }
                 }
