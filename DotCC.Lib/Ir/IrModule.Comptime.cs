@@ -1243,8 +1243,7 @@ internal sealed partial class IrModule
         if (EvalComptime(b.Left) is not { } l || EvalComptime(b.Right) is not { } r) { return null; }
         if (b.UsualConversions && b.Left.Type.IsArithmetic && b.Right.Type.IsArithmetic)
         {
-            static CType Decay(CType t) => t.Unqualified is CType.Enum e ? e.Underlying : t;
-            var common = CType.UsualArithmetic(Decay(b.Left.Type), Decay(b.Right.Type));
+            var common = CType.UsualArithmetic(b.Left.Type, b.Right.Type);
             (l, r) = (RetypeTo(l, common), RetypeTo(r, common));
         }
         var combined = CombineBin(b.Op, l, r);

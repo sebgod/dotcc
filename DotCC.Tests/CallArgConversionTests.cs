@@ -53,7 +53,7 @@ public sealed class CallArgConversionTests
         try
         {
             // A C enum is an int as an argument; C# needs the (int) decay.
-            Compiler.EmitCSharp(new[] { src }).ShouldContain("shade((int)(Color.BLUE))");
+            Compiler.EmitCSharp(new[] { src }).ShouldContain("shade((int)Color.BLUE)");
         }
         finally { File.Delete(src); }
     }

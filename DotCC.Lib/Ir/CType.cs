@@ -245,9 +245,9 @@ public abstract record CType
     /// — the typed IR knows statically when an operand is enum-typed, so codegen can
     /// decay it to <see cref="Underlying"/> at C's plain-int contexts (arithmetic,
     /// conditions, switch) and recast at enum-typed sinks. In C an enum IS an integer
-    /// type, so it reports <see cref="IsInteger"/>/<see cref="IsArithmetic"/> true;
-    /// because it is not a <see cref="Prim"/>, <see cref="UsualArithmetic"/> already
-    /// collapses any enum operand to <see cref="Int"/> (the decay). An anonymous,
+    /// type, so it reports <see cref="IsInteger"/>/<see cref="IsArithmetic"/> true,
+    /// and an operand of it takes part in arithmetic as <see cref="Underlying"/>
+    /// (<see cref="OperandType"/>). An anonymous,
     /// un-typedef'd enum has no C# name, so its enumerators stay plain int constants
     /// instead (named constants) rather than synthesizing a type.</summary>
     public sealed record Enum(string Name, CType Underlying) : CType
@@ -514,10 +514,16 @@ public abstract record CType
     /// through. The type of unary <c>+ - ~</c>, and the first step of
     /// <see cref="UsualArithmetic"/>.</summary>
     public static CType IntegerPromote(CType t) =>
-        t.Unqualified is Prim { Integer: true, Bytes: < 4 } ? Int : t;
+        OperandType(t) is var o && o.Unqualified is Prim { Integer: true, Bytes: < 4 } ? Int : o;
+
+    /// <summary>The type that an operand of type <paramref name="t"/> has in an arithmetic
+    /// expression, before any promotion: an enum is its underlying integer (C11 6.7.2.2p4), any
+    /// other type itself.</summary>
+    public static CType OperandType(CType t) => t.Unqualified is Enum e ? e.Underlying : t;
 
     public static CType UsualArithmetic(CType a, CType b)
     {
+        (a, b) = (OperandType(a), OperandType(b));
         // A binary128 operand outranks every other arithmetic type (C23's `_Float128`, zig's `f128`).
         if ((a.Unqualified is Float128Type && b.Unqualified.IsArithmetic) || (b.Unqualified is Float128Type && a.Unqualified.IsArithmetic))
         {
