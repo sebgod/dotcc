@@ -1,0 +1,2 @@
+MSVC reads a source file without a byte-order mark in the system code page, and gives a
+multi-character constant another value. gcc validates this fixture instead.

@@ -211,6 +211,7 @@ stdio-limits
 stdio-putchar
 stdlib-core
 storage-class-order
+string-astral-chars
 string-char-escapes
 string-escape-quotes
 string-h-basic

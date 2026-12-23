@@ -8084,6 +8084,21 @@ public sealed class ZigOracleTests
             "    std.debug.print(\"{d} {d} {d} {d} {d} {d}\\n\", .{ a.len, b.len, c.len, d.len, e.len, f.len });\n" +
             "}\n", 0,
             "32 24 36 32 4 32" },
+        // A source character past U+FFFF is one code point and four UTF-8 bytes (GH #386).
+        new object[] { "astral_char_literals",
+            "const std = @import(\"std\");\n" +
+            "\n" +
+            "pub fn main() void {\n" +
+            "    const s = \"a😀b\";\n" +
+            "    const c: u21 = '😀';\n" +
+            "    const escaped = '\\u{1F600}';\n" +
+            "    std.debug.print(\"{d} {x} {x} {x} {s}\\n\", .{ s.len, s[1], c, escaped, s });\n" +
+            "    const line =\n" +
+            "        \\\\x😀\n" +
+            "    ;\n" +
+            "    std.debug.print(\"{d}\\n\", .{line.len});\n" +
+            "}\n", 0,
+            "6 f0 1f600 1f600 a😀b\n5" },
         // Value loops over a range, several objects and a capture `while` (std's Io/Dispatch.zig, crypto/bcrypt.zig,
         // heap/ArenaAllocator.zig), with an `else` that never completes (`return`, a `{ … }` block) or yields a value.
         new object[] { "range_multi_capture_value_loops",

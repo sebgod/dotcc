@@ -83,6 +83,12 @@ public sealed class StrayTokenTests
         Stderr(source).ShouldContain("character constant too long for its type");
     }
 
+    [Theory]
+    [InlineData("'é'", "50089")]        // 0xC3A9, its UTF-8 bytes
+    [InlineData("'😀'", "-257976192")]  // 0xF09F9880
+    public void A_character_of_several_bytes_is_a_multi_character_constant(string constant, string value)
+        => Emit($"int x = {constant};\nint main(void) {{ return 0; }}\n").ShouldContain($"int x = {value};");
+
     [Fact]
     public void Preprocess_only_prints_a_stray_byte_as_itself()
     {
