@@ -734,6 +734,8 @@ internal sealed partial class CSharpBackend
         if (fn.Sym.IsInline) { sb.Append("[MethodImpl(MethodImplOptions.AggressiveInlining)]\n"); }
         // `unsafe` only where the function needs it (NeedsUnsafe): a function over plain values is safe C#.
         sb.Append(NeedsUnsafe(fn) ? "static unsafe " : "static ").Append($"{Cs(retTy)} {fn.Sym.TargetName}({ps})\n");
+        _callStorage.Clear();
+        var bodyStart = sb.Length;
         // C lets a goto jump INTO a nested block; C# scopes labels to their
         // block. Hoist labeled tails until every goto is legal (no-op for the
         // overwhelming majority of functions — see GotoScopeNormalizer).
@@ -754,7 +756,7 @@ internal sealed partial class CSharpBackend
                 sb.Append(Pad(1)).Append("return ErrUnion<Unit>.Ok(default);\n");
             }
             sb.Append("}\n");
-            return sb.ToString();
+            return WithCallStorage(sb, bodyStart);
         }
         // C lets a non-void function fall off its end: only a caller that uses the value is
         // undefined (C11 6.9.1p12), and `main` returns 0 (5.1.2.2.3). C# requires a return on
@@ -765,6 +767,18 @@ internal sealed partial class CSharpBackend
             body = body with { Stmts = [.. body.Stmts, new Return(new DefaultLit { Type = retTy })] };
         }
         Stmt(sb, body, 0);
+        return WithCallStorage(sb, bodyStart);
+    }
+
+    /// <summary>The declarations of the current function's <see cref="ArrayDecl.OncePerCall"/> storage, gathered while its
+    /// body renders.</summary>
+    private readonly StringBuilder _callStorage = new();
+
+    /// <summary>The rendered function <paramref name="sb"/> with <see cref="_callStorage"/> as the first statements of its
+    /// body, whose opening brace is the line at <paramref name="bodyStart"/>.</summary>
+    private string WithCallStorage(StringBuilder sb, int bodyStart)
+    {
+        if (_callStorage.Length > 0) { sb.Insert(bodyStart + "{\n".Length, _callStorage.ToString()); }
         return sb.ToString();
     }
 
@@ -907,6 +921,9 @@ internal sealed partial class CSharpBackend
                 if (d.MaybeUnused) { sb.Append(pad).Append("#pragma warning restore CS0168, CS0219\n"); }
                 break;
             }
+            case ArrayDecl { OncePerCall: true, CountExpr: { } callCount } a:
+                _callStorage.Append(Pad(1)).Append($"{Cs(a.Element)}* {a.Sym.TargetName} = stackalloc {Cs(a.Element)}[{Coerced(callCount, CType.Int)}];\n");
+                break;
             case ArrayDecl a:
                 {
                     var elemCs = Cs(a.Element);

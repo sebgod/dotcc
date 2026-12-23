@@ -1090,8 +1090,8 @@ public sealed class ZigFrontendTests
             "    var sum: u32 = 0;\n" +
             "    inline for (items) |x| { sum += x; }\n" +
             "    return @intCast(sum);\n}\n");
-        cs.ShouldContain("items[0UL]");
-        cs.ShouldContain("items[3UL]");
+        cs.ShouldContain("items[0]");
+        cs.ShouldContain("items[3]");
     }
 
     [Fact]

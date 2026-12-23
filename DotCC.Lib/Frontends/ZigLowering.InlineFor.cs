@@ -176,7 +176,8 @@ internal sealed partial class ZigLowering
     {
         var (objects, captures) = DecomposeForMulti(objsItem, capsItem);
         var lists = new ZigComptimeList?[objects.Count];
-        var arrays = new (CExpr Array, CType Element)?[objects.Count];
+        var arrays = new (Func<long, CExpr> ElementAt, CType Element)?[objects.Count];
+        var pre = new List<CStmt>();
         int? count = null;
         void Measure(int n, string what)
         {
@@ -212,7 +213,9 @@ internal sealed partial class ZigLowering
             {
                 throw new IrUnsupportedException("`inline for` over an array expression with side effects is not supported; bind it to a name first");
             }
-            arrays[k] = (array, arrayType.Element);
+            // `|x|` over an array reads its value; `|*x|`, or a pointer to one, its storage.
+            arrays[k] = (value.Type.Unqualified is CType.Array && !captures[k].ByRef
+                ? ArrayValueElements(array, arrayType, pre) : at => ElementOf(array, arrayType, at), arrayType.Element);
             Measure(n, "an array");
         }
         if (count is not { } total)
@@ -243,9 +246,8 @@ internal sealed partial class ZigLowering
             var decls = new List<CStmt>();
             for (var k = 0; k < objects.Count; k++)
             {
-                if (arrays[k] is not var (array, element) || captures[k].Name == "_") { continue; }
-                var index = new LitInt(i.ToString(System.Globalization.CultureInfo.InvariantCulture), i) { Type = CType.Int };
-                CExpr elem = new DotCC.Ir.Index(array, index) { Type = element, IsLValue = true };
+                if (arrays[k] is not var (elementAt, element) || captures[k].Name == "_") { continue; }
+                var elem = elementAt(i);
                 var type = captures[k].ByRef ? new CType.Pointer(element) : element;
                 if (captures[k].ByRef) { elem = new Unary(UnOp.AddrOf, elem) { Type = type }; }
                 var sym = _symbols.Declare(new Symbol { Name = captures[k].Name, Kind = SymKind.Var, Type = type });
@@ -258,7 +260,8 @@ internal sealed partial class ZigLowering
             symbolScope.Dispose();
             if (!unroll.Add(new Block([.. decls, body]))) { break; }
         }
-        return unroll.Finish(elseItem is null ? null : () => LowerStmt(elseItem));
+        var copies = unroll.Finish(elseItem is null ? null : () => LowerStmt(elseItem));
+        return pre.Count == 0 ? copies : new Block([.. pre, copies]);
     }
 
     /// <summary>True for an array reference each unrolled copy may read again without repeating a side effect: a name, a
