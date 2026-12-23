@@ -8200,6 +8200,420 @@ public sealed class ZigOracleTests
             "    std.debug.print(\"{d}\\n\", .{line.len});\n" +
             "}\n", 0,
             "6 f0 1f600 1f600 a😀b\n5" },
+        // A loop's `else` stands outside the loop: a `break` or `continue` in it is the enclosing loop's, for every form of loop,
+        // under a `switch` and at compile time too (GH #436).
+        new object[] { "loop_else_jumps",
+            "const std = @import(\"std\");\n" +
+            "const It = struct {\n" +
+            "    n: u32,\n" +
+            "    fn next(s: *It) ?u32 {\n" +
+            "        if (s.n == 0) return null;\n" +
+            "        s.n -= 1;\n" +
+            "        return s.n;\n" +
+            "    }\n" +
+            "};\n" +
+            "const Er = struct {\n" +
+            "    n: u32,\n" +
+            "    fn next(s: *Er) error{ Done, Odd }!u32 {\n" +
+            "        if (s.n == 0) return error.Done;\n" +
+            "        if (s.n == 7) return error.Odd;\n" +
+            "        s.n -= 1;\n" +
+            "        return s.n;\n" +
+            "    }\n" +
+            "};\n" +
+            "fn opt(stop: u32) u32 {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var it = It{ .n = 4 };\n" +
+            "    while (it.next()) |v| {\n" +
+            "        if (v == stop) break;\n" +
+            "        log += 1;\n" +
+            "    } else {\n" +
+            "        log += 100;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "fn optCont(stop: u32) u32 {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var k: ?u32 = 4;\n" +
+            "    while (k) |v| : (k = if (v == 0) null else v - 1) {\n" +
+            "        if (v == 3) continue;\n" +
+            "        if (v == stop) break;\n" +
+            "        log += 1;\n" +
+            "    } else {\n" +
+            "        log += 100;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "fn err(from: u32, stop: u32) u32 {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var it = Er{ .n = from };\n" +
+            "    while (it.next()) |v| {\n" +
+            "        if (v == stop) break;\n" +
+            "        log += 1;\n" +
+            "    } else |e| {\n" +
+            "        log += if (e == error.Done) 100 else 200;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "fn errNested() u32 {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var n: u32 = 0;\n" +
+            "    while (n < 5) : (n += 1) {\n" +
+            "        var it = Er{ .n = 5 + n };\n" +
+            "        while (it.next()) |_| {\n" +
+            "            log += 1;\n" +
+            "        } else |e| {\n" +
+            "            if (e == error.Odd) break;\n" +
+            "            continue;\n" +
+            "        }\n" +
+            "        log += 1000;\n" +
+            "    }\n" +
+            "    return log * 10 + n;\n" +
+            "}\n" +
+            "fn optNested() u32 {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var n: u32 = 0;\n" +
+            "    while (n < 5) : (n += 1) {\n" +
+            "        var it = It{ .n = n };\n" +
+            "        while (it.next()) |_| {\n" +
+            "            log += 1;\n" +
+            "        } else {\n" +
+            "            if (n == 1) continue;\n" +
+            "            if (n == 3) break;\n" +
+            "        }\n" +
+            "        log += 100;\n" +
+            "    }\n" +
+            "    return log * 10 + n;\n" +
+            "}\n" +
+            "fn optSwitch() u32 {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var n: u32 = 0;\n" +
+            "    while (n < 5) : (n += 1) {\n" +
+            "        var it = It{ .n = n };\n" +
+            "        while (it.next()) |v| {\n" +
+            "            switch (v) {\n" +
+            "                2 => break,\n" +
+            "                else => log += 1,\n" +
+            "            }\n" +
+            "        } else {\n" +
+            "            switch (n) {\n" +
+            "                1 => continue,\n" +
+            "                2 => break,\n" +
+            "                else => {},\n" +
+            "            }\n" +
+            "        }\n" +
+            "        log += 100;\n" +
+            "    }\n" +
+            "    return log * 10 + n;\n" +
+            "}\n" +
+            "fn returning(it0: u32) u32 {\n" +
+            "    var it = It{ .n = it0 };\n" +
+            "    while (it.next()) |v| {\n" +
+            "        if (v == 2) return 50 + v;\n" +
+            "    } else return 7;\n" +
+            "}\n" +
+            "fn deferred() u32 {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var n: u32 = 0;\n" +
+            "    while (n < 3) : (n += 1) {\n" +
+            "        defer log += 1000;\n" +
+            "        var it = It{ .n = 2 };\n" +
+            "        while (it.next()) |v| {\n" +
+            "            defer log += 1;\n" +
+            "            if (v == n) break;\n" +
+            "        } else {\n" +
+            "            log += 100;\n" +
+            "            if (n == 2) break;\n" +
+            "        }\n" +
+            "        log += 10;\n" +
+            "    }\n" +
+            "    return log;\n" +
+            "}\n" +
+            "const Node = struct { v: u32, next: ?*Node };\n" +
+            "fn ptr() u32 {\n" +
+            "    var a = Node{ .v = 1, .next = null };\n" +
+            "    var b = Node{ .v = 2, .next = &a };\n" +
+            "    var p: ?*Node = &b;\n" +
+            "    var sum: u32 = 0;\n" +
+            "    var n: u32 = 0;\n" +
+            "    while (n < 3) : (n += 1) {\n" +
+            "        while (p) |q| : (p = q.next) {\n" +
+            "            sum += q.v;\n" +
+            "        } else {\n" +
+            "            if (n == 1) break;\n" +
+            "        }\n" +
+            "        sum += 10;\n" +
+            "    }\n" +
+            "    return sum * 10 + n;\n" +
+            "}\n" +
+            "fn walk(from: u32, stop: u32) u32 {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var n: u32 = 0;\n" +
+            "    while (n < 4) : (n += 1) {\n" +
+            "        var it = Er{ .n = from + n };\n" +
+            "        while (it.next()) |v| {\n" +
+            "            if (v == stop) break;\n" +
+            "            log += 1;\n" +
+            "        } else |e| {\n" +
+            "            if (e == error.Odd) break;\n" +
+            "            log += 100;\n" +
+            "            continue;\n" +
+            "        }\n" +
+            "        log += 1000;\n" +
+            "    }\n" +
+            "    return log * 10 + n;\n" +
+            "}\n" +
+            "fn optIn(from: u32, stop: u32) u32 {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var n: u32 = 0;\n" +
+            "    while (n < 4) : (n += 1) {\n" +
+            "        var it = It{ .n = from + n };\n" +
+            "        while (it.next()) |v| {\n" +
+            "            if (v == stop) break;\n" +
+            "            log += 1;\n" +
+            "        } else {\n" +
+            "            log += 100;\n" +
+            "            if (n == 2) break;\n" +
+            "            continue;\n" +
+            "        }\n" +
+            "        log += 1000;\n" +
+            "    }\n" +
+            "    return log * 10 + n;\n" +
+            "}\n" +
+            "const ca = walk(4, 2);\n" +
+            "const cb = walk(1, 9);\n" +
+            "const cc = optIn(1, 9);\n" +
+            "const cd = optIn(1, 1);\n" +
+            "fn underSwitch() void {\n" +
+            "    var n: u32 = 0;\n" +
+            "    var i: u32 = 0;\n" +
+            "    var after: u32 = 0;\n" +
+            "    while (n < 3) : (n += 1) {\n" +
+            "        while (i < 2) : (i += 1) {} else {\n" +
+            "            switch (n) {\n" +
+            "                1 => break,\n" +
+            "                else => {},\n" +
+            "            }\n" +
+            "        }\n" +
+            "        after += 1;\n" +
+            "    }\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ n, after });\n" +
+            "    n = 0;\n" +
+            "    after = 0;\n" +
+            "    while (n < 3) : (n += 1) {\n" +
+            "        for (\"ab\") |x| {\n" +
+            "            i += x;\n" +
+            "        } else {\n" +
+            "            switch (n) {\n" +
+            "                1 => break,\n" +
+            "                else => {},\n" +
+            "            }\n" +
+            "        }\n" +
+            "        after += 1;\n" +
+            "    }\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ n, after });\n" +
+            "}\n" +
+            "fn nested() void {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var n: u32 = 0;\n" +
+            "    while (n < 5) : (n += 1) {\n" +
+            "        var a = It{ .n = 2 };\n" +
+            "        while (a.next()) |v| {\n" +
+            "            var b = It{ .n = v };\n" +
+            "            while (b.next()) |w| {\n" +
+            "                log += w + 1;\n" +
+            "            } else {\n" +
+            "                if (n == 1) break;\n" +
+            "                log += 10;\n" +
+            "            }\n" +
+            "        } else {\n" +
+            "            var c = It{ .n = n };\n" +
+            "            while (c.next()) |w| {\n" +
+            "                if (w == 2) break;\n" +
+            "            } else {\n" +
+            "                if (n == 2) break;\n" +
+            "                log += 100;\n" +
+            "            }\n" +
+            "            log += 1000;\n" +
+            "        }\n" +
+            "        defer log += 1;\n" +
+            "        for (\"ab\") |x| {\n" +
+            "            if (x == 'b' and n == 3) break;\n" +
+            "            for (\"cd\") |y| {\n" +
+            "                log += y - 'b';\n" +
+            "            } else {\n" +
+            "                if (n == 0) continue;\n" +
+            "            }\n" +
+            "        } else {\n" +
+            "            if (n == 4) continue;\n" +
+            "            log += 10000;\n" +
+            "        }\n" +
+            "        log += 100000;\n" +
+            "    }\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ log, n });\n" +
+            "}\n" +
+            "pub fn main() void {\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ opt(2), opt(9) });\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ optCont(1), optCont(9) });\n" +
+            "    std.debug.print(\"{d} {d} {d}\\n\", .{ err(4, 2), err(4, 9), err(9, 9) });\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ errNested(), optNested() });\n" +
+            "    std.debug.print(\"{d}\\n\", .{optSwitch()});\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ returning(5), returning(1) });\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ deferred(), ptr() });\n" +
+            "    std.debug.print(\"{d} {d} {d} {d}\\n\", .{ ca, cb, cc, cd });\n" +
+            "    std.debug.print(\"{d} {d} {d} {d}\\n\", .{ walk(4, 2), walk(1, 9), optIn(1, 9), optIn(1, 1) });\n" +
+            "    underSwitch();\n" +
+            "    nested();\n" +
+            "}\n", 0,
+            "1 104\n2 104\n1 104 202\n112 2063\n1032\n52 7\n3125 131\n30063 4104 3062 31044\n30063 4104 3062 31044\n1 1\n1 1\n221157 2" },
+        // A labeled loop with an `else`, or one that reads its objects first, keeps its `continue :label` (GH #437); a loop whose
+        // else returns ends the function though a value block in its body breaks.
+        new object[] { "labeled_loop_else",
+            "const std = @import(\"std\");\n" +
+            "\n" +
+            "const It = struct {\n" +
+            "    n: u32,\n" +
+            "    fn next(s: *It) ?u32 {\n" +
+            "        if (s.n == 0) return null;\n" +
+            "        s.n -= 1;\n" +
+            "        return s.n;\n" +
+            "    }\n" +
+            "};\n" +
+            "const Er = struct {\n" +
+            "    n: u32,\n" +
+            "    fn next(s: *Er) error{ Done, Odd }!u32 {\n" +
+            "        if (s.n == 0) return error.Done;\n" +
+            "        if (s.n == 7) return error.Odd;\n" +
+            "        s.n -= 1;\n" +
+            "        return s.n;\n" +
+            "    }\n" +
+            "};\n" +
+            "fn first(p: *It) u32 {\n" +
+            "    while (p.next()) |v| {\n" +
+            "        const y = blk: {\n" +
+            "            if (v == 3) break :blk v + 1;\n" +
+            "            break :blk v;\n" +
+            "        };\n" +
+            "        if (y == 4) return 40;\n" +
+            "    } else return 7;\n" +
+            "}\n" +
+            "fn firstErr(p: *Er) !u32 {\n" +
+            "    while (p.next()) |v| {\n" +
+            "        const y = blk: {\n" +
+            "            if (v == 3) break :blk v + 1;\n" +
+            "            break :blk v;\n" +
+            "        };\n" +
+            "        if (y == 4) return 40;\n" +
+            "    } else |e| return e;\n" +
+            "}\n" +
+            "fn plain(n: u32) u32 {\n" +
+            "    var i: u32 = 0;\n" +
+            "    while (i < n) : (i += 1) {\n" +
+            "        const y = blk: {\n" +
+            "            if (i == 3) break :blk i + 1;\n" +
+            "            break :blk i;\n" +
+            "        };\n" +
+            "        if (y == 4) return 40;\n" +
+            "    } else return 7;\n" +
+            "}\n" +
+            "fn each(s: []const u8) u32 {\n" +
+            "    for (s) |x| {\n" +
+            "        const y = blk: {\n" +
+            "            if (x == 'c') break :blk x + 1;\n" +
+            "            break :blk x;\n" +
+            "        };\n" +
+            "        if (y == 'd') return 40;\n" +
+            "    } else return 7;\n" +
+            "}\n" +
+            "fn lbl(s: []const u8) u32 {\n" +
+            "    var t: u32 = 0;\n" +
+            "    outer: for (s) |x| {\n" +
+            "        for (s) |y| {\n" +
+            "            if (x == y) continue :outer;\n" +
+            "            t += 1;\n" +
+            "        }\n" +
+            "    } else return t;\n" +
+            "}\n" +
+            "fn labels() void {\n" +
+            "    var log: u32 = 0;\n" +
+            "    var n: u32 = 0;\n" +
+            "    outer: while (n < 6) : (n += 1) {\n" +
+            "        var it = It{ .n = n };\n" +
+            "        inner: while (it.next()) |v| {\n" +
+            "            var j: u32 = 0;\n" +
+            "            while (j < 3) : (j += 1) {\n" +
+            "                if (j == v) continue :inner;\n" +
+            "                if (v == 4) break :inner;\n" +
+            "                if (n == 5) break :outer;\n" +
+            "                log += 1;\n" +
+            "            }\n" +
+            "            log += 10;\n" +
+            "        } else {\n" +
+            "            if (n == 1) continue :outer;\n" +
+            "            if (n == 9) break :outer;\n" +
+            "            log += 100;\n" +
+            "        }\n" +
+            "        log += 1000;\n" +
+            "    } else {\n" +
+            "        log += 100000;\n" +
+            "    }\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ log, n });\n" +
+            "    log = 0;\n" +
+            "    outer2: for (0..4) |i| {\n" +
+            "        for (0..4) |k| {\n" +
+            "            if (k == i) continue :outer2;\n" +
+            "            if (i == 3 and k == 2) break :outer2;\n" +
+            "            log += 1;\n" +
+            "        } else log += 100;\n" +
+            "        log += 1000;\n" +
+            "    } else log += 10000;\n" +
+            "    std.debug.print(\"{d}\\n\", .{log});\n" +
+            "    log = 0;\n" +
+            "    n = 0;\n" +
+            "    outer3: while (n < 4) : (n += 1) {\n" +
+            "        var e = Er{ .n = 6 + n };\n" +
+            "        while (e.next()) |v| {\n" +
+            "            if (v == 5 and n == 0) continue :outer3;\n" +
+            "            log += 1;\n" +
+            "        } else |err| switch (err) {\n" +
+            "            error.Odd => {\n" +
+            "                if (n == 2) break :outer3;\n" +
+            "                log += 100;\n" +
+            "                continue;\n" +
+            "            },\n" +
+            "            error.Done => log += 5,\n" +
+            "        }\n" +
+            "        log += 1000;\n" +
+            "    }\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ log, n });\n" +
+            "}\n" +
+            "fn walked() void {\n" +
+            "    var s: []const u8 = \"abcd\";\n" +
+            "    var log: u32 = 0;\n" +
+            "    outer: for (s) |x| {\n" +
+            "        s = s[0..2];\n" +
+            "        var j: u32 = 0;\n" +
+            "        while (j < 4) : (j += 1) {\n" +
+            "            if (j == 2) continue :outer;\n" +
+            "            log += x - 'a' + 1;\n" +
+            "        }\n" +
+            "        log += 1000;\n" +
+            "    }\n" +
+            "    std.debug.print(\"{d}\\n\", .{log});\n" +
+            "}\n" +
+            "pub fn main() void {\n" +
+            "    var a = It{ .n = 5 };\n" +
+            "    var b = It{ .n = 2 };\n" +
+            "    std.debug.print(\"{d} {d}\\n\", .{ first(&a), first(&b) });\n" +
+            "    var c = Er{ .n = 5 };\n" +
+            "    var d = Er{ .n = 2 };\n" +
+            "    var e = Er{ .n = 9 };\n" +
+            "    std.debug.print(\"{d} {d} {d}\\n\", .{ firstErr(&c) catch 1, firstErr(&d) catch 2, firstErr(&e) catch 3 });\n" +
+            "    std.debug.print(\"{d} {d} {d} {d} {d}\\n\", .{ plain(9), plain(2), each(\"abc\"), each(\"ab\"), lbl(\"abcd\") });\n" +
+            "    labels();\n" +
+            "    walked();\n" +
+            "}\n", 0,
+            "40 7\n40 2 3\n40 7 40 7 6\n105420 6\n5\n101 2\n20" },
         // Value loops over a range, several objects and a capture `while` (std's Io/Dispatch.zig, crypto/bcrypt.zig,
         // heap/ArenaAllocator.zig), with an `else` that never completes (`return`, a `{ … }` block) or yields a value.
         new object[] { "range_multi_capture_value_loops",

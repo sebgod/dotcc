@@ -2172,9 +2172,9 @@ public sealed class ZigStdHelperShapesTests
         // exit sets a flag that guards the else after the loop, so a `break` skips it and a `break` inside the else still
         // reaches the OUTER loop; with no break in the body the else follows unguarded (C# then sees it return). zig
         // returns 169.
-        cs.ShouldContain("CBool __natural = false;");
-        cs.ShouldContain("__natural = true;");
-        cs.ShouldContain("if (Cond.B(__natural))");
+        cs.ShouldMatch(@"CBool __natural\d+ = false;");
+        cs.ShouldMatch(@"__natural\d+ = true;");
+        cs.ShouldMatch(@"if \(Cond\.B\(__natural\d+\)\)");
     }
 
     [Fact]
