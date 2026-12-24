@@ -2257,7 +2257,7 @@ internal sealed partial class IrBuilder
             var cap = new SetjmpCapture(env, vref, sw, _setjmpSeq++) { Pos = pos };
             return new Block(new CStmt[] { decl, cap }) { Pos = pos };
         }
-        return new Switch(subject, sections) { Pos = pos };
+        return new Switch(Module.Promoted(subject), sections) { Pos = pos };
     }
 
     /// <summary>gcc/clang <c>-Wimplicit-fallthrough</c> (opt-in): warn on a NON-EMPTY
@@ -2806,6 +2806,7 @@ internal sealed partial class IrBuilder
         // array arm is a pointer to its element (C11 6.3.2.1p3), so `c ? "text" : 0` has a
         // null pointer in its other arm and `sizeof` of either is a pointer's.
         static bool IsPtrish(CType t) => t.Unqualified is CType.Pointer or CType.Array or CType.Func;
+        if (then.Type.IsArithmetic && els.Type.IsArithmetic) { (then, els) = (Module.Promoted(then), Module.Promoted(els)); }
         var ty = then.Type.IsArithmetic && els.Type.IsArithmetic ? CType.UsualArithmetic(then.Type, els.Type)
                : IsPtrish(then.Type) ? Decayed(then.Type)
                : IsPtrish(els.Type) ? Decayed(els.Type)
@@ -2976,8 +2977,8 @@ internal sealed partial class IrBuilder
 
     private CExpr Bin(BinOp op, Item l, Item r)
     {
-        var le = BuildExpr(l);
-        var re = BuildExpr(r);
+        var le = Module.Promoted(BuildExpr(l));
+        var re = Module.Promoted(BuildExpr(r));
         // A shift promotes its operands independently (C11 6.5.7p3).
         return new Binary(op, le, re) { Type = BinaryType(op, le.Type, re.Type), UsualConversions = op is not (BinOp.Shl or BinOp.Shr) };
     }
@@ -2986,6 +2987,8 @@ internal sealed partial class IrBuilder
     {
         var le = BuildExpr(l);
         var re = BuildExpr(r);
+        // && and || test each operand against 0, which its promotion does not change.
+        if (op is not (BinOp.LogAnd or BinOp.LogOr)) { (le, re) = (Module.Promoted(le), Module.Promoted(re)); }
         // C11 6.5.9p5: comparing a pointer (or function pointer) with a null
         // pointer constant converts the constant to the pointer's type. C# will
         // not compare `int*` with `int` (CS0019), so the `0` becomes the typed
@@ -3039,8 +3042,13 @@ internal sealed partial class IrBuilder
         var re = BuildExpr(r);
         // Plain `p = q` losing a pointee const is a qualifier discard (compound
         // assignment doesn't convert the RHS to the LHS pointer type).
-        if (op is null) { CheckQualifierDiscard(re, le.Type, SrcPos.From(l), "assignment"); }
-        return new Assign(op, le, re) { Type = le.Type, IsLValue = false, OpType = op is { } o ? BinaryType(o, le.Type, re.Type) : null };
+        if (op is not { } o)
+        {
+            CheckQualifierDiscard(re, le.Type, SrcPos.From(l), "assignment");
+            return new Assign(null, le, re) { Type = le.Type, IsLValue = false };
+        }
+        re = Module.Promoted(re);
+        return new Assign(op, le, re) { Type = le.Type, IsLValue = false, OpType = BinaryType(o, Module.PromotedBitField(le) ?? le.Type, re.Type) };
     }
 
     /// <summary>Diagnose a write through a <c>const</c>-qualified lvalue (assignment
@@ -3128,6 +3136,7 @@ internal sealed partial class IrBuilder
     private CExpr Un(UnOp op, Item operand)
     {
         var oe = BuildExpr(operand);
+        if (op is UnOp.Plus or UnOp.Neg or UnOp.BitNot) { oe = Module.Promoted(oe); }
         // ++/-- on a const lvalue is a write — same constraint violation as assignment.
         if (op is UnOp.PreInc or UnOp.PostInc or UnOp.PreDec or UnOp.PostDec)
         {
@@ -3326,6 +3335,7 @@ internal sealed partial class IrBuilder
             // operand types vary): an undeclared one has its standard result type, not an
             // implicit int.
             var type = fn?.Return ?? (sym is null ? GenericBuiltinResult(name, args) : null) ?? CType.Int;
+            PromoteVariadicArgs(args, fn);
             return new Call(name, args, fn?.Params, calleeSym) { Type = type };
         }
 
@@ -3354,7 +3364,16 @@ internal sealed partial class IrBuilder
         }
         // The function pointer's parameter types drive the same call-argument
         // coercion as a direct call's (GH #230: `s.fn(0)` passes `null`).
+        PromoteVariadicArgs(args, calleeFn);
         return new IndirectCall(callee, args, calleeFn?.Params) { Type = calleeFn?.Return ?? CType.Int };
+    }
+
+    /// <summary>The integer promotions of the arguments a call passes to the <c>...</c> of <paramref name="fn"/> (C11
+    /// 6.5.2.2p7), where an argument's own type does not say so (<see cref="IrModule.Promoted"/>).</summary>
+    private void PromoteVariadicArgs(List<CExpr> args, CType.Func? fn)
+    {
+        if (fn is not { Variadic: true }) { return; }
+        for (var i = fn.Params.Count; i < args.Count; i++) { args[i] = Module.Promoted(args[i]); }
     }
 
     /// <summary>An identifier expression <paramref name="name"/> that no declaration in scope

@@ -1,0 +1,14 @@
+1 1 0 1 0
+1 1 0 1 1
+1 1 1
+1 0 1
+-3 -4 -2 -1
+int int int int unsigned int unsigned
+-7 -7
+1 1 0
+minus one
+three
+1 1 1
+3 3
+1 1 1 1 1
+29 4 -3 -13 613566742 16 31 15

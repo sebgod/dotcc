@@ -668,17 +668,9 @@ internal sealed partial class CSharpBackend
             _ => null,
         };
         while (target is Paren p) { target = p.Inner; }
-        if (target is not Member m || IrModule.MemberOwner(m) is not { } owner || _module?.StructFieldsOf(owner.Name) is not { } fields)
-        {
-            return null;
-        }
-        foreach (var f in fields)
-        {
-            if (f.Name != m.Field) { continue; }
-            return f.BitWidth is { } width && width < f.Type.SizeOf * 8 && f.Type.Unqualified is not CType.Prim { Name: "_Bool" }
+        return target is Member m && _module?.FieldOf(m) is { BitWidth: { } width } f
+            && width < f.Type.SizeOf * 8 && f.Type.Unqualified is not CType.Prim { Name: "_Bool" }
                 ? (f, width) : null;
-        }
-        return null;
     }
 
     /// <summary>Format an unsigned bit-mask literal in the right C# form for a unit's
@@ -1656,7 +1648,7 @@ internal sealed partial class CSharpBackend
         var (target, again) = EvaluatedOnce(a.Target);
         var type = a.Target.Type.Unqualified;
         var common = (a.OpType ?? (type.IsArithmetic ? CType.UsualArithmetic(type, type) : type)).Unqualified;
-        CExpr value = new Binary(op, again, a.Value) { Type = common, UsualConversions = op is not (BinOp.Shl or BinOp.Shr), Pos = a.Pos };
+        CExpr value = new Binary(op, _module?.Promoted(again) ?? again, a.Value) { Type = common, UsualConversions = op is not (BinOp.Shl or BinOp.Shr), Pos = a.Pos };
         if (Cs(common) != Cs(type)) { value = new Cast(type, value) { Type = type, Pos = a.Pos }; }
         return a with { CompoundOp = null, OpType = null, Target = target, Value = value };
     }
