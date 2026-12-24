@@ -10,6 +10,7 @@ anon-struct-decl
 anon-struct-member
 anon-union-decl
 anon-union-member
+array-as-pointer
 array-compound-literal
 array-compound-literal-expr
 array-designators

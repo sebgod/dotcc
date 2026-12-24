@@ -1349,11 +1349,11 @@ internal sealed partial class IrBuilder
     }
 
     /// <summary>The CType of <paramref name="field"/> read off the struct/union
-    /// that <paramref name="baseExpr"/>'s type names (pointer levels peeled), or
+    /// that <paramref name="owner"/> names (pointer levels peeled), or
     /// <see cref="CType.Int"/> when unknown (e.g. an as-yet-unregistered struct).</summary>
-    private CType MemberType(CExpr baseExpr, string field)
+    private CType MemberType(CType owner, string field)
     {
-        var t = baseExpr.Type;
+        var t = owner;
         while (t is CType.Pointer p) { t = p.Pointee; }
         if (t is CType.Named n && _structFields.TryGetValue(n.Name, out var fields))
         {
@@ -2802,11 +2802,13 @@ internal sealed partial class IrBuilder
         var els = BuildExpr(t.Arg4);
         // Result type: arithmetic arms reconcile per the usual conversions; if either
         // arm is a pointer/array/function the result is THAT (C: `cond ? ptr : NULL`
-        // is the pointer type, not the null constant's int) — else the then-arm's type.
+        // is the pointer type, not the null constant's int) — else the then-arm's type. An
+        // array arm is a pointer to its element (C11 6.3.2.1p3), so `c ? "text" : 0` has a
+        // null pointer in its other arm and `sizeof` of either is a pointer's.
         static bool IsPtrish(CType t) => t.Unqualified is CType.Pointer or CType.Array or CType.Func;
         var ty = then.Type.IsArithmetic && els.Type.IsArithmetic ? CType.UsualArithmetic(then.Type, els.Type)
-               : IsPtrish(then.Type) ? then.Type
-               : IsPtrish(els.Type) ? els.Type
+               : IsPtrish(then.Type) ? Decayed(then.Type)
+               : IsPtrish(els.Type) ? Decayed(els.Type)
                : then.Type;
         // A null pointer constant arm opposite a pointer is that pointer type's null (C11
         // 6.5.15p6), as for == (Rel): dlmalloc's `m->top == 0 ? 0 : segment_holding(...)`.
@@ -2843,25 +2845,27 @@ internal sealed partial class IrBuilder
     /// <summary>Build a member access, routing a promoted (anonymous-aggregate)
     /// field through its hidden container: <c>v.i</c> on an aggregate whose <c>i</c>
     /// came from an anonymous <c>struct/union {…};</c> becomes <c>v.hidden.i</c>.
-    /// Recurses so a field promoted through several nesting levels still resolves.</summary>
+    /// Recurses so a field promoted through several nesting levels still resolves.
+    /// The base of <c>-&gt;</c> may be an array, which is a pointer to its first element.</summary>
     private CExpr BuildMemberAccess(CExpr base_, string field, bool arrow)
     {
-        if (StructCanonical(base_.Type) is { } canonical
+        var owner = arrow ? Decayed(base_.Type) : base_.Type;
+        if (StructCanonical(owner) is { } canonical
             && _promoted.TryGetValue(canonical, out var pm)
             && pm.TryGetValue(field, out var p))
         {
-            var hidden = new Member(base_, p.Hidden, arrow) { Type = new CType.Named(p.Nested).WithQuals(MemberQuals(base_, arrow)), IsLValue = true };
+            var hidden = new Member(base_, p.Hidden, arrow) { Type = new CType.Named(p.Nested).WithQuals(MemberQuals(owner, arrow)), IsLValue = true };
             return BuildMemberAccess(hidden, field, arrow: false);
         }
-        return new Member(base_, field, arrow) { Type = MemberType(base_, field).WithQuals(MemberQuals(base_, arrow)), IsLValue = true };
+        return new Member(base_, field, arrow) { Type = MemberType(owner, field).WithQuals(MemberQuals(owner, arrow)), IsLValue = true };
     }
 
     /// <summary>The qualifiers a member access inherits from its object (C11 6.5.2.3p3, p4): a member
     /// of a <c>const</c> or <c>volatile</c> struct or union is itself so qualified, through <c>.</c> or
     /// through a pointer to one.</summary>
-    private static TypeQual MemberQuals(CExpr base_, bool arrow)
+    private static TypeQual MemberQuals(CType owner, bool arrow)
     {
-        var obj = arrow ? (base_.Type.Unqualified as CType.Pointer)?.Pointee : base_.Type;
+        var obj = arrow ? (owner.Unqualified as CType.Pointer)?.Pointee : owner;
         return obj is null ? TypeQual.None : obj.Quals & (TypeQual.Const | TypeQual.Volatile);
     }
 
@@ -3014,20 +3018,19 @@ internal sealed partial class IrBuilder
         // C99 _Complex (lowered to System.Numerics.Complex): arithmetic with a
         // complex operand yields complex — its C# operators handle complex×real.
         if (IsComplexType(l) || IsComplexType(r)) { return CType.Complex; }
-        static CType Decay(CType t) => t.Unqualified switch
-        {
-            CType.Array a => new CType.Pointer(a.Element),
-            var u => u,
-        };
         var lPtr = l.Unqualified is CType.Pointer or CType.Array;
         var rPtr = r.Unqualified is CType.Pointer or CType.Array;
         if (op is BinOp.Add or BinOp.Sub && (lPtr || rPtr))
         {
-            return lPtr && rPtr ? CType.Long : Decay(lPtr ? l : r);
+            return lPtr && rPtr ? CType.Long : Decayed(lPtr ? l : r);
         }
         if (op is BinOp.Shl or BinOp.Shr) { return CType.IntegerPromote(l).Unqualified; }
         return CType.UsualArithmetic(l, r);
     }
+
+    /// <summary>The type an operand of type <paramref name="t"/> has as a value: an array is a pointer to its element (C11
+    /// 6.3.2.1p3), anything else its own unqualified type.</summary>
+    private static CType Decayed(CType t) => t.Unqualified is CType.Array a ? new CType.Pointer(a.Element) : t.Unqualified;
 
     private CExpr Asn(BinOp? op, Item l, Item r)
     {
