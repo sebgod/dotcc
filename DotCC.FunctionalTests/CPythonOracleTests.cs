@@ -122,9 +122,7 @@ public sealed class CPythonOracleTests
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("could not start bash");
         p.StandardInput.Write("set -e\n" + script);
         p.StandardInput.Close();
-        var stdout = p.StandardOutput.ReadToEnd();
-        var stderr = p.StandardError.ReadToEnd();
-        p.WaitForExit();
+        var (stdout, stderr) = p.ReadToExit();
         return (p.ExitCode == 0 ? stdout : stdout + stderr, p.ExitCode);
     }
 

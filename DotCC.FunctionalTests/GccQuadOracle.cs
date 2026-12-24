@@ -244,8 +244,7 @@ internal static class GccQuadOracle
         psi.ArgumentList.Add(windowsPath.Replace('\\', '/'));
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("failed to spawn wsl.exe for wslpath");
-        var outp = proc.StandardOutput.ReadToEnd().Trim();
-        proc.WaitForExit();
+        var outp = proc.ReadToExit().Stdout.Trim();
         if (proc.ExitCode != 0 || outp.Length == 0)
         {
             throw new InvalidOperationException($"wslpath failed for '{windowsPath}'.");
@@ -269,9 +268,7 @@ internal static class GccQuadOracle
         psi.ArgumentList.Add(command);
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("failed to spawn wsl.exe");
-        var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
+        var (stdout, stderr) = proc.ReadToExit();
         return (stdout, stderr, proc.ExitCode);
     }
 

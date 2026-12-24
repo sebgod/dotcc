@@ -169,8 +169,7 @@ public sealed class WasmSurfaceProbeTests
         }
         if (proc is not { } p) { throw new InvalidOperationException($"failed to start {file}"); }
 
-        var stderr = p.StandardError.ReadToEnd();
-        p.WaitForExit();
+        var stderr = p.ReadToExit().Stderr;
         if (p.ExitCode != 0)
         {
             throw new InvalidOperationException($"{file} exited {p.ExitCode}: {stderr}");

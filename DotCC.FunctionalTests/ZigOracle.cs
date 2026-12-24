@@ -191,9 +191,7 @@ internal static class ZigOracle
         foreach (var a in args) { psi.ArgumentList.Add(a); }
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException($"failed to spawn '{fileName}'");
-        var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
+        var (stdout, stderr) = proc.ReadToExit();
         return (stdout, stderr, proc.ExitCode);
     }
 
