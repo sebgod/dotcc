@@ -1020,25 +1020,8 @@ internal sealed partial class CSharpBackend
                 foreach (var st in q.Stmts) { Stmt(sb, st, ind); }
                 break;
             case DeclStmt d:
-            {
-                // Render the declaration with hoisting enabled (a value-comma
-                // initializer hoists its side effects), then flush before the decl.
-                var tmp = new StringBuilder();
-                var prev = _canHoist;
-                _canHoist = true;
-                EmitDeclStmt(tmp, d, pad);
-                _canHoist = prev;
-                FlushPending(sb, pad);
-                // C23 `[[maybe_unused]]` → bracket the local(s) with a scoped
-                // warning suppression: CS0168 (declared, never used) + CS0219
-                // (assigned, never used). The faithful lowering of "don't warn if
-                // this stays unused" — the hoisted side effects above are NOT
-                // wrapped (they aren't the unused local).
-                if (d.MaybeUnused) { sb.Append(pad).Append("#pragma warning disable CS0168, CS0219 // C23 maybe_unused\n"); }
-                sb.Append(tmp);
-                if (d.MaybeUnused) { sb.Append(pad).Append("#pragma warning restore CS0168, CS0219\n"); }
+                EmitDeclStmt(sb, d, pad);
                 break;
-            }
             case ArrayDecl a when _perCall && _callStorage is { } storage:
                 PerCallArrayDecl(sb, storage, a, pad);
                 break;
@@ -1289,7 +1272,7 @@ internal sealed partial class CSharpBackend
                 {
                     // A for-init that declares no automatic object (a `static` local's
                     // storage is a DotCcGlobals field) leaves the clause empty.
-                    DeclStmt { Decls.Count: > 0 } d => DeclInline(d),
+                    DeclStmt { Decls: { Count: > 0 } vars } => $"{Cs(vars[0].Sym.Type)} {string.Join(", ", vars.Select(Declarator))}",
                     ExprStmt e => Effect(e.Expr),
                     _ => "",
                 };
@@ -2375,37 +2358,45 @@ internal sealed partial class CSharpBackend
         _ => v,
     };
 
-    /// <summary>Render a declaration in statement position. When every declarator
-    /// shares a C# type it's one C# declaration (<c>int a = 0, b = 1;</c>); when
-    /// the per-declarator types differ (C's <c>int *a, b;</c> — a is a pointer, b
-    /// is not — which C# can't express in one statement since <c>int* a, b</c>
-    /// makes both pointers) it splits into one statement per declarator.</summary>
+    /// <summary>Render a declaration in statement position: its variables in order, neighbours of one C# type in one C#
+    /// declaration (<c>int a = 0, b = 1;</c>). C's <c>int *a, b;</c> takes two, since <c>int* a, b</c> makes both pointers
+    /// in C#. So does a variable whose initializer hoists statements: they run after the initializers before it (C11 6.8p4).
+    /// C23's <c>[[maybe_unused]]</c> brackets the variables, not the hoisted statements, with a suppression of CS0168
+    /// (declared, never used) and CS0219 (assigned, never used).</summary>
     private void EmitDeclStmt(StringBuilder sb, DeclStmt d, string pad)
     {
-        if (d.Decls.Count == 0) { return; }
-        var firstCs = Cs(d.Decls[0].Sym.Type);
-        if (d.Decls.All(e => Cs(e.Sym.Type) == firstCs))
+        var type = "";
+        var variables = new List<string>();
+        void Declare()
         {
-            sb.Append(pad).Append(DeclInline(d)).Append(";\n");
-            return;
+            if (variables.Count == 0) { return; }
+            if (d.MaybeUnused) { sb.Append(pad).Append("#pragma warning disable CS0168, CS0219 // C23 maybe_unused\n"); }
+            sb.Append(pad).Append($"{type} {string.Join(", ", variables)};\n");
+            if (d.MaybeUnused) { sb.Append(pad).Append("#pragma warning restore CS0168, CS0219\n"); }
+            variables.Clear();
         }
-        foreach (var e in d.Decls)
+        foreach (var v in d.Decls)
         {
-            var init = e.Init is { } i ? Coerced(i, e.Sym.Type) : "default";
-            sb.Append(pad).Append($"{Cs(e.Sym.Type)} {e.Sym.TargetName} = {init};\n");
+            var prev = _canHoist;
+            _canHoist = true;
+            var text = Declarator(v);
+            _canHoist = prev;
+            var cs = Cs(v.Sym.Type);
+            if (cs != type || _pending.Count > 0)
+            {
+                Declare();
+                FlushPending(sb, pad);
+                type = cs;
+            }
+            variables.Add(text);
         }
+        Declare();
     }
 
-    // A single C# declaration (shared element type), used in statement position
-    // when all declarators agree and in `for`-initializer position.
-    private string DeclInline(DeclStmt d)
-    {
-        var type = d.Decls.Count > 0 ? Cs(d.Decls[0].Sym.Type) : "int";
-        var parts = d.Decls.Select(e => e.Init is { } init
-            ? $"{e.Sym.TargetName} = {Coerced(init, e.Sym.Type)}"
-            : $"{e.Sym.TargetName} = default");
-        return $"{type} {string.Join(", ", parts)}";
-    }
+    /// <summary>A variable of a C# declaration, with its initializer; <c>default</c> when C leaves it indeterminate, as C#
+    /// wants every variable assigned before it is read.</summary>
+    private string Declarator(LocalDecl v)
+        => $"{v.Sym.TargetName} = {(v.Init is { } init ? Coerced(init, v.Sym.Type) : "default")}";
 
     // ---- expressions -----------------------------------------------------
     //
@@ -2942,12 +2933,7 @@ internal sealed partial class CSharpBackend
                 // operands as statements and become just the value operand (closure-
                 // free — no CS1686 on a captured local's address). Otherwise fall back
                 // to the inline tuple / IIFE value form.
-                if (_canHoist)
-                {
-                    for (var i = 0; i < co.Items.Count - 1; i++) { _pending.Add(RenderStmtExpr(co.Items[i])); }
-                    return Render(co.Items[^1]);
-                }
-                return (CommaValue(co), PPrimary);
+                return _canHoist ? Render(LastAfterHoisting(co)) : (CommaValue(co), PPrimary);
             // A store of a ZERO-SIZE value (task #135): a `void` field, which the struct omits (std.array_hash_map's
             // `result.hash = …` when `Hash` is `void`), or a `void`-as-data element through a pointer, which zig's
             // std.MultiArrayList leaves `undefined` for a zero-size field (`items(.hash)[i] = …`). zig stores nothing,
@@ -3230,8 +3216,7 @@ internal sealed partial class CSharpBackend
             case CommaOp co when _canHoist:
                 // At a hoistable position the leading operands become statements (as
                 // Render does) and the last one is the condition.
-                for (var i = 0; i < co.Items.Count - 1; i++) { _pending.Add(RenderStmtExpr(co.Items[i])); }
-                return Truth(co.Items[^1], negate);
+                return Truth(LastAfterHoisting(co), negate);
             case Binary { Op: BinOp.Eq or BinOp.Ne } eq when negate:
                 // Inverting equality is exact, NaN included: !(a == b) is a != b.
                 return Truth(eq with { Op = eq.Op == BinOp.Eq ? BinOp.Ne : BinOp.Eq });
@@ -3882,15 +3867,38 @@ internal sealed partial class CSharpBackend
         // rather than a value tuple/delegate. This is also the ONLY correct lowering
         // when the comma's value is void (`api_check` = `((void)l, lua_assert(...))`,
         // `lua_lock` = `((void)0)`), where a Func<void>/tuple element is illegal C#.
-        if (e is CommaOp co) { return string.Join("; ", co.Items.Select(RenderStmtExpr)); }
+        if (e is CommaOp co)
+        {
+            return _canHoist ? RenderStmtExpr(LastAfterHoisting(co)) : string.Join("; ", co.Items.Select(RenderStmtExpr));
+        }
         // A void-typed conditional (`c ? voidA() : voidB()`) has no C# value form
         // (CS0173) — in statement/discard position it IS an if/else. Arms recurse
         // (a nested void `?:`); each arm renders in statement position too.
         if (e is CondExpr ct && ct.Type.Unqualified is CType.VoidType)
         {
-            return $"if ({Truth(ct.Cond).Text}) {{ {RenderStmtExpr(ct.Then)}; }} else {{ {RenderStmtExpr(ct.Else)}; }}";
+            var test = Truth(ct.Cond).Text;
+            return $"if ({test}) {Branch(() => RenderStmtExpr(ct.Then))} else {Branch(() => RenderStmtExpr(ct.Else))}";
         }
         return IsStmtExpr(e) ? Effect(e) : $"_ = {Sub(e, PAssign)}";
+    }
+
+    /// <summary>Hoist every operand of the comma <paramref name="co"/> but the last, each after what it hoists itself, so that
+    /// they run in order; the last is returned, for the caller to render in the comma's place.</summary>
+    private CExpr LastAfterHoisting(CommaOp co)
+    {
+        foreach (var operand in co.Items.SkipLast(1)) { _pending.Add(RenderStmtExpr(operand)); }
+        return co.Items[^1];
+    }
+
+    /// <summary>A block of the statement <paramref name="render"/> returns, after those it hoists: code that runs only when
+    /// its branch is taken keeps them inside that branch.</summary>
+    private string Branch(System.Func<string> render)
+    {
+        var start = _pending.Count;
+        var last = render();
+        var hoisted = string.Concat(_pending.Skip(start).Select(p => p + "; "));
+        _pending.RemoveRange(start, _pending.Count - start);
+        return $"{{ {hoisted}{last}; }}";
     }
 
     /// <summary>An expression whose value is discarded, without the parentheses and
@@ -4010,21 +4018,10 @@ internal sealed partial class CSharpBackend
         var temp = $"__ct{_condTemps++}";
         _pending.Add($"{Cs(t.Type)} {temp}");
         var cond = Truth(t.Cond).Text;
-        string Branch(CExpr arm)
-        {
-            var start = _pending.Count;
-            var value = IsUnreachableCall(arm) ? null : armValue(arm);
-            var body = new StringBuilder("{ ");
-            for (var i = start; i < _pending.Count; i++) { body.Append(_pending[i]).Append("; "); }
-            _pending.RemoveRange(start, _pending.Count - start);
-            body.Append(value is null
-                ? "throw new System.Diagnostics.UnreachableException(\"unreachable() reached\"); }"
-                : $"{temp} = {value}; }}");
-            return body.ToString();
-        }
-        var then = Branch(t.Then);
-        var els = Branch(t.Else);
-        _pending.Add($"if ({cond}) {then} else {els}");
+        string Arm(CExpr arm) => Branch(() => IsUnreachableCall(arm)
+            ? "throw new System.Diagnostics.UnreachableException(\"unreachable() reached\")"
+            : $"{temp} = {armValue(arm)}");
+        _pending.Add($"if ({cond}) {Arm(t.Then)} else {Arm(t.Else)}");
         return temp;
     }
 
@@ -4037,13 +4034,7 @@ internal sealed partial class CSharpBackend
     {
         var temp = $"__ct{_condTemps++}";
         _pending.Add($"bool {temp} = {Truth(lg.Left).Text}");
-        var start = _pending.Count;
-        var right = Truth(lg.Right).Text;
-        var body = new StringBuilder("{ ");
-        for (var i = start; i < _pending.Count; i++) { body.Append(_pending[i]).Append("; "); }
-        _pending.RemoveRange(start, _pending.Count - start);
-        body.Append(temp).Append(" = ").Append(right).Append("; }");
-        _pending.Add($"if ({(lg.Op == BinOp.LogAnd ? temp : "!" + temp)}) {body}");
+        _pending.Add($"if ({(lg.Op == BinOp.LogAnd ? temp : "!" + temp)}) {Branch(() => $"{temp} = {Truth(lg.Right).Text}")}");
         return temp;
     }
 
