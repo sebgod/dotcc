@@ -1049,10 +1049,9 @@ internal sealed partial class CSharpBackend
                 break;
             case ExprStmt es:
             {
-                // A statement-level comma discards every operand's value — emit one
-                // statement per operand, BRACED so a braceless nested body (`if (c)
-                // (a, b); else …`, `while (…) (a, b);`) stays a single statement. Peel
-                // parens / a void cast (`(void)(a, b)`, `api_check`) to find the comma.
+                // A statement-level comma discards every operand's value, so it is one
+                // statement per operand. Peel parens / a void cast (`(void)(a, b)`,
+                // `api_check`) to find the comma.
                 var inner = PeelDiscard(es.Expr);
                 // `unreachable()` (C23) → a real C# `throw`, NOT a plain call to
                 // the [DoesNotReturn] helper: C#'s CS0161 "not all code paths
@@ -1081,16 +1080,13 @@ internal sealed partial class CSharpBackend
                 }
                 else if (inner is CommaOp co)
                 {
-                    // The comma's value is discarded, so each operand is a statement;
-                    // pure operands are dropped (no effect). All pure → an empty stmt.
+                    // Pure operands are dropped (no effect). All pure → an empty stmt. The others share the
+                    // statement's own block, where a compound literal's object lives (C11 6.5.2.5p5). They count as
+                    // hoisted, which gives a braceless body (`if (c) a, b; else …`) its braces.
                     var effects = co.Items.Where(it => !IsPure(it)).ToList();
                     if (effects.Count == 0) { sb.Append(pad).Append(";\n"); }
-                    else
-                    {
-                        sb.Append(pad).Append("{\n");
-                        foreach (var item in effects) { sb.Append(Pad(ind + 1)).Append(RenderStmtExpr(item)).Append(";\n"); }
-                        sb.Append(pad).Append("}\n");
-                    }
+                    foreach (var item in effects) { Stmt(sb, new ExprStmt(item) { Pos = es.Pos }, ind); }
+                    if (effects.Count > 1) { _hoistedCount++; }
                 }
                 else if (IsPure(inner))
                 {
@@ -2766,13 +2762,9 @@ internal sealed partial class CSharpBackend
                 }
                 // An ARRAY member of an rvalue struct (`(struct S){…}.arr[i]`, `f().arr`) is
                 // inline storage with no address: a fixed buffer or [InlineArray] of an
-                // rvalue can't be indexed or decayed (CS1666/CS1612). Materialize the rvalue
-                // into a block-local temp first (C's automatic storage for the unnamed
-                // object), as `&(T){…}` does.
-                if (!m.Arrow && m.Type.Unqualified is CType.Array tempArr && !m.Base.IsLValue && _canHoist)
+                // rvalue can't be indexed or decayed (CS1666/CS1612).
+                if (!m.Arrow && m.Type.Unqualified is CType.Array tempArr && !NamesObject(m.Base) && ObjectOf(m.Base) is { } temp)
                 {
-                    var temp = $"__cl{_clCounter++}";
-                    _pending.Add($"{Cs(m.Base.Type)} {temp} = {Expr(m.Base)}");
                     var tdot = $"{temp}.{DotCC.EmitHelpers.Id(m.Field)}";
                     return IsFixedBufferType(Cs(tempArr.FlatElement))
                         ? QualifiedRead(m, tdot, PPostfix)
@@ -3105,19 +3097,9 @@ internal sealed partial class CSharpBackend
                 return ($"({Cs(u.Type)})&(({Cs(pm.Base.Type)}*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref {BareLValue(pm.Base)}))->{DotCC.EmitHelpers.Id(pm.Field)}", PUnary);
             case UnOp.AddrOf when RootsAtGlobal(u.Operand):
                 return ($"({Cs(u.Type)})System.Runtime.CompilerServices.Unsafe.AsPointer(ref {BareLValue(u.Operand)})", PUnary);
-            // &<rvalue> — the address of a materialized temporary: a C compound literal
-            // `&(T){…}` or a Zig typed struct literal `&T{…}` (both lower to a StructInit
-            // rvalue). C# forbids `&new T{…}` (CS0211), so bind the literal to a block-local
-            // temp — C's automatic storage for the compound literal's unnamed object — and
-            // take ITS address (a stack local is non-moveable, so `&local` needs no `fixed`).
-            // Hoistable contexts only; elsewhere fall through (a non-hoistable `&literal` is
-            // rare and unsupported, same leniency as the StackArray case).
-            case UnOp.AddrOf when !u.Operand.IsLValue && _canHoist:
-            {
-                var name = $"__cl{_clCounter++}";
-                _pending.Add($"{Cs(u.Operand.Type)} {name} = {Expr(u.Operand)}");
-                return ($"&{name}", PUnary);
-            }
+            // &<rvalue>: a C compound literal `&(T){…}` or a Zig typed struct literal `&T{…}`
+            // (both lower to a StructInit rvalue). C# forbids `&new T{…}` (CS0211).
+            case UnOp.AddrOf when !NamesObject(u.Operand) && ObjectOf(u.Operand) is { } unnamed: return ($"&{unnamed}", PUnary);
             // BareLValue so `&` of a volatile lvalue takes the address, not the
             // address of a Volatile.Read(...) call.
             case UnOp.AddrOf: return ($"&{BareLValue(u.Operand)}", PUnary);
@@ -3899,6 +3881,36 @@ internal sealed partial class CSharpBackend
         var hoisted = string.Concat(_pending.Skip(start).Select(p => p + "; "));
         _pending.RemoveRange(start, _pending.Count - start);
         return $"{{ {hoisted}{last}; }}";
+    }
+
+    /// <summary>Whether <paramref name="e"/> names an object, not only a value: an lvalue, or a variable, what a pointer
+    /// points at, or a part of either, which the zig front end also uses where the program has no lvalue.</summary>
+    private static bool NamesObject(CExpr e) => e.IsLValue || e switch
+    {
+        VarRef or Index or Unary { Op: UnOp.Deref } => true,
+        Paren p => NamesObject(p.Inner),
+        Member m => m.Arrow || NamesObject(m.Base),
+        _ => false,
+    };
+
+    /// <summary>An object that holds the value of <paramref name="e"/>, as the text that names it: C gives one to a compound
+    /// literal (C11 6.5.2.5p5) and to a returned struct whose array member is used (6.2.4p8), where C# has only the value.
+    /// It is a local of its block when a statement can go before this one. A loop's condition, one arm of a conditional or an
+    /// element of an array's initializer has no such place, so the function takes storage for the object once per call and
+    /// fills it here. At file scope it lives as long as the program.</summary>
+    private string? ObjectOf(CExpr e)
+    {
+        if (_canHoist)
+        {
+            var name = $"__cl{_clCounter++}";
+            _pending.Add($"{Cs(e.Type)} {name} = {Expr(e)}");
+            return name;
+        }
+        var one = _staticInit ? PinnedArrayText(new PinnedArray(e.Type, [e], null) { Type = new CType.Pointer(e.Type) })
+            : _callStorage is { } storage ? FilledArray(storage, e.Type, 1, [e]).Text
+            : null;
+        // An array of pointers comes as a cast, since a pointer cannot be a C# type argument.
+        return one is null ? null : IsPointerType(e.Type) ? $"({one})[0]" : $"{one}[0]";
     }
 
     /// <summary>An expression whose value is discarded, without the parentheses and
