@@ -73,7 +73,8 @@ public sealed class ZigComptimeEngineTests
                 return i;
             }
             """);
-        cs.ShouldContain("byte* buf = stackalloc byte[3];");
+        cs.ShouldContain("byte* __arr0 = stackalloc byte[3];");
+        cs.ShouldContain("byte* buf = __arr0;");
         System.Text.RegularExpressions.Regex.Matches(cs, @"static ulong three\(\)").Count.ShouldBe(1);
     }
 

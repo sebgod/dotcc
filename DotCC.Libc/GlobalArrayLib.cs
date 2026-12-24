@@ -69,6 +69,20 @@ public static unsafe partial class Libc
     }
 
     /// <summary>
+    /// Store <paramref name="init"/> into the block-scope array of <paramref name="count"/>
+    /// elements at <paramref name="dst"/>, zero the elements it does not reach, as C does for a
+    /// short initializer, and return <paramref name="dst"/>. Lowering for an array whose
+    /// declaration (or compound literal) may be reached again in the same call: the emitted
+    /// function takes the storage once, at its top.
+    /// </summary>
+    public static T* FillArray<T>(T* dst, int count, ReadOnlySpan<T> init)
+    {
+        init.CopyTo(new Span<T>(dst, count));
+        new Span<T>(dst + init.Length, count - init.Length).Clear();
+        return dst;
+    }
+
+    /// <summary>
     /// The storage of a file-scope array of function pointers, initialised from
     /// <paramref name="arr"/>: a <c>delegate*</c> can't be a generic argument, so the emitter
     /// builds the initializer as an array and this copies it into native memory of the same

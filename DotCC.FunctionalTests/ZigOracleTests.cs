@@ -8003,6 +8003,66 @@ public sealed class ZigOracleTests
             "    std.debug.print(\"{d} {d}\\n\", .{ enclosing(), interrupted() });\n" +
             "}\n", 0,
             "1 8 99\n0 254 11\n1 7\n15219 210" },
+        // An array declared in a loop (or in a defer, where C# allows no stackalloc) takes its storage once per call, so a long
+        // loop does not overflow the stack, and its initializer is stored on every pass (GH #455).
+        new object[] { "arrays_in_loops",
+            "const std = @import(\"std\");\n" +
+            "const P = struct { x: i32, n: ?u8 = null };\n" +
+            "fn sum(p: []const u32) u64 {\n" +
+            "    var t: u64 = 0;\n" +
+            "    for (p) |x| t += x;\n" +
+            "    return t;\n" +
+            "}\n" +
+            "fn deferred(x: u8) !u8 {\n" +
+            "    defer {\n" +
+            "        var b = [_]u8{ x, 1, 0 };\n" +
+            "        b[2] = 4;\n" +
+            "        std.debug.print(\"defer {d} {d} {d}\\n\", .{ b[0], b[1], b[2] });\n" +
+            "    }\n" +
+            "    errdefer {\n" +
+            "        const e = [_]u8{ 9, x };\n" +
+            "        std.debug.print(\"errdefer {d} {d}\\n\", .{ e[0], e[1] });\n" +
+            "    }\n" +
+            "    if (x == 2) return error.Two;\n" +
+            "    return x;\n" +
+            "}\n" +
+            "pub fn main() void {\n" +
+            "    var i: u32 = 0;\n" +
+            "    var t: u64 = 0;\n" +
+            "    while (i < 100000) : (i += 1) {\n" +
+            "        var a: [64]u32 = undefined;\n" +
+            "        a[i & 63] = i;\n" +
+            "        t += a[i & 63];\n" +
+            "        var b = [_]u32{ i, 2, 3, 0, 0 };\n" +
+            "        b[4] += 1;\n" +
+            "        t += sum(&b) + sum(&[_]u32{ i, 7, 0 });\n" +
+            "        var grid = [_][3]u8{ .{ 1, 2, 3 }, .{ 0, 0, 1 } };\n" +
+            "        for (grid) |row| {\n" +
+            "            grid[1][0] = 5;\n" +
+            "            for (row) |c| t += c;\n" +
+            "        }\n" +
+            "        const copy = grid;\n" +
+            "        t += copy[1][0];\n" +
+            "        const ps = [_]P{ .{ .x = 1 }, .{ .x = 2, .n = 3 } };\n" +
+            "        for (ps) |p| t += p.n orelse 1;\n" +
+            "    }\n" +
+            "    std.debug.print(\"{d}\\n\", .{t});\n" +
+            "    var k: u8 = 0;\n" +
+            "    while (k < 3) : (k += 1) {\n" +
+            "        var a: [6]u8 = @splat(0);\n" +
+            "        var c = std.mem.zeroes([3]u32);\n" +
+            "        var d: [2][2]u8 = .{ .{ 0, k }, .{ 0, 0 } };\n" +
+            "        var f: [4:0]u8 = .{ 'a', 0, 0, 0 };\n" +
+            "        std.debug.print(\"{d} {d} {d} {d} {d}\\n\", .{ a[5], c[2], d[0][1], d[1][1], f[3] });\n" +
+            "        a[5] = 1;\n" +
+            "        c[2] = 3;\n" +
+            "        d[1][1] = 4;\n" +
+            "        f[3] = 6;\n" +
+            "    }\n" +
+            "    _ = deferred(1) catch 0;\n" +
+            "    _ = deferred(2) catch 0;\n" +
+            "}\n",
+            0, "15002750000\n0 0 0 0 0\n0 0 1 0 0\n0 0 2 0 0\ndefer 1 1 4\nerrdefer 9 2\ndefer 2 1 4" },
         // A `for` over an array walks its VALUE (GH #432): a store in the body, by name, through a pointer or in a call, does not
         // show in the captures; `for (&a)` walks the array itself, where it does.
         new object[] { "for_walks_array_value",

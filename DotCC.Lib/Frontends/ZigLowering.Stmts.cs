@@ -339,8 +339,8 @@ internal sealed partial class ZigLowering
     private static bool IsArrayLvalue(CExpr e) =>
         e is VarRef or Member or DotCC.Ir.Index or CondExpr or Unary { Op: UnOp.Deref } || e is Paren p && IsArrayLvalue(p.Inner);
     /// <summary>Declare <paramref name="sym"/> as a fresh <c>[N]T</c> local and copy <paramref name="source"/>'s elements
-    /// into it. With <paramref name="oncePerCall"/> the storage is the function's (<see cref="ArrayDecl.OncePerCall"/>).</summary>
-    private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, long count, CExpr source, bool oncePerCall = false)
+    /// into it.</summary>
+    private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, long count, CExpr source)
     {
         _arrayCopySources[sym] = source;
         // A multi-dimensional array (`const plane = cube[1];` of a `[2][2][2]u8`, task #152) is one flat run: its storage
@@ -350,7 +350,7 @@ internal sealed partial class ZigLowering
         var target = new VarRef(sym) { Type = arr, IsLValue = true };
         return new Seq(new List<CStmt>
         {
-            new ArrayDecl(sym, arr.FlatElement, countLit, null) { OncePerCall = oncePerCall },
+            new ArrayDecl(sym, arr.FlatElement, countLit, null),
             new ExprStmt(ArrayElementCopy(target, source, arr, count)),
         });
     }

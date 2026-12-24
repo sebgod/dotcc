@@ -4960,7 +4960,8 @@ public sealed class ZigStdHelperShapesTests
         // Task #159 (std.crypto.siphash's `const blob = b[off..][0..8].*;` passed to `round(self, b: [8]u8)`): the deref is
         // an ARRAY value, so the local gets its own storage and a copy (a `var` bound to the slice wrote through to the
         // source). zig returns 71.
-        cs.ShouldContain("byte* blob = stackalloc byte[4];");
+        cs.ShouldContain("byte* __arr0 = stackalloc byte[4];");
+        cs.ShouldContain("byte* blob = __arr0;");
     }
 
     [Fact]

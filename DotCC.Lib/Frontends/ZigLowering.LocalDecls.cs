@@ -373,7 +373,7 @@ internal sealed partial class ZigLowering
         }
         // `var b: [N]T = …;` → a stackalloc'd C array (ArrayDecl → `T* b = stackalloc T[…]`), so
         // `b[i]` / `b[lo..hi]` reuse the array paths and yield a stack-backed slice. `undefined`
-        // gives a zeroed extent; an array literal (`.{…}` / `[N]T{…}`, Milestone K) gives a
+        // gives the extent alone, whose elements hold no value to rely on; an array literal (`.{…}` / `[N]T{…}`, Milestone K) gives a
         // stackalloc with the element inits. The literal lowers BEFORE the symbol is declared, so
         // the array name isn't visible in its own initializer.
         if (declared is CType.Array arr)
@@ -381,8 +381,9 @@ internal sealed partial class ZigLowering
             // `[N:s]T` sentinel array (part 4; non-zero sentinel in Milestone Z): reserve ONE extra
             // trailing slot for the sentinel. The symbol keeps the logical `CType.Array(element, N)`
             // type (so `.len` / slicing exclude the sentinel); only the stackalloc extent (and the
-            // literal's element list) grow by one. A ZERO sentinel rides C#'s zero-fill; a NON-ZERO
-            // sentinel is written into the trailing slot explicitly.
+            // literal's element list) grow by one. A ZERO sentinel is there from the start: the storage begins
+            // as zeros, also when a loop reuses it, and nothing but the sentinel may be stored in that slot. A
+            // NON-ZERO sentinel is written into it explicitly.
             var sentinel = IsSentinelArrayType(typeItem);
             var sentVal = sentinel ? SentinelArrayValue(typeItem) : 0;
             if (initExpr.Content is Zig.UndefinedLit)
@@ -392,10 +393,10 @@ internal sealed partial class ZigLowering
                 var n = (arr.Count ?? 0) * RowFlatCount(arr) + (sentinel ? 1 : 0);
                 var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = arr });
                 var count = new LitInt(n.ToString(CultureInfo.InvariantCulture), n) { Type = CType.Int };
-                var decl = new ArrayDecl(sym, arr.FlatElement, count, null);   // C# zero-fills the stackalloc
+                var decl = new ArrayDecl(sym, arr.FlatElement, count, null);
                 if (sentinel && sentVal != 0)
                 {
-                    // Zero-fill left the trailing slot at 0; write the actual non-zero sentinel there.
+                    // The trailing slot is still 0; write the actual non-zero sentinel there.
                     var nIdx = arr.Count ?? 0;
                     var slot = new DotCC.Ir.Index(new VarRef(sym) { Type = arr, IsLValue = true },
                         new LitInt(nIdx.ToString(CultureInfo.InvariantCulture), nIdx) { Type = CType.ULong })

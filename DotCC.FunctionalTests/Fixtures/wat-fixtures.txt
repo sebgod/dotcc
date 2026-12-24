@@ -150,6 +150,7 @@ line-continuation
 line-directive
 local-type-def
 locale-c
+loop-arrays
 loop-break
 macro-arg-prescan
 macro-funclike
@@ -192,6 +193,7 @@ restrict-qualifier
 runtime-owned-structs
 runtime-type-name-clash
 scanf-arg-order
+setjmp-arrays
 setjmp-capture-if
 setjmp-cleanup
 setjmp-nested

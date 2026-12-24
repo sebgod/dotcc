@@ -187,7 +187,7 @@ internal static class GotoScopeNormalizer
         /// the tail that leaves the head's block may read them (unicodeobject.c's
         /// <c>{ Py_UCS4 ch; restart: ch = …; }</c>). Each takes a name no other local has, since the
         /// enclosing block may declare the same one; an initializer stays where it ran, as an
-        /// assignment. Returns the head's remaining statements.</summary>
+        /// assignment (<see cref="ArrayStore"/> for an array's). Returns the head's remaining statements.</summary>
         private List<CStmt> HoistDecls(IEnumerable<CStmt> head)
         {
             var kept = new List<CStmt>();
@@ -209,7 +209,11 @@ internal static class GotoScopeNormalizer
                         break;
                     case ArrayDecl ad:
                         Rename(ad.Sym);
-                        _hoisted.Add(ad);
+                        _hoisted.Add(ad with { Inits = null });
+                        if (ad is { Inits: { } elems, CountExpr: LitInt { Value: { } count } })
+                        {
+                            kept.Add(new ArrayStore(ad.Sym, ad.Element, count, elems) { Pos = ad.Pos });
+                        }
                         break;
                     default:
                         kept.Add(st);
@@ -660,3 +664,8 @@ internal static class GotoScopeNormalizer
         _ => false,
     };
 }
+
+/// <summary>The initializer of an array whose declaration <see cref="GotoScopeNormalizer"/> moved ahead of it: stores
+/// <paramref name="Elems"/>, and then zeros, into the <paramref name="Count"/> elements of <paramref name="Sym"/>, at the
+/// place the declaration stood.</summary>
+internal sealed record ArrayStore(Symbol Sym, CType Element, long Count, IReadOnlyList<CExpr> Elems) : CStmt;

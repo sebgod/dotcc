@@ -84,11 +84,15 @@ public sealed class ZigForOperandsOnceTests
     [InlineData("const rows: [][2]u8 = &s.rows; for (rows) |row| { rows[0][0] = 9; t += row[0]; }")]
     [InlineData("var a = [_]u8{ 1, 2 }; inline for (a) |x| { a[1] = 9; t += x; }")]
     public void An_array_the_body_may_store_to_is_copied(string statements)
+        => EmitWalk(statements).ShouldContain("__each");
+
+    [Fact]
+    public void A_copy_made_in_a_loop_takes_its_storage_once()
     {
-        var cs = EmitWalk(statements);
-        cs.ShouldContain("__each");
-        // The storage is the function's: a stackalloc in a loop would take more of the stack on every turn.
-        cs.ShouldMatch(@"f\(S\* s\)\s*\{\s*byte\* __each\d+ = stackalloc byte\[\d\];");
+        // A stackalloc in the loop would take more of the stack on every turn (GH #455).
+        var cs = EmitWalk("var a = [_]u8{ 1, 2 }; while (t < 9) { for (a) |x| { a[1] = 9; t += x; } }");
+        cs.ShouldMatch(@"f\(S\* s\)\s*\{\s*byte\* __arr0 = stackalloc byte\[2\];");
+        cs.ShouldMatch(@"byte\* __each\d+ = __arr0;");
     }
 
     [Theory]

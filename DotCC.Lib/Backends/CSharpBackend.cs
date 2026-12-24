@@ -726,12 +726,14 @@ internal sealed partial class CSharpBackend
         if (fn.Sym.IsInline) { sb.Append("[MethodImpl(MethodImplOptions.AggressiveInlining)]\n"); }
         // `unsafe` only where the function needs it (NeedsUnsafe): a function over plain values is safe C#.
         sb.Append(NeedsUnsafe(fn) ? "static unsafe " : "static ").Append($"{Cs(retTy)} {fn.Sym.TargetName}({ps})\n");
-        _callStorage.Clear();
+        _callStorage = new StringBuilder();
+        _callArrays = 0;
         var bodyStart = sb.Length;
         // C lets a goto jump INTO a nested block; C# scopes labels to their
         // block. Hoist labeled tails until every goto is legal (no-op for the
         // overwhelming majority of functions — see GotoScopeNormalizer).
         var body = GotoScopeNormalizer.Normalize(fn.Body);
+        _perCall = JumpsBack(body);
         // A Zig `!T` function (error-union return) wraps its body so a propagated
         // `try` (ZigErrorReturn) converts back to an `Err` return — the exception-based
         // early-return-out-of-an-expression, modeled on the setjmp lowering. A `!void`
@@ -762,16 +764,135 @@ internal sealed partial class CSharpBackend
         return WithCallStorage(sb, bodyStart);
     }
 
-    /// <summary>The declarations of the current function's <see cref="ArrayDecl.OncePerCall"/> storage, gathered while its
-    /// body renders.</summary>
-    private readonly StringBuilder _callStorage = new();
+    // ---- arrays a function takes once per call ----------------------------
+    // A C# `stackalloc` takes new stack every time it runs and gives none back before the function returns, where C gives
+    // an array one place in the function's frame however often its declaration is reached. So an array whose declaration
+    // may be reached again in the same call takes its storage at the top of the function, and the declaration stores the
+    // initializer's values there. The same storage serves the places C# allows no `stackalloc` that a pointer can hold.
+
+    /// <summary>The declarations of the storage the current function takes once per call, gathered while its body renders.
+    /// Null outside a function.</summary>
+    private StringBuilder? _callStorage;
+
+    /// <summary>How many arrays <see cref="_callStorage"/> holds, which number their names.</summary>
+    private int _callArrays;
+
+    /// <summary>True while rendering code whose arrays take their storage once per call: it may run again before the function
+    /// returns (a loop, a setjmp's second return, a function that jumps back), or it is a handler, where C# allows no
+    /// <c>stackalloc</c> (CS0255).</summary>
+    private bool _perCall;
 
     /// <summary>The rendered function <paramref name="sb"/> with <see cref="_callStorage"/> as the first statements of its
     /// body, whose opening brace is the line at <paramref name="bodyStart"/>.</summary>
     private string WithCallStorage(StringBuilder sb, int bodyStart)
     {
-        if (_callStorage.Length > 0) { sb.Insert(bodyStart + "{\n".Length, _callStorage.ToString()); }
+        if (_callStorage is { Length: > 0 } storage) { sb.Insert(bodyStart + "{\n".Length, storage.ToString()); }
+        _callStorage = null;
         return sb.ToString();
+    }
+
+    /// <summary>Render a statement whose arrays take their storage once per call (<see cref="_perCall"/>).</summary>
+    private void PerCall(Action render)
+    {
+        var outer = _perCall;
+        _perCall = true;
+        render();
+        _perCall = outer;
+    }
+
+    /// <summary>Whether a <c>goto</c> in <paramref name="body"/> goes back to a label before it, so that the statements
+    /// between them may run again.</summary>
+    private static bool JumpsBack(CStmt body)
+    {
+        var passed = new HashSet<string>(StringComparer.Ordinal);
+        bool Back(CStmt s)
+        {
+            if (s is Goto g) { return passed.Contains(g.Label); }
+            if (s is Labeled l) { passed.Add(l.Name); }
+            return SubStatements(s).Any(Back);
+        }
+        return Back(body);
+    }
+
+    /// <summary>The statements directly inside <paramref name="s"/>, in source order.</summary>
+    private static IEnumerable<CStmt> SubStatements(CStmt s) => s switch
+    {
+        Block b => b.Stmts,
+        Seq q => q.Stmts,
+        If f => f.Else is { } els ? [f.Then, els] : [f.Then],
+        While w => [w.Body],
+        DoWhile dw => [dw.Body],
+        For fr => [fr.Body],
+        Labeled l => [l.Body],
+        CaseLabelStmt cl => [cl.Body],
+        Switch sw => sw.Sections.SelectMany(section => section.Body),
+        SetjmpGuard sj => new[] { sj.TryBody, sj.CatchBody }.OfType<CStmt>(),
+        SetjmpCapture sc => [sc.Body],
+        DeferGuard dg => [dg.Body, dg.Cleanup],
+        _ => [],
+    };
+
+    /// <summary>Take storage for <paramref name="count"/> elements once per call, and return its name.</summary>
+    private string CallArray(StringBuilder storage, CType element, long count)
+    {
+        var name = $"__arr{_callArrays++}";
+        storage.Append(Pad(1)).Append($"{Cs(element)}* {name} = stackalloc {Cs(element)}[{count}];\n");
+        return name;
+    }
+
+    /// <summary>The declaration of an array in <see cref="_perCall"/> code: a pointer to the function's storage for it, filled
+    /// with the initializer's values each time the declaration is reached. Without an initializer the elements are what the
+    /// last pass left there (C11 6.2.4p6, 6.7.9p10: indeterminate). A length only known at run time may grow from one
+    /// pass to the next, so the storage does too, at least doubling so that all of it stays within a constant factor of the
+    /// longest array.</summary>
+    private void PerCallArrayDecl(StringBuilder sb, StringBuilder storage, ArrayDecl a, string pad)
+    {
+        var elem = Cs(a.Element);
+        string value;
+        if (a.CountExpr is not { } countExpr) { throw new IrUnsupportedException($"the array '{a.Sym.Name}' has no size"); }
+        if (FoldConst(countExpr, out var count))
+        {
+            value = a.Inits is { } inits ? FilledArray(storage, a.Element, count, inits).Text : CallArray(storage, a.Element, count);
+        }
+        else
+        {
+            value = $"__arr{_callArrays++}";
+            storage.Append(Pad(1)).Append($"{elem}* {value} = null;\n").Append(Pad(1)).Append($"int {value}_room = 0;\n");
+            sb.Append(pad).Append($"int {value}_n = {Coerced(countExpr, CType.Int)};\n");
+            sb.Append(pad).Append($"if ({value}_n > {value}_room)\n").Append(pad).Append("{\n");
+            sb.Append(pad).Append($"    {value}_room = System.Math.Max({value}_n, 2 * {value}_room);\n");
+            sb.Append(pad).Append($"    {elem}* {value}_new = stackalloc {elem}[{value}_room];\n");
+            sb.Append(pad).Append($"    {value} = {value}_new;\n");
+            sb.Append(pad).Append("}\n");
+        }
+        sb.Append(pad).Append($"{elem}* {a.Sym.TargetName} = {value};\n");
+    }
+
+    /// <summary>An array of <paramref name="count"/> elements, <paramref name="elems"/> and then zeros, in storage the function
+    /// takes once per call, as an expression that fills it and is a pointer to it: valid wherever a value is, a loop's
+    /// condition and one arm of a conditional included.</summary>
+    private (string Text, int Prec) FilledArray(StringBuilder storage, CType element, long count, IReadOnlyList<CExpr> elems)
+    {
+        var fill = FillArray(CallArray(storage, element, count), element, count, elems);
+        return IsPointerType(element) ? ($"({Cs(element)}*){fill}", PUnary) : (fill, PPostfix);
+    }
+
+    /// <summary>The call that stores <paramref name="elems"/> and then zeros into the <paramref name="count"/> elements at
+    /// <paramref name="array"/>. The zeros at the end (C fills up a short initializer with them) are not passed one by one:
+    /// the runtime clears what it is not given. A pointer cannot be a C# type argument, so pointers are stored as the
+    /// <c>nint</c>s they are.</summary>
+    private string FillArray(string array, CType element, long count, IReadOnlyList<CExpr> elems)
+    {
+        static bool IsZero(CExpr e) => e is DefaultLit || IsNullPtr(e) || (TryConstInt(e, out var v) && v == 0);
+        var given = elems.Count;
+        while (given > 0 && IsZero(elems[given - 1])) { given--; }
+        var elem = Cs(element);
+        if (IsPointerType(element))
+        {
+            var pointers = elems.Take(given).Select(e => IsZero(e) ? "0" : $"(nint)({elem})({Coerced(e, element)})");
+            return $"Libc.FillArray<nint>((nint*){array}, {count}, [{string.Join(", ", pointers)}])";
+        }
+        return $"Libc.FillArray<{elem}>({array}, {count}, [{string.Join(", ", elems.Take(given).Select(e => Coerced(e, element)))}])";
     }
 
     /// <summary>Render decoded text as a C# string literal — for an attribute
@@ -880,6 +1001,11 @@ internal sealed partial class CSharpBackend
 
     private void Stmt(StringBuilder sb, CStmt s, int ind)
     {
+        if (!_perCall && s is While or DoWhile or For or SetjmpCapture)
+        {
+            PerCall(() => Stmt(sb, s, ind));
+            return;
+        }
         var pad = Pad(ind);
         switch (s)
         {
@@ -913,8 +1039,11 @@ internal sealed partial class CSharpBackend
                 if (d.MaybeUnused) { sb.Append(pad).Append("#pragma warning restore CS0168, CS0219\n"); }
                 break;
             }
-            case ArrayDecl { OncePerCall: true, CountExpr: { } callCount } a:
-                _callStorage.Append(Pad(1)).Append($"{Cs(a.Element)}* {a.Sym.TargetName} = stackalloc {Cs(a.Element)}[{Coerced(callCount, CType.Int)}];\n");
+            case ArrayDecl a when _perCall && _callStorage is { } storage:
+                PerCallArrayDecl(sb, storage, a, pad);
+                break;
+            case ArrayStore store:
+                sb.Append(pad).Append(FillArray(store.Sym.TargetName, store.Element, store.Count, store.Elems)).Append(";\n");
                 break;
             case ArrayDecl a:
                 {
@@ -1108,7 +1237,7 @@ internal sealed partial class CSharpBackend
                 sb.Append(pad).Append("try\n");
                 GuardBody(sb, sj.TryBody, ind);
                 sb.Append(pad).Append($"catch (Libc.LongJmpException __jmp) when (__jmp.Token == {env})\n");
-                GuardBody(sb, sj.CatchBody, ind);
+                PerCall(() => GuardBody(sb, sj.CatchBody, ind));
                 break;
             }
             case SetjmpCapture sc:
@@ -1141,14 +1270,14 @@ internal sealed partial class CSharpBackend
                 if (dg.OnErrorOnly)
                 {
                     sb.Append(pad).Append("catch (ZigErrorReturn)\n").Append(pad).Append("{\n");
-                    Stmt(sb, dg.Cleanup, ind + 1);
+                    PerCall(() => Stmt(sb, dg.Cleanup, ind + 1));
                     sb.Append(Pad(ind + 1)).Append("throw;\n");
                     sb.Append(pad).Append("}\n");
                 }
                 else
                 {
                     sb.Append(pad).Append("finally\n");
-                    GuardBody(sb, dg.Cleanup, ind);
+                    PerCall(() => GuardBody(sb, dg.Cleanup, ind));
                 }
                 break;
             }
@@ -2689,15 +2818,20 @@ internal sealed partial class CSharpBackend
                 // a block-local pointer temp — C's block-scoped automatic storage —
                 // and reference that temp. (Nested literals hoist first: their Expr
                 // runs while building this element list, so their temps precede this
-                // one in `_pending`.) Outside a hoistable context (e.g. a loop
-                // condition, re-evaluated each iteration) fall back to the inline
-                // stackalloc, which still binds in a pointer-initializer.
+                // one in `_pending`.) Code that may run again, or a place no statement
+                // can go before (a loop's condition, an arm with a side effect), fills
+                // storage the function takes once per call instead.
+                if (!_staticInit && _callStorage is { } callStorage
+                    && (_perCall || !(_canHoist || _canHoistPure && sa.Elems.All(IsPure))))
+                {
+                    return FilledArray(callStorage, sa.Element, sa.Elems.Count, sa.Elems);
+                }
                 // Each element stores at the element type, as an array declaration's does (`.{ k, k + 1 }` at a `[3]u8`
                 // field: C# promotes `k + 1` to int, CS0266).
                 var elemsCs = string.Join(", ", sa.Elems.Select(x => Coerced(x, sa.Element)));
                 if (_staticInit) { return ($"Libc.GlobalArrayFrom<{Cs(sa.Element)}>(new {Cs(sa.Element)}[]{{ {elemsCs} }})", PPrimary); }
                 var lit = $"stackalloc {Cs(sa.Element)}[]{{ {elemsCs} }}";
-                if (!_canHoist && !(_canHoistPure && sa.Elems.All(IsPure))) { return (lit, PPrimary); }
+                if (_callStorage is null) { return (lit, PPrimary); }
                 var name = $"__cl{_clCounter++}";
                 _pending.Add($"{Cs(sa.Element)}* {name} = {lit}");
                 return (name, PPrimary);
