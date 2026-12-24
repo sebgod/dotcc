@@ -1179,7 +1179,7 @@ internal sealed partial class WatBackend
     }
 
     /// <summary>A local array lives in the shadow-stack frame. A brace initializer
-    /// stores each element into its slot; an uninitialised array is left as-is
+    /// stores each element into its slot, and an empty one zeroes it; an uninitialised array is left as-is
     /// (reading it before assignment is UB in C, and the frame is reused memory).</summary>
     private void EmitArrayDecl(ArrayDecl ad)
     {
@@ -1205,6 +1205,14 @@ internal sealed partial class WatBackend
         }
         if (ad.Inits is not { } inits) { return; }
         var elemSize = WasmSizeOf(ad.Element);
+        if (inits.Count == 0 && ad.CountExpr is { } extent)
+        {
+            EmitFrameAddr(baseOff);
+            Line("i32.const 0");
+            Line($"i32.const {(Unit.ConstEval(extent) ?? 0) * elemSize}");
+            Line("memory.fill");
+            return;
+        }
         for (var i = 0; i < inits.Count; i++)
         {
             if (IsAggregate(ad.Element))

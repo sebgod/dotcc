@@ -632,9 +632,10 @@ public readonly record struct SwitchLabel(CExpr? CaseExpr, CExpr? HiExpr = null)
 // ---- declarations / translation unit ------------------------------------
 
 /// <summary>A local array declaration, lowered to a C# <c>stackalloc</c>.
-/// <see cref="Inits"/> non-null is the brace-initialized form
-/// (<c>stackalloc T[]{ … }</c>); otherwise <see cref="CountExpr"/> gives the
-/// dimension (<c>stackalloc T[n]</c>, C# zero-fills).</summary>
+/// <see cref="CountExpr"/> is its number of elements. <see cref="Inits"/> non-null is the
+/// initialized form: one value for each element, or none at all for the C23 <c>{ }</c>, which
+/// makes every element zero. Without it the elements hold no value the program may rely on: a
+/// declaration reached again may find the last pass's.</summary>
 public sealed record ArrayDecl(Symbol Sym, CType Element, CExpr? CountExpr, IReadOnlyList<CExpr>? Inits) : CStmt
 {
     /// <summary>True for storage the function takes once per call, wherever in its body the declaration stands, and whose
