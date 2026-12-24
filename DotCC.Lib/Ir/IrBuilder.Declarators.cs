@@ -413,8 +413,8 @@ internal sealed partial class IrBuilder
     /// <summary>An array object's storage, resolved from its declarator: the complete
     /// type (an open <c>[]</c> extent sized by the initializer), the innermost element
     /// type its flat storage holds, the number of such elements, and their values
-    /// (dense, zero-filled; null when the array is not initialized, which C# storage
-    /// zero-fills).</summary>
+    /// (dense, zero-filled; empty for the C23 <c>{ }</c>, which makes every element zero;
+    /// null when the array is not initialized).</summary>
     private sealed record ArrayObject(CType.Array Type, CType Elem, int Count, List<CExpr>? Elems);
 
     /// <summary>Resolve an array declarator's storage from its initializer: none (the
@@ -430,7 +430,7 @@ internal sealed partial class IrBuilder
         {
             case C.BraceInit { Arg1: null }:
                 Gate(2023, "empty initializer", init);
-                return new(arr, elem, CompleteFlatCount(d, arr), null);
+                return new(arr, elem, CompleteFlatCount(d, arr), []);
             case C.BraceInit { Arg1: { } list }:
             {
                 var items = ParseInitList(list);
@@ -503,7 +503,7 @@ internal sealed partial class IrBuilder
         }
         var a = ResolveArrayObject(d, arr);
         var sym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = a.Type, Storage = Storage.Auto });
-        return new ArrayDecl(sym, a.Elem, a.Elems is null ? CountLit(a.Count) : null, a.Elems);
+        return new ArrayDecl(sym, a.Elem, CountLit(a.Count), a.Elems);
     }
 
     /// <summary>An array with static storage duration (file scope, or a block-scope
@@ -523,7 +523,9 @@ internal sealed partial class IrBuilder
         var sym = DeclareGlobalArray(d.Name, arr, csName, tuLocal);
         var a = Owned(sym, () => ResolveArrayObject(d, arr));
         sym.Type = a.Type;
-        var init = new PinnedArray(a.Elem, a.Elems, a.Elems is null ? CountLit(a.Count) : null) { Type = new CType.Pointer(a.Elem) };
+        // Static storage starts as zeros, so only elements that are given are stored (C11 6.7.9p10).
+        var given = a.Elems is { Count: > 0 } ? a.Elems : null;
+        var init = new PinnedArray(a.Elem, given, given is null ? CountLit(a.Count) : null) { Type = new CType.Pointer(a.Elem) };
         Globals.Add(new GlobalVar(sym, init));
     }
 

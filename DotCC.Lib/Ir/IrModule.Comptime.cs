@@ -1797,7 +1797,7 @@ internal sealed partial class IrModule
             case ArrayDecl ad:
             {
                 ComptimeValue[] elems;
-                if (ad.Inits is { } inits)
+                if (ad.Inits is { Count: > 0 } inits)
                 {
                     elems = new ComptimeValue[inits.Count];
                     for (int k = 0; k < inits.Count; k++)

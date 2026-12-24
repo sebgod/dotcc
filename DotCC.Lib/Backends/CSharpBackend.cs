@@ -919,7 +919,7 @@ internal sealed partial class CSharpBackend
             case ArrayDecl a:
                 {
                     var elemCs = Cs(a.Element);
-                    if (a.Inits is { } inits)
+                    if (a.Inits is { Count: > 0 } inits)
                     {
                         // Coerce each element to the array's element type — a no-op
                         // for byte/int arrays (constant fits), but a char16_t array's
@@ -928,7 +928,7 @@ internal sealed partial class CSharpBackend
                     }
                     else
                     {
-                        // No initializer → zeroed stackalloc of the given extent, which C# takes as an
+                        // No values → a zeroed stackalloc of the given extent, which C# takes as an
                         // int: `char b[sizeof(jmp_buf)]`, whose size only C# knows, has a size_t one.
                         var count = a.CountExpr is { } ce ? Coerced(ce, CType.Int) : "0";
                         sb.Append(pad).Append($"{elemCs}* {a.Sym.TargetName} = stackalloc {elemCs}[{count}];\n");
