@@ -2174,7 +2174,9 @@ internal sealed partial class IrBuilder
     /// <c>CaseLabel(0, CaseLabel(1, stmt))</c>), so the body is a flat statement
     /// list with labels sprinkled in. Walk it, opening a new section whenever a
     /// label follows body statements and stacking consecutive labels into one
-    /// section.</summary>
+    /// section. Control never reaches what stands before the first label, but a name
+    /// declared there is in scope in the whole body (C11 6.8.4.2p7 has the example),
+    /// so its storage goes ahead of the switch, in a block with it.</summary>
     private CStmt BuildSwitch(C.StmtSwitch s, SrcPos pos)
     {
         var subject = BuildExpr(s.Arg2);
@@ -2184,7 +2186,9 @@ internal sealed partial class IrBuilder
         var sections = new List<SwitchSection>();
         var labels = new List<SwitchLabel>();
         var body = new List<CStmt>();
+        var ahead = new List<CStmt>();
         var open = false;   // a section has been started (≥1 label seen)
+        var pastVla = false;   // a variable-length array has been declared
         // goto labels fused onto a case label (`lbl: case 'Q': stmt` — legal C,
         // both name the same statement; chibi main.c). C# requires the label
         // AFTER the case labels, so they're deferred here and re-attached to the
@@ -2199,20 +2203,29 @@ internal sealed partial class IrBuilder
             open = false;
         }
 
+        void Label(Item at, CExpr? value)
+        {
+            if (body.Count > 0) { Flush(); }   // label after body → new section
+            open = true;
+            labels.Add(new SwitchLabel(value));
+            if (pastVla)
+            {
+                // C11 6.8.4.2p2: its length is not known where the switch jumps from.
+                Diagnostics.Add(new Diagnostic(Severity.Error, "switch jumps into scope of identifier with variably modified type", SrcPos.From(at), _file));
+                pastVla = false;
+            }
+        }
+
         void Walk(Item it)
         {
             switch (it.Content)
             {
                 case C.CaseLabel cl:
-                    if (body.Count > 0) { Flush(); }   // label after body → new section
-                    open = true;
-                    labels.Add(new SwitchLabel(BuildExpr(cl.Arg1)));
+                    Label(it, BuildExpr(cl.Arg1));
                     Walk(cl.Arg3);
                     break;
                 case C.DefaultLabel dl:
-                    if (body.Count > 0) { Flush(); }
-                    open = true;
-                    labels.Add(new SwitchLabel(null));
+                    Label(it, null);
                     Walk(dl.Arg2);
                     break;
                 case C.StmtLabel ls when LeadsToCase(ls.Arg2):
@@ -2222,18 +2235,19 @@ internal sealed partial class IrBuilder
                     Walk(ls.Arg2);
                     break;
                 default:
-                    // A statement before the first case label is unreachable in C;
-                    // drop it (C# would reject it anyway).
-                    if (open)
+                    var st = BuildStmt(it);
+                    pastVla |= DeclaresVla(st);
+                    if (!open)
                     {
-                        var st = BuildStmt(it);
-                        for (var i = pendingLabels.Count - 1; i >= 0; i--)
-                        {
-                            st = new Labeled(pendingLabels[i], st) { Pos = st.Pos };
-                        }
-                        pendingLabels.Clear();
-                        body.Add(st);
+                        ahead.AddRange(OnlyDeclared(st));
+                        break;
                     }
+                    for (var i = pendingLabels.Count - 1; i >= 0; i--)
+                    {
+                        st = new Labeled(pendingLabels[i], st) { Pos = st.Pos };
+                    }
+                    pendingLabels.Clear();
+                    body.Add(st);
                     break;
             }
         }
@@ -2255,10 +2269,32 @@ internal sealed partial class IrBuilder
             var decl = new DeclStmt(new[] { new LocalDecl(sym, ZeroLit()) }) { Pos = pos };
             var sw = new Switch(vref, sections) { Pos = pos };
             var cap = new SetjmpCapture(env, vref, sw, _setjmpSeq++) { Pos = pos };
-            return new Block(new CStmt[] { decl, cap }) { Pos = pos };
+            return new Block([decl, .. ahead, cap]) { Pos = pos };
         }
-        return new Switch(Module.Promoted(subject), sections) { Pos = pos };
+        var result = new Switch(Module.Promoted(subject), sections) { Pos = pos };
+        return ahead.Count == 0 ? result : new Block([.. ahead, result]) { Pos = pos };
     }
+
+    /// <summary>What a statement before a switch's first label leaves behind: the storage of the variables it declares. No
+    /// initializer runs (a <c>constexpr</c> variable is its value, and keeps it), nor does anything else, so a label in it,
+    /// which a jump could still reach, is refused. A variable-length array has no storage here: no label may follow it.</summary>
+    private static IEnumerable<CStmt> OnlyDeclared(CStmt s) => s switch
+    {
+        DeclStmt { Decls.Count: 0 } => [],
+        DeclStmt d => [d with { Decls = d.Decls.Select(v => v.Sym.IsConstexpr ? v : v with { Init = null }).ToList() }],
+        ArrayDecl { CountExpr: LitInt } a => [a with { Inits = null }],
+        Seq q => q.Stmts.SelectMany(OnlyDeclared),
+        _ when HasLabel(s) => throw new IrUnsupportedException("a label in a statement before the first `case` of its `switch`"),
+        _ => [],
+    };
+
+    /// <summary>Whether a jump from outside <paramref name="s"/> can land in it: on a <c>goto</c>'s label, or on a case label of
+    /// the switch around it (a nested switch has its own).</summary>
+    private static bool HasLabel(CStmt s, bool inNested = false)
+        => s is Labeled || s is CaseLabelStmt && !inNested || s.SubStatements().Any(x => HasLabel(x, inNested || s is Switch));
+
+    /// <summary>Whether <paramref name="s"/> declares a variable-length array in the block it stands in.</summary>
+    private static bool DeclaresVla(CStmt s) => s is ArrayDecl { CountExpr: not LitInt } || s is Seq q && q.Stmts.Any(DeclaresVla);
 
     /// <summary>gcc/clang <c>-Wimplicit-fallthrough</c> (opt-in): warn on a NON-EMPTY
     /// switch section that falls through into the next label without a C23
