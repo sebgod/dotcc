@@ -809,28 +809,10 @@ internal sealed partial class CSharpBackend
         {
             if (s is Goto g) { return passed.Contains(g.Label); }
             if (s is Labeled l) { passed.Add(l.Name); }
-            return SubStatements(s).Any(Back);
+            return s.SubStatements().Any(Back);
         }
         return Back(body);
     }
-
-    /// <summary>The statements directly inside <paramref name="s"/>, in source order.</summary>
-    private static IEnumerable<CStmt> SubStatements(CStmt s) => s switch
-    {
-        Block b => b.Stmts,
-        Seq q => q.Stmts,
-        If f => f.Else is { } els ? [f.Then, els] : [f.Then],
-        While w => [w.Body],
-        DoWhile dw => [dw.Body],
-        For fr => [fr.Body],
-        Labeled l => [l.Body],
-        CaseLabelStmt cl => [cl.Body],
-        Switch sw => sw.Sections.SelectMany(section => section.Body),
-        SetjmpGuard sj => new[] { sj.TryBody, sj.CatchBody }.OfType<CStmt>(),
-        SetjmpCapture sc => [sc.Body],
-        DeferGuard dg => [dg.Body, dg.Cleanup],
-        _ => [],
-    };
 
     /// <summary>Take storage for <paramref name="count"/> elements once per call, and return its name.</summary>
     private string CallArray(StringBuilder storage, CType element, long count)

@@ -629,6 +629,28 @@ public sealed record FallthroughMarker : CStmt;
 /// the C front-end never sets it (positional <c>new SwitchLabel(expr)</c> keeps it null).</summary>
 public readonly record struct SwitchLabel(CExpr? CaseExpr, CExpr? HiExpr = null);
 
+/// <summary>The shape of the statement IR, for passes that look through it.</summary>
+internal static class StmtTree
+{
+    /// <summary>The statements directly inside <paramref name="s"/>, in source order.</summary>
+    internal static IEnumerable<CStmt> SubStatements(this CStmt s) => s switch
+    {
+        Block b => b.Stmts,
+        Seq q => q.Stmts,
+        If f => f.Else is { } els ? [f.Then, els] : [f.Then],
+        While w => [w.Body],
+        DoWhile dw => [dw.Body],
+        For fr => [fr.Body],
+        Labeled l => [l.Body],
+        CaseLabelStmt cl => [cl.Body],
+        Switch sw => sw.Sections.SelectMany(section => section.Body),
+        SetjmpGuard sj => new[] { sj.TryBody, sj.CatchBody }.OfType<CStmt>(),
+        SetjmpCapture sc => [sc.Body],
+        DeferGuard dg => [dg.Body, dg.Cleanup],
+        _ => [],
+    };
+}
+
 // ---- declarations / translation unit ------------------------------------
 
 /// <summary>A local array declaration, lowered to a C# <c>stackalloc</c>.

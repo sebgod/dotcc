@@ -245,6 +245,7 @@ struct-param-assign
 struct-point
 subscript-commutes
 switch-day
+switch-declarations
 switch-fallthrough
 switch-goto-fallthrough
 tag-declarations
