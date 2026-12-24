@@ -1001,6 +1001,12 @@ internal sealed partial class CSharpBackend
 
     private void Stmt(StringBuilder sb, CStmt s, int ind)
     {
+        if (s is For { Init: { } first } loop && !FitsForClause(first))
+        {
+            // The first clause goes ahead of the loop, in a block that keeps its names the loop's (C11 6.8.5p3).
+            Stmt(sb, new Block(new[] { first, loop with { Init = null } }) { Pos = s.Pos }, ind);
+            return;
+        }
         if (!_perCall && s is While or DoWhile or For or SetjmpCapture)
         {
             PerCall(() => Stmt(sb, s, ind));
@@ -2393,6 +2399,15 @@ internal sealed partial class CSharpBackend
     /// wants every variable assigned before it is read.</summary>
     private string Declarator(LocalDecl v)
         => $"{v.Sym.TargetName} = {(v.Init is { } init ? Coerced(init, v.Sym.Type) : "default")}";
+
+    /// <summary>Whether a C# <c>for</c> can hold C's first clause: an expression, or a declaration of variables that all have
+    /// one C# type. An array has storage besides its pointer, and <c>char *s, c</c> has two types.</summary>
+    private bool FitsForClause(CStmt first) => first switch
+    {
+        ExprStmt => true,
+        DeclStmt d => d.Decls.Select(v => Cs(v.Sym.Type)).Distinct().Count() < 2,
+        _ => false,
+    };
 
     // ---- expressions -----------------------------------------------------
     //

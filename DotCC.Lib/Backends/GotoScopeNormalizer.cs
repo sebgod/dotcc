@@ -43,7 +43,6 @@ using DotCC.Ir;
 /// as a tail leaves an <c>if</c>, with the section's own <c>break</c>s now jumping
 /// past it, and a tail that falls through into the next case takes the cases it
 /// falls into along (see <see cref="Hoister.SplitSwitch"/>).</para>
-/// A <c>for</c> with a declaration in its init fails loudly.
 /// Functions with no scope violation pass through untouched (the common case —
 /// the pass costs one read-only scan).
 /// </remarks>
@@ -70,7 +69,7 @@ internal static class GotoScopeNormalizer
             if (!h.Done)
             {
                 throw new IrUnsupportedException(
-                    $"goto into a block the normalizer cannot hoist through (label '{label}' — a switch body, a `for` with a declaration in its init, or an unhandled nesting shape)");
+                    $"goto into a block the normalizer cannot hoist through (label '{label}' — a switch body, or an unhandled nesting shape)");
             }
         }
         throw new IrUnsupportedException("goto/label normalization did not converge");
@@ -214,6 +213,9 @@ internal static class GotoScopeNormalizer
                         {
                             kept.Add(new ArrayStore(ad.Sym, ad.Element, count, elems) { Pos = ad.Pos });
                         }
+                        break;
+                    case Seq q:
+                        kept.AddRange(HoistDecls(q.Stmts));
                         break;
                     default:
                         kept.Add(st);
@@ -557,8 +559,8 @@ internal static class GotoScopeNormalizer
     /// switch) turned into <c>goto __loopN_end</c> / <c>goto __loopN_cont</c>.
     /// <c>while</c> and <c>do … while</c> lower the same way, and a label is emitted
     /// only when something jumps to it. A comma list in the init or post becomes one
-    /// statement per operand. Null for a <c>for</c> whose init declares variables:
-    /// hoisting the declaration to this level could collide with a sibling loop's.
+    /// statement per operand. An init that declares variables comes in a block with all
+    /// of this, so their names stay the loop's: a sibling loop may declare the same ones.
     /// </summary>
     private static List<CStmt>? FlattenLoop(CStmt s, int n)
     {
@@ -587,11 +589,13 @@ internal static class GotoScopeNormalizer
                 stmts.Add(new If(dw.Cond, new Goto(top), null));
                 if (JumpsTo(body, end)) { stmts.Add(Mark(end)); }
                 return stmts;
+            case For { Init: { } declared and not ExprStmt } fo:
+                stmts.Add(declared);
+                stmts.AddRange(FlattenLoop(fo with { Init = null }, n) ?? []);
+                return [new Block(stmts) { Pos = fo.Pos }];
             case For fo:
-                if (fo.Init is DeclStmt) { return null; }
                 body = RetargetJumps(fo.Body, end, cont);
                 if (fo.Init is ExprStmt { Expr: var init }) { stmts.AddRange(ExprStmts(init)); }
-                else if (fo.Init is { } other) { stmts.Add(other); }
                 stmts.Add(Mark(top));
                 if (fo.Cond is { } c) { stmts.Add(ExitUnless(c)); }
                 stmts.Add(body);

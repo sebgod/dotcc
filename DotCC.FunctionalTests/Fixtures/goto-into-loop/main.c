@@ -104,6 +104,28 @@ static int with_switch(int start)
     return acc;
 }
 
+/* The variables are the loop's own (C99): the jump passes their initializers. */
+static int into_for_decl(int start)
+{
+    int total = 0;
+    if (start) {
+        goto inside;
+    }
+    for (int i = 0, step = 1; i < 4; i += step) {
+        total += 10;
+        if (total > 1000) {
+          inside:
+            i = 2;
+            step = 1;
+        }
+        total += i;
+    }
+    for (int i = 0; i < 2; i++) {
+        total += 100;
+    }
+    return total;
+}
+
 int main(void)
 {
     char buf[8];
@@ -116,5 +138,6 @@ int main(void)
     n = digits(buf, 2, 1);
     printf("%s %d\n", buf, n);
     printf("%d %d\n", with_switch(0), with_switch(1));
+    printf("%d %d\n", into_for_decl(0), into_for_decl(1));
     return 0;
 }
