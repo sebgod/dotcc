@@ -10,5 +10,7 @@ int main(void) {
     printf("%ld\n", t);
     for (int n = 20000; n > 1; n -= 7) { char *names[n]; names[n - 1] = "last"; names[0] = "first"; t += names[0][0] + names[n - 1][0]; }
     printf("%ld\n", t);
+    for (int k = 1; k < 100000; k++) for (int a[k % 50 + 1], i = 0; i < 1; i++) { a[k % 50] = k; t += a[k % 50]; }
+    printf("%ld\n", t);
     return 0;
 }

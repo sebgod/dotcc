@@ -154,17 +154,23 @@ public sealed class GotoIntoLoopTests
     }
 
     [Fact]
-    public void A_for_whose_init_declares_a_variable_is_rejected_loudly()
-        => Should.Throw<CompileException>(() => Emit("""
+    public void A_variable_the_for_declares_moves_out_with_its_loop()
+    {
+        // It takes a name of its own on the way, since a sibling loop may declare the same one.
+        var method = Method(Emit("""
             int main(void)
             {
                 int n = 0;
                 goto in;
                 for (int i = 0; i < 3; i++) {
                   in:
-                    n++;
+                    i = n++;
                 }
+                for (int i = 0; i < 3; i++) { n--; }
                 return n;
             }
-            """)).Message.ShouldContain("a `for` with a declaration in its init");
+            """), "int main()");
+        method.ShouldMatch(@"\{\s*int (i__h\d+) = default;[\s\S]*\1 = 0;[\s\S]*\1 = n\+\+;[\s\S]*\1\+\+;");
+        method.ShouldContain("for (int i__1 = 0; i__1 < 3; i__1++)");
+    }
 }

@@ -519,8 +519,8 @@ public sealed record If(CExpr Cond, CStmt Then, CStmt? Else) : CStmt;
 public sealed record While(CExpr Cond, CStmt Body) : CStmt;
 public sealed record DoWhile(CStmt Body, CExpr Cond) : CStmt;
 
-/// <summary>A C <c>for</c>. <see cref="Init"/> is a DeclStmt or ExprStmt (or
-/// null); <see cref="Cond"/>/<see cref="Post"/> are optional.</summary>
+/// <summary>A C <c>for</c>. <see cref="Init"/> is an ExprStmt or any declaration a
+/// block may hold (or null); <see cref="Cond"/>/<see cref="Post"/> are optional.</summary>
 public sealed record For(CStmt? Init, CExpr? Cond, CExpr? Post, CStmt Body) : CStmt;
 
 public sealed record Return(CExpr? Value) : CStmt;

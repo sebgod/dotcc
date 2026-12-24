@@ -125,6 +125,7 @@ fnptr-raw-declarators
 fnptr-sort
 fnptr-struct-member
 fnptr-table
+for-declarations
 for-shadow
 fprintf-streams
 function-declarators
