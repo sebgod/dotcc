@@ -101,6 +101,7 @@ enum-switch-int
 enum-tag-global-var
 enum-underlying-c23
 errno-strerror
+evaluation-order
 extern-linkage
 factorial-for
 factorial-longdouble
