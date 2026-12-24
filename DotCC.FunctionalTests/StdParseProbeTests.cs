@@ -270,8 +270,7 @@ public sealed class StdParseProbeTests
             psi.ArgumentList.Add("env");
             using var proc = Process.Start(psi);
             if (proc is null) { return null; }
-            var outp = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit();
+            var outp = proc.ReadToExit().Stdout;
             if (proc.ExitCode != 0) { return null; }
 
             var m = StdDirRe.Match(outp);

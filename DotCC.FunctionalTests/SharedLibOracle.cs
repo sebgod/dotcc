@@ -362,8 +362,7 @@ internal static class SharedLibOracle
         psi.ArgumentList.Add("-a");
         psi.ArgumentList.Add(fwd);
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("failed to spawn wsl.exe for wslpath");
-        var outp = proc.StandardOutput.ReadToEnd().Trim();
-        proc.WaitForExit();
+        var outp = proc.ReadToExit().Stdout.Trim();
         if (proc.ExitCode != 0 || outp.Length == 0) { throw new InvalidOperationException($"wslpath failed for '{dir}'."); }
         return outp;
     }
@@ -385,9 +384,7 @@ internal static class SharedLibOracle
         psi.ArgumentList.Add("-lc");
         psi.ArgumentList.Add(command);
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("failed to spawn the shared-lib oracle shell");
-        var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
+        var (stdout, stderr) = proc.ReadToExit();
         return (stdout, stderr, proc.ExitCode);
     }
 

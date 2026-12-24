@@ -115,9 +115,7 @@ internal static class MsvcOracle
         using (var clProc = Process.Start(cl)
             ?? throw new InvalidOperationException("failed to spawn cl.exe for MSVC oracle"))
         {
-            var clOut = clProc.StandardOutput.ReadToEnd();
-            var clErr = clProc.StandardError.ReadToEnd();
-            clProc.WaitForExit();
+            var (clOut, clErr) = clProc.ReadToExit();
             if (clProc.ExitCode != 0)
             {
                 throw new InvalidOperationException(
@@ -142,9 +140,7 @@ internal static class MsvcOracle
 
         using var runProc = Process.Start(run)
             ?? throw new InvalidOperationException("failed to spawn MSVC-built exe");
-        var stdout = runProc.StandardOutput.ReadToEnd();
-        var stderr = runProc.StandardError.ReadToEnd();
-        runProc.WaitForExit();
+        var (stdout, stderr) = runProc.ReadToExit();
         if (runProc.ExitCode != 0)
         {
             throw new InvalidOperationException(
@@ -250,9 +246,7 @@ internal static class MsvcOracle
         };
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("failed to spawn cmd.exe for vcvars capture");
-        var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit();
+        var (stdout, stderr) = proc.ReadToExit();
         if (proc.ExitCode != 0)
         {
             throw new InvalidOperationException(
