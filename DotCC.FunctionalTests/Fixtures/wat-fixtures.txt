@@ -149,6 +149,7 @@ libc-frexp-ldexp-strcoll-ungetc
 limits-constants
 line-continuation
 line-directive
+literal-objects
 local-type-def
 locale-c
 loop-arrays
