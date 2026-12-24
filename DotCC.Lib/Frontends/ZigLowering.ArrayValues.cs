@@ -12,8 +12,8 @@ namespace DotCC.Frontends;
 /// when the body could store to the array: most loops only read, and they walk it in place.</summary>
 internal sealed partial class ZigLowering
 {
-    /// <summary>A copy of the array <paramref name="source"/> names, as the function's own storage: a loop inside another
-    /// makes one on every turn. The declaration and the copy are added to <paramref name="into"/>.</summary>
+    /// <summary>A copy of the array <paramref name="source"/> names. Its declaration and the copying are added to
+    /// <paramref name="into"/>.</summary>
     private VarRef ArrayValueCopy(CExpr source, CType.Array type, List<CStmt> into)
     {
         if (type.Count is not { } count)
@@ -24,7 +24,7 @@ internal sealed partial class ZigLowering
         {
             Name = "__each" + (_anfTempCounter++).ToString(CultureInfo.InvariantCulture), Kind = SymKind.Var, Type = type,
         });
-        into.Add(ArrayValueCopyDecl(copy, type, count, source, oncePerCall: true));
+        into.Add(ArrayValueCopyDecl(copy, type, count, source));
         return new VarRef(copy) { Type = type, IsLValue = true };
     }
 

@@ -702,6 +702,58 @@ public sealed partial class CompilerTests
     }
 
     [Theory]
+    // Reached again in the same call: the storage is the function's, and an initializer is stored on every pass.
+    [InlineData("while (n--) { int a[4]; use(a); }", "int* a = __arr0;")]
+    [InlineData("do { int a[4] = { n, 2 }; use(a); } while (n--);", "int* a = Libc.FillArray<int>(__arr0, 4, [n, 2]);")]
+    [InlineData("for (; n; n--) { int a[4] = {}; use(a); }", "int* a = Libc.FillArray<int>(__arr0, 4, []);")]
+    [InlineData("again:; { int a[4]; use(a); } if (n--) goto again;", "int* a = __arr0;")]
+    [InlineData("for (; n; n--) use((int[4]){ n });", "use(Libc.FillArray<int>(__arr0, 4, [n]));")]
+    // No statement can go before a loop's condition or into one arm of a conditional.
+    [InlineData("while (use((int[4]){ n })) n--;", "while (use(Libc.FillArray<int>(__arr0, 4, [n])) != 0)")]
+    [InlineData("n = n ? use((int[4]){ n++ }) : 0;", "use(Libc.FillArray<int>(__arr0, 4, [n++]))")]
+    public void Array_whose_declaration_may_run_again_takes_its_storage_once(string statements, string expected)
+    {
+        // GH #455: a stackalloc takes new stack every time it runs.
+        var emitted = EmitArrayUse(statements);
+        emitted.ShouldMatch(@"f\(int n\)\s*\{\s*int\* __arr0 = stackalloc int\[4\];");
+        emitted.ShouldContain(expected);
+    }
+
+    [Theory]
+    [InlineData("int a[4]; use(a);", "int* a = stackalloc int[4];")]
+    [InlineData("int a[2] = { n, 2 }; if (n) goto done; use(a); done:;", "int* a = stackalloc int[]{ n, 2 };")]
+    [InlineData("use((int[]){ n, 2 });", "int* __cl0 = stackalloc int[]{ n, 2 };")]
+    public void Array_declared_once_per_call_stays_where_it_is(string statements, string expected)
+    {
+        var emitted = EmitArrayUse(statements);
+        emitted.ShouldContain(expected);
+        emitted.ShouldNotContain("__arr0");
+    }
+
+    [Fact]
+    public void Variable_length_array_in_a_loop_reuses_its_storage()
+    {
+        // GH #455: new stack only when this pass needs more than any before it, and then at least twice as much.
+        var emitted = EmitArrayUse("while (n--) { int a[n]; use(a); }");
+        emitted.ShouldContain("if (__arr0_n > __arr0_room)");
+        emitted.ShouldContain("__arr0_room = System.Math.Max(__arr0_n, 2 * __arr0_room);");
+        emitted.ShouldContain("int* a = __arr0;");
+    }
+
+    /// <summary>The C# for a function <c>f(int n)</c> of <paramref name="statements"/>, which may pass an array to
+    /// <c>use</c>.</summary>
+    private static string EmitArrayUse(string statements)
+    {
+        var src = WriteTemp($$"""
+            int use(int *p) { return p[0]; }
+            void f(int n) { {{statements}} }
+            int main() { return 0; }
+            """);
+        try { return Compiler.EmitCSharp(new[] { src }, dialect: CDialect.Parse("c23")); }
+        finally { File.Delete(src); }
+    }
+
+    [Theory]
     [InlineData("return a->u - 10 > 0;", "a->u - (uint)(10) > (uint)(0)")]
     [InlineData("return a->d;", "return (int)(a->d);")]
     [InlineData("return a->lo;", ".lo;")]

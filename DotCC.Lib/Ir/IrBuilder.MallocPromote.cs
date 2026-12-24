@@ -336,8 +336,8 @@ internal sealed partial class IrBuilder
     private CExpr? RewriteMallocExprN(CExpr? e, PromoteCtx ctx) => e is null ? null : RewriteMallocExpr(e, ctx);
 
     /// <summary>Build the <see cref="ArrayDecl"/> a buffer-promoted decl becomes:
-    /// <c>byte* p = stackalloc byte[N]</c> (zeroed — over-satisfying malloc's
-    /// uninitialized memory, which any correct program writes before reading).</summary>
+    /// <c>byte* p = stackalloc byte[N]</c>, whose bytes, like malloc's, hold no value a
+    /// correct program relies on.</summary>
     private static ArrayDecl BufferStackalloc(LocalDecl ld, BufferPromote bp, SrcPos pos)
     {
         var countLit = new LitInt(bp.Count.ToString(System.Globalization.CultureInfo.InvariantCulture), bp.Count)
