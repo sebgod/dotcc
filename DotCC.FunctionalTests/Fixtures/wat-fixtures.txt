@@ -28,6 +28,7 @@ atomic-stdlib
 auto-infer
 bitfield-assign-value
 bitfield-lists
+bitfield-promotion
 bitfields
 bitwise
 block-comment-close

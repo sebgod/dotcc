@@ -311,6 +311,48 @@ internal sealed partial class IrModule
         return owner.Unqualified as CType.Named;
     }
 
+    /// <summary>The declaration of the field the member access <paramref name="m"/> names, or null when unknown.</summary>
+    internal StructField? FieldOf(Member m)
+    {
+        if (MemberOwner(m) is not { } owner || StructFieldsOf(owner.Name) is not { } fields) { return null; }
+        foreach (var f in fields)
+        {
+            if (f.Name == m.Field) { return f; }
+        }
+        return null;
+    }
+
+    /// <summary>The bit-field whose value the C expression <paramref name="e"/> has: one it reads, or one it has just stored
+    /// to. Null for any other expression.</summary>
+    private StructField? BitFieldValueOf(CExpr e) => e switch
+    {
+        Paren p => BitFieldValueOf(p.Inner),
+        Member m => FieldOf(m) is { IsBitField: true } field ? field : null,
+        Assign a => BitFieldValueOf(a.Target),
+        Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } u => BitFieldValueOf(u.Operand),
+        CommaOp { Items: [.., var last] } => BitFieldValueOf(last),
+        _ => null,
+    };
+
+    /// <summary>The type C's integer promotions give the bit-field value <paramref name="e"/> where its declared type alone
+    /// would give another: <c>int</c> when that holds every value of the field's width, whatever type the field was declared
+    /// with (C11 6.3.1.1p2), and <c>unsigned int</c> for a 32-bit field of a wider unsigned type, as gcc and clang have it.
+    /// Null for any other expression.</summary>
+    internal CType? PromotedBitField(CExpr e)
+    {
+        if (BitFieldValueOf(e) is not { BitWidth: { } width } field
+            || CType.IntegerPromote(field.Type).Unqualified is not CType.Prim { Integer: true } declared)
+        {
+            return null;
+        }
+        var promoted = width < 32 || width == 32 && declared.Signed ? CType.Int : width == 32 ? CType.UInt : declared;
+        return promoted.Equals(declared) ? null : promoted;
+    }
+
+    /// <summary>An operand of a C operator that promotes it, as an expression whose type is the promoted one whenever the
+    /// type it was declared with does not say so (<see cref="PromotedBitField"/>).</summary>
+    internal CExpr Promoted(CExpr e) => PromotedBitField(e) is { } type ? new Cast(type, e) { Type = type, Pos = e.Pos } : e;
+
     /// <summary>Every field's place in <paramref name="structName"/>, laid out as
     /// <see cref="LayoutAggregate"/> sizes it: a struct's fields in order, each aligned (none
     /// when packed), consecutive bit-fields sharing a unit of their type's size while they

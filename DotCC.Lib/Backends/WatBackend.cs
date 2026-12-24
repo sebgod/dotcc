@@ -3224,8 +3224,9 @@ internal sealed partial class WatBackend
     /// the stack, leave <c>target OP value</c> as the target's type: a pointer stepped by
     /// <paramref name="value"/> elements for <c>+=</c>/<c>-=</c> (6.5.16.2, so <c>p += n</c> is
     /// <c>p + n</c>), any other pair as the plain operator computes it
-    /// (<see cref="EmitOperator"/>).</summary>
-    private void EmitCompoundStep(BinOp op, CType target, CExpr value)
+    /// (<see cref="EmitOperator"/>). <paramref name="promoted"/> is the type a target takes part in the
+    /// operator as, when that is not the one its own type promotes to (a bit-field's).</summary>
+    private void EmitCompoundStep(BinOp op, CType target, CExpr value, CType? promoted = null)
     {
         if (target.Unqualified is CType.Pointer && op is BinOp.Add or BinOp.Sub)
         {
@@ -3233,7 +3234,8 @@ internal sealed partial class WatBackend
             Line(op == BinOp.Add ? "i32.add" : "i32.sub");
             return;
         }
-        EmitConvert(EmitOperator(op, target, () => EmitExpr(value), value.Type), target);
+        if (promoted is not null) { EmitConvert(target, promoted); }
+        EmitConvert(EmitOperator(op, promoted ?? target, () => EmitExpr(value), value.Type), target);
     }
 
     /// <summary>With the value of <c>++</c>'s or <c>--</c>'s operand (of type
@@ -5925,7 +5927,7 @@ internal sealed partial class WatBackend
         }
         else if (op is { } bop && rhs is not null)
         {
-            EmitCompoundStep(bop, fieldType, rhs);
+            EmitCompoundStep(bop, fieldType, rhs, Unit.PromotedBitField(target));
             EmitConvert(fieldType, unit);
         }
         else if (rhs is not null)

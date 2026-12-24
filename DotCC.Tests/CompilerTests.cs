@@ -678,6 +678,30 @@ public sealed partial class CompilerTests
     }
 
     [Theory]
+    [InlineData("return v->a - 10 < 0;", "(int)v->a - 10 < 0")]
+    [InlineData("return -(v->a) < 0;", "-(int)v->a < 0")]
+    [InlineData("return (v->a = 4) - 10 < 0;", "(int)(uint)(((uint)(v->a = 4) & 31u)) - 10 < 0")]
+    [InlineData("v->a /= n; return 0;", "v->a = (uint)((int)v->a / n);")]
+    [InlineData("switch (v->a) { case -1: return 1; } return 0;", "switch ((int)v->a)")]
+    // Its declared type holds more than an int does, or promotes to int already.
+    [InlineData("return v->full - 10 < 0;", "v->full - (uint)(10) < (uint)(0)")]
+    [InlineData("return v->s - 10 < 0;", "v->s - 10 < 0")]
+    // Neither a store nor a test depends on it.
+    [InlineData("n = v->a; return v->a && n;", "n = (int)(v->a);")]
+    [InlineData("v->a += n; return 0;", "v->a += (uint)(n);")]
+    public void Bitfield_narrower_than_int_is_an_int_operand(string statement, string expected)
+    {
+        // C11 6.3.1.1p2 (GH #456): whatever type the field was declared with.
+        var src = WriteTemp($$"""
+            struct V { unsigned a : 5; unsigned full : 32; short s : 7; };
+            int f(struct V *v, int n) { {{statement}} }
+            int main() { return 0; }
+            """);
+        try { Compiler.EmitCSharp(new[] { src }).ShouldContain(expected); }
+        finally { File.Delete(src); }
+    }
+
+    [Theory]
     [InlineData("return a->u - 10 > 0;", "a->u - (uint)(10) > (uint)(0)")]
     [InlineData("return a->d;", "return (int)(a->d);")]
     [InlineData("return a->lo;", ".lo;")]
