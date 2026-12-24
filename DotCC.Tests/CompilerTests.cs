@@ -677,6 +677,24 @@ public sealed partial class CompilerTests
         finally { File.Delete(src); }
     }
 
+    [Theory]
+    [InlineData("return a->u - 10 > 0;", "a->u - (uint)(10) > (uint)(0)")]
+    [InlineData("return a->d;", "return (int)(a->d);")]
+    [InlineData("return a->lo;", ".lo;")]
+    [InlineData("const char *s = a->u ? \"text\" : 0; return s != 0;", "? Libc.L(\"text\\0\"u8) : null")]
+    [InlineData("return sizeof(a->u ? \"text\" : \"other\");", "return 8;")]
+    public void Array_used_as_a_value_is_a_pointer_to_its_element(string statement, string expected)
+    {
+        // C11 6.3.2.1p3. The field of an array's `->` had been typed int, and one of an anonymous member not found.
+        var src = WriteTemp($$"""
+            struct D { double d; unsigned u; union { int lo; float f; }; };
+            int f(void) { struct D a[2] = { { 1.5, 3 } }; {{statement}} }
+            int main() { return 0; }
+            """);
+        try { Compiler.EmitCSharp(new[] { src }).ShouldContain(expected); }
+        finally { File.Delete(src); }
+    }
+
     [Fact]
     public void Bitfield_declarator_lists_pack_like_separate_declarations()
     {
