@@ -456,29 +456,74 @@ public static unsafe partial class Libc
     // ---------------------------------------------------------------------
 
     /// <summary>
-    /// <c>qsort(base, n, size, cmp)</c> — sort <paramref name="n"/> elements of
+    /// <c>qsort(base, n, size, cmp)</c>: sort <paramref name="n"/> elements of
     /// <paramref name="size"/> bytes in place using the comparator
-    /// <paramref name="cmp"/> (returns &lt;0 / 0 / &gt;0). Implemented as an
-    /// in-place insertion sort (stable, O(n²)) — correct for the contract; the
-    /// element-swap temp comes from a single scratch allocation.
+    /// <paramref name="cmp"/> (returns &lt;0 / 0 / &gt;0). A merge sort: O(n log n)
+    /// comparisons whatever the input, about n of them when it is sorted already, and
+    /// stable, which C does not ask for but callers come to rely on (glibc's was for decades).
     /// </summary>
     public static void qsort(void* @base, int n, int size, delegate*<void*, void*, int> cmp)
     {
         if (n < 2 || size <= 0) { return; }
-        byte* b = (byte*)@base;
-        byte* tmp = (byte*)NativeMemory.Alloc((nuint)size);
-        for (int i = 1; i < n; i++)
+        // A merge moves the shorter, left run aside; inserting needs room for one element.
+        byte* aside = (byte*)NativeMemory.Alloc((nuint)((n + 1L) / 2), (nuint)size);
+        try { MergeSort((byte*)@base, n, size, aside, cmp); }
+        finally { NativeMemory.Free(aside); } // the comparator may leave by longjmp, an exception here
+    }
+
+    /// <summary>The longest run <see cref="MergeSort"/> sorts by insertion, which is faster than
+    /// splitting it further.</summary>
+    private const int InsertionRun = 8;
+
+    /// <summary>Sort <paramref name="n"/> elements of <paramref name="size"/> bytes at
+    /// <paramref name="a"/>, with room for half of them (at least one) at <paramref name="aside"/>.</summary>
+    private static void MergeSort(byte* a, int n, int size, byte* aside, delegate*<void*, void*, int> cmp)
+    {
+        if (n <= InsertionRun)
         {
-            Buffer.MemoryCopy(b + (long)i * size, tmp, size, size);
-            int j = i - 1;
-            while (j >= 0 && cmp(b + (long)j * size, tmp) > 0)
+            for (int i = 1; i < n; i++)
             {
-                Buffer.MemoryCopy(b + (long)j * size, b + (long)(j + 1) * size, size, size);
-                j--;
+                byte* hole = a + (long)i * size;
+                if (cmp(hole - size, hole) <= 0) { continue; }
+                CopyElement(aside, hole, size);
+                do
+                {
+                    CopyElement(hole, hole - size, size);
+                    hole -= size;
+                }
+                while (hole > a && cmp(hole - size, aside) > 0);
+                CopyElement(hole, aside, size);
             }
-            Buffer.MemoryCopy(tmp, b + (long)(j + 1) * size, size, size);
+            return;
         }
-        NativeMemory.Free(tmp);
+        int half = n / 2;
+        long leftBytes = (long)half * size;
+        byte* right = a + leftBytes, end = a + (long)n * size;
+        MergeSort(a, half, size, aside, cmp);
+        MergeSort(right, n - half, size, aside, cmp);
+        if (cmp(right - size, right) <= 0) { return; } // the two runs are in order as they stand
+        Buffer.MemoryCopy(a, aside, leftBytes, leftBytes);
+        byte* left = aside, leftEnd = aside + leftBytes, to = a;
+        while (left < leftEnd && right < end)
+        {
+            // Of two equal elements the left one goes first, which keeps the sort stable.
+            if (cmp(left, right) <= 0) { CopyElement(to, left, size); left += size; }
+            else { CopyElement(to, right, size); right += size; }
+            to += size;
+        }
+        // Whatever remains of the right run is in its place already.
+        Buffer.MemoryCopy(left, to, leftEnd - left, leftEnd - left);
+    }
+
+    /// <summary>Copy one element, by a single move for the sizes an <c>int</c> and a pointer have.</summary>
+    private static void CopyElement(byte* to, byte* from, int size)
+    {
+        switch (size)
+        {
+            case 4: Unsafe.WriteUnaligned(to, Unsafe.ReadUnaligned<int>(from)); break;
+            case 8: Unsafe.WriteUnaligned(to, Unsafe.ReadUnaligned<long>(from)); break;
+            default: Unsafe.CopyBlockUnaligned(to, from, (uint)size); break;
+        }
     }
 
     /// <summary>

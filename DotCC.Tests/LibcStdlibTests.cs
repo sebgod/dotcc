@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Runtime.CompilerServices;
 using Shouldly;
 using Xunit;
 using static DotCC.Libc.Libc;
@@ -172,6 +173,79 @@ public sealed unsafe class LibcStdlibTests
         a[0].ShouldBe(1);
         a[5].ShouldBe(9);
         for (int i = 0; i < 5; i++) { a[i].ShouldBeLessThanOrEqualTo(a[i + 1]); }
+    }
+
+    /// <summary>Compares two elements by their first byte.</summary>
+    private static int CmpFirstByte(void* a, void* b) => *(byte*)a - *(byte*)b;
+
+    /// <summary>Elements whose key is their first byte and whose last four bytes hold their place
+    /// before the sort: equal keys must come out in that order.</summary>
+    [Theory]
+    [InlineData(5, 1000)]
+    [InlineData(8, 1000)]
+    [InlineData(12, 9)]
+    [InlineData(12, 1000)]
+    [InlineData(40, 333)]
+    public void qsort_keeps_the_order_of_equal_elements(int size, int n)
+    {
+        var random = new Random(7);
+        byte* a = (byte*)malloc((nuint)(size * n));
+        try
+        {
+            for (int i = 0; i < n; i++)
+            {
+                a[i * size] = (byte)random.Next(16);
+                Unsafe.WriteUnaligned(a + i * size + size - 4, i);
+            }
+            qsort(a, n, size, &CmpFirstByte);
+            var seen = new bool[n];
+            for (int i = 0; i < n; i++)
+            {
+                int place = Unsafe.ReadUnaligned<int>(a + i * size + size - 4);
+                seen[place].ShouldBeFalse();
+                seen[place] = true;
+                if (i == 0) { continue; }
+                byte before = a[(i - 1) * size];
+                before.ShouldBeLessThanOrEqualTo(a[i * size]);
+                if (before == a[i * size]) { Unsafe.ReadUnaligned<int>(a + i * size - 4).ShouldBeLessThan(place); }
+            }
+        }
+        finally { free(a); }
+    }
+
+    [ThreadStatic] private static int s_comparisons;
+
+    /// <summary><see cref="CmpInt"/>, counting its calls.</summary>
+    private static int CmpIntCounted(void* a, void* b)
+    {
+        s_comparisons++;
+        return CmpInt(a, b);
+    }
+
+    /// <summary>n log n comparisons for any input, and about n for one that is sorted already.</summary>
+    [Fact]
+    public void qsort_does_not_take_quadratic_time()
+    {
+        const int n = 20_000;
+        var random = new Random(3);
+        var values = new int[n];
+        for (int i = 0; i < n; i++) { values[i] = random.Next(-n, n); }
+        fixed (int* a = values)
+        {
+            Comparisons(a).ShouldBeLessThan(n * 15); // 2^15 > n
+            values.ShouldBeInOrder(SortDirection.Ascending);
+            Comparisons(a).ShouldBeLessThan(2 * n);
+            Array.Reverse(values);
+            Comparisons(a).ShouldBeLessThan(n * 15);
+            values.ShouldBeInOrder(SortDirection.Ascending);
+        }
+
+        static int Comparisons(int* a)
+        {
+            s_comparisons = 0;
+            qsort(a, n, sizeof(int), &CmpIntCounted);
+            return s_comparisons;
+        }
     }
 
     [Fact]
