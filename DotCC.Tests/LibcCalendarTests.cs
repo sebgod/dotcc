@@ -81,6 +81,10 @@ public sealed unsafe class LibcCalendarTests
         byte* buf = stackalloc byte[4];
         // "1970" is 4 chars + NUL = 5 > 4 → 0, per C.
         strftime(buf, 4, L("%Y\0"u8), g).ShouldBe(0UL);
+        // A bound of 0 writes nothing and returns 0.
+        buf[0] = (byte)'x';
+        strftime(buf, 0, L("%Y\0"u8), g).ShouldBe(0UL);
+        buf[0].ShouldBe((byte)'x');
     }
 
     [Fact]
