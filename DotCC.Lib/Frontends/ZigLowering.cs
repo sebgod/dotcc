@@ -1977,7 +1977,7 @@ internal sealed partial class ZigLowering
         if (rhsItem.Content is Zig.LabeledBlock)
         {
             var (blockType, blockValue) = ComptimeLabeledBlockInit(
-                $"the global '{spelled}'", rhsItem, typeItem is not null ? LowerType(typeItem) : null);
+                $"the global '{spelled}'", rhsItem, DeclaredType(typeItem));
             if (blockType.Unqualified is CType.Array blockArray)
             {
                 return AddArrayGlobal(name, blockArray, blockValue);
@@ -1991,17 +1991,19 @@ internal sealed partial class ZigLowering
         if (typeItem is { Content: Zig.TySentArray } sentType)
         {
             var inv = CultureInfo.InvariantCulture;
-            var sArr = (CType.Array)LowerType(sentType);       // non-null (pattern-bound)
+            if (DeclaredType(sentType) is not CType.Array sArr)
+            {
+                throw new IrUnsupportedException($"internal: the type of the sentinel array global '{spelled}' is not an array");
+            }
             var sN = (int)(sArr.Count ?? 0);
-            var sVal = SentinelArrayValue(sentType);
-            var sentLit = new LitInt(sVal.ToString(inv), sVal) { Type = CType.Int };
+            var sentLit = SentinelLiteral(sArr);
             var ptrTy = new CType.Pointer(sArr.Element);
             if (rhsItem.Content is Zig.UndefinedLit)
             {
                 // `undefined`: a ZERO sentinel rides C#'s zero-fill (reserve N+1). A NON-ZERO sentinel
                 // needs the value written into the trailing slot — a pinned static store can't
                 // post-write, so lay down an explicit `[0×N, s]` element list instead.
-                if (sVal == 0)
+                if (sentLit.Value == 0)
                 {
                     var np1 = sN + 1;
                     return AddArrayGlobal(name, sArr, new PinnedArray(sArr.Element, null,
@@ -2094,9 +2096,7 @@ internal sealed partial class ZigLowering
             }
             var cells = text.Append((byte)0)
                 .Select(b => (CExpr)new LitInt(b.ToString(CultureInfo.InvariantCulture), b) { Type = CType.Int }).ToList();
-            var copy = AddArrayGlobal(name, literalArray, new PinnedArray(literalArray.Element, cells, null) { Type = new CType.Pointer(literalArray.Element) });
-            _nulTerminatedArrays.Add(copy);
-            return copy;
+            return AddArrayGlobal(name, literalArray, new PinnedArray(literalArray.Element, cells, null) { Type = new CType.Pointer(literalArray.Element) });
         }
         if (isLiteralArray && init is Unary { Operand: var literal }) { init = literal; }
         var folded = isConst && type.Unqualified is CType.Prim { Integer: true } ? _ir.ConstEval(init) : null;
@@ -2107,8 +2107,7 @@ internal sealed partial class ZigLowering
             IsConstexpr = folded is not null,
             ConstValue = folded ?? 0,
         });
-        if (isLiteralArray) { _nulTerminatedArrays.Add(sym); }
-        else if (declared is null && IsStringLiteralValue(init)) { _stringLiteralSyms.Add(sym); }
+        if (declared is null && !isLiteralArray && IsStringLiteralValue(init)) { _stringLiteralSyms.Add(sym); }
         if (declared is null && folded is not null && IsUntypedItem(rhsItem)) { _comptimeIntConsts.Add(sym); }
         NoteComptimeFloatConst(sym, isConst, declared, init);
         // Every thread starts at the initial value: a non-zero one is set per thread.
@@ -2375,7 +2374,13 @@ internal sealed partial class ZigLowering
         if (value is IrModule.CtArray array
             && (type.Unqualified as CType.Array ?? array.Type.Unqualified as CType.Array) is { } arrayType)
         {
-            return (arrayType, _ir.SplicePinnedArray(array with { Element = arrayType.Element }) ?? throw Unspliceable());
+            var pinned = _ir.SplicePinnedArray(array with { Element = arrayType.Element }) ?? throw Unspliceable();
+            // A `[N:s]T` whose value is an array literal has the elements alone so far.
+            if (arrayType.Sentinel is not null && pinned.Elems is { } elems && elems.Count == arrayType.Count)
+            {
+                pinned = pinned with { Elems = [.. elems, SentinelLiteral(arrayType)] };
+            }
+            return (arrayType, pinned);
         }
         if (_ir.SpliceComptimeValue(value) is { } spliced) { return (type, spliced); }
         throw Unspliceable();

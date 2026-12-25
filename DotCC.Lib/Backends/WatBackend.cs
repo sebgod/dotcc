@@ -5798,7 +5798,7 @@ internal sealed partial class WatBackend
         CType.Pointer or CType.Func => 8,
         CType.Named { Name: var opaque } when RuntimeObjectBytes.TryGetValue(opaque, out var bytes) => bytes,
         CType.ComplexType => 16,
-        CType.Array a => (a.Count ?? 0) * WasmSizeOf(a.Element),
+        CType.Array a => (a.Slots ?? 0) * WasmSizeOf(a.Element),
         CType.Named => checked((int)(Unit.SizeOfConst(t) ?? 0)),
         CType.Enum e => WasmSizeOf(e.Underlying),
         _ => t.SizeOf,

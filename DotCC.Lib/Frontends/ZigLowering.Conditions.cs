@@ -362,7 +362,7 @@ internal sealed partial class ZigLowering
         if (IsUnmodeledPrimitiveType(left) && TryTypeAliasRhs(right, out _)) { return false; }
         if (!TryTypeAliasRhs(left, out var lt)) { return null; }
         if (!TryTypeAliasRhs(right, out var rt)) { return null; }
-        return lt.Unqualified.Equals(rt.Unqualified) && SamePointerKind(left, lt, right, rt);
+        return lt.WithoutArraySentinels.Equals(rt.WithoutArraySentinels) && SamePointerKind(left, lt, right, rt);
     }
 
     /// <summary>Do two types of one lowered shape agree in what a <see cref="CType"/> does not say about a pointer or an
@@ -371,7 +371,11 @@ internal sealed partial class ZigLowering
     private bool SamePointerKind(Item left, CType leftType, Item right, CType rightType)
     {
         if (leftType.Unqualified is not (CType.Pointer or CType.Array)) { return true; }
-        return Agree(PointerSizeOfTypeArg(left), PointerSizeOfTypeArg(right)) && Agree(SentinelOfTypeArg(left), SentinelOfTypeArg(right));
+        return Agree(PointerSizeOfTypeArg(left), PointerSizeOfTypeArg(right)) && Agree(SentinelOf(left, leftType), SentinelOf(right, rightType));
+
+        // `@TypeOf(a)` spells no sentinel; the type of an array that has one says it.
+        ZigSentinel? SentinelOf(Item item, CType type)
+            => SentinelOfTypeArg(item) ?? (type.Unqualified is CType.Array { Sentinel: { } own } ? new ZigSentinel(true, own.Value) : null);
 
         static bool Agree<T>(T? a, T? b) where T : class => a is null || b is null || a.Equals(b);
     }

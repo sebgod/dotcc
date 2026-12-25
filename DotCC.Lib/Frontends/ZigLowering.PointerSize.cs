@@ -96,12 +96,13 @@ internal sealed partial class ZigLowering
         : slice;
 
     /// <summary>The type of a value that is one of several (an <c>if</c>'s or a <c>switch</c>'s arms, <c>orelse</c>,
-    /// <c>catch</c>, the <c>break</c>s of a block): the <paramref name="running"/> one, less a slice sentinel that
-    /// <paramref name="next"/> does not have, since zig's peer type of <c>[:0]T</c> and <c>[]T</c> is <c>[]T</c>, and const
+    /// <c>catch</c>, the <c>break</c>s of a block): the <paramref name="running"/> one, less a slice's or an array's sentinel
+    /// that <paramref name="next"/> does not have, since zig's peer type of <c>[:0]T</c> and <c>[]T</c> is <c>[]T</c>, and const
     /// when either slice is, since that of <c>[]T</c> and <c>[]const T</c> is <c>[]const T</c>.</summary>
     private static CType PeerSentinel(CType running, CType? next) => (running.Unqualified, next?.Unqualified) switch
     {
         (CType.Slice s, CType.Slice other) => PeerSlice(s, other) is var met && ReferenceEquals(met, s) ? running : met,
+        (CType.Array { Sentinel: { } mine } a, CType.Array other) when other.Sentinel != mine => (a with { Sentinel = null }).WithQuals(running.Quals),
         (CType.Optional o, CType.Optional other) => PeerSentinel(o.Inner, other.Inner) is var inner && ReferenceEquals(inner, o.Inner) ? running : o with { Inner = inner },
         (CType.Optional o, CType.Slice) => PeerSentinel(o.Inner, next) is var inner && ReferenceEquals(inner, o.Inner) ? running : o with { Inner = inner },
         _ => running,
@@ -131,8 +132,42 @@ internal sealed partial class ZigLowering
         ? new Call("ZigAlloc.AbsorbSentinel", new List<CExpr> { slice }) { Type = type with { Sentinel = null } }
         : slice;
 
+    /// <summary>The type of a variable declared with <paramref name="typeItem"/>, null for one declared without a type. The
+    /// variable's own storage holds the sentinel of a <c>[N:s]T</c>, so its type says it (<see cref="CType.Array.Sentinel"/>).</summary>
+    private CType? DeclaredType(Item? typeItem)
+    {
+        if (typeItem is null) { return null; }
+        var type = LowerType(typeItem);
+        return typeItem.Content is Zig.TySentArray spelled && type is CType.Array array
+            ? array with { Sentinel = new(SpelledSentinel(spelled.Arg3).Value) }
+            : type;
+    }
+
+    /// <summary>The value to store in an array's sentinel slot.</summary>
+    private static LitInt SentinelLiteral(CType.Array array)
+    {
+        if (array.Sentinel is not { Value: { } value })
+        {
+            throw new IrUnsupportedException(
+                $"zig `{array.Describe()}`: a `[N:s]T` sentinel array requires a compile-time integer sentinel");
+        }
+        // An `int` literal, not an element-typed one: it renders bare (`5`), which C#'s constant conversion takes into any
+        // element type, where `5u` would not go into a byte.
+        return new LitInt(value.ToString(System.Globalization.CultureInfo.InvariantCulture), value) { Type = CType.Int };
+    }
+
+    /// <summary>The statement that stores the sentinel of <paramref name="variable"/>, an array local, or null when its slot
+    /// holds it already: local storage begins as zeros, also when a loop reuses it, and nothing but the sentinel may be
+    /// stored there.</summary>
+    private static CStmt? SentinelStore(Symbol variable, CType.Array array)
+    {
+        if (array.Sentinel is null || SentinelLiteral(array) is not { Value: not 0 } sentinel) { return null; }
+        var slot = ElementOf(new VarRef(variable) { Type = array, IsLValue = true }, array, array.Count ?? 0);
+        return new ExprStmt(new Assign(null, slot, sentinel) { Type = array.Element });
+    }
+
     /// <summary>A pointer, slice or array type's SENTINEL as its spelling gives it (task #213, <c>@typeInfo(T).pointer.sentinel()</c>).
-    /// dotcc erases a pointer's and an array's sentinel in the lowered type, so like the size class it rides alongside: <see cref="HasSentinel"/> false for a type spelled without one (<c>[]const u8</c>), true with the
+    /// dotcc erases a pointer's sentinel in the lowered type, and an array's in a type as spelled, so like the size class it rides alongside: <see cref="HasSentinel"/> false for a type spelled without one (<c>[]const u8</c>), true with the
     /// integer <see cref="Value"/> for <c>[:0]T</c> / <c>[:s]T</c> / <c>[N:s]T</c>, and a null value for a sentinel that is
     /// not an integer (<c>[*:null]?*T</c>). A type no spelling describes has no <see cref="ZigSentinel"/> at all.</summary>
     internal sealed record ZigSentinel(bool HasSentinel, long? Value);

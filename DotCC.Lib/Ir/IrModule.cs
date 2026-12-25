@@ -170,7 +170,7 @@ internal sealed partial class IrModule
             {
                 var (es, ea) = Layout(a.FlatElement);
                 var count = 1;
-                for (CType c = a; c is CType.Array ca; c = ca.Element) { count *= ca.Count ?? 0; }
+                for (CType c = a; c is CType.Array ca; c = ca.Element) { count *= ca.Slots ?? 0; }
                 return (es * count, ea);
             }
             case CType.Named n: return LayoutAggregate(n.Name);

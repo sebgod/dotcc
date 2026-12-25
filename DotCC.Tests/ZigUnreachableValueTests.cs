@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using DotCC.Ir;
 using Shouldly;
 using Xunit;
 
@@ -116,6 +117,22 @@ public sealed class ZigUnreachableValueTests
         cs.ShouldContain("byte* a = stackalloc byte[4]");
         cs.ShouldContain("byte* t = s;");
     }
+
+    [Theory]
+    [InlineData("var x: [3:7]u8 = blk: { break :blk .{ 1, 2, 3 }; }; _ = &x; return x[0];")]
+    [InlineData("const y: [3:7]u8 = .{ 1, 2, 3 }; var x = blk: { break :blk y; }; _ = &x; return x[0];")]
+    [InlineData("const y: [3:7]u8 = .{ 1, 2, 3 }; var x = if (o(1)) |_| y else unreachable; _ = &x; return x[0];")]
+    [InlineData("var k: u8 = 1; _ = &k; const y: [3:7]u8 = .{ 1, 2, 3 }; var x = switch (k) { 1 => y, else => unreachable }; _ = &x; return x[0];")]
+    public void A_copied_array_keeps_its_sentinel_slot_and_its_value(string main)
+    {
+        var cs = EmitZig($"pub fn main() u8 {{ {main} }}\n");
+        cs.ShouldContain("byte* x = stackalloc byte[4]");
+        cs.ShouldContain("x[3] = 7;");
+    }
+
+    [Fact]
+    public void An_array_with_no_sentinel_is_not_one_that_a_sentinel_array_takes()
+        => Should.Throw<IrUnsupportedException>(() => EmitZig("pub fn main() u8 { const y: [3]u8 = .{ 1, 2, 3 }; const x: [3:0]u8 = y; return x[0]; }\n"));
 
     [Fact]
     public void A_store_through_a_string_literal_is_refused()
