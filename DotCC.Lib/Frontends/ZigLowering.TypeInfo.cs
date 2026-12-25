@@ -627,22 +627,6 @@ internal sealed partial class ZigLowering
         };
     }
 
-    /// <summary>Select the prong a <c>switch</c> over a COMPTIME TAG takes, or null when the subject
-    /// is not comptime-known (the caller then lowers an ordinary runtime switch). The tag is matched
-    /// against each prong's <c>.name</c> case values, with an <c>else</c> prong as the fallback —
-    /// only the selected prong is then lowered, so the arms that do not apply never instantiate a
-    /// generic, never demand a field the type does not have, and never fail to compile. That is the
-    /// whole point of the fold: <c>switch (@typeInfo(T))</c> is how std asks "which kind is T", and
-    /// every non-taken arm is written for a different kind.</summary>
-    /// <summary>Is <paramref name="expr"/> <c>info.sentinel()</c> over a folded <c>@typeInfo</c> payload (see
-    /// <see cref="TryTypeInfoSentinel"/>)?</summary>
-    private bool IsTypeInfoSentinelCall(Item expr)
-    {
-        while (expr.Content is Zig.Grouped g) { expr = g.Arg1; }
-        return expr.Content is Zig.CallArgs { Arg2: null, Arg0.Content: Zig.Field { Arg2: var methodTok } receiver }
-            && Tok(methodTok) == "sentinel" && TryEvalTypeInfo(receiver.Arg0, out _);
-    }
-
     /// <summary><c>info.sentinel()</c> over a folded <c>@typeInfo</c> pointer or array payload, as a comptime optional
     /// (task #213): the spelled sentinel (<see cref="ZigSentinel"/>), or null for a type spelled without one. The lowered
     /// type erases a sentinel, so a type whose spelling is not in reach (no type argument, alias or struct field spelled it)
@@ -687,6 +671,13 @@ internal sealed partial class ZigLowering
     /// same record, spelled by its token); null for any other node.</summary>
     private static string? EnumLitName(Item lit) => lit.Content is Zig.EnumLit el ? Tok(el.Arg1) : null;
 
+    /// <summary>Select the prong a <c>switch</c> over a COMPTIME TAG takes, or null when the subject
+    /// is not comptime-known (the caller then lowers an ordinary runtime switch). The tag is matched
+    /// against each prong's <c>.name</c> case values, with an <c>else</c> prong as the fallback —
+    /// only the selected prong is then lowered, so the arms that do not apply never instantiate a
+    /// generic, never demand a field the type does not have, and never fail to compile. That is the
+    /// whole point of the fold: <c>switch (@typeInfo(T))</c> is how std asks "which kind is T", and
+    /// every non-taken arm is written for a different kind.</summary>
     private ZigProng? SelectComptimeProng(Item subjectItem, Item prongsItem, out ZigTypeInfo? payload)
     {
         _comptimeUnionPayload = null;

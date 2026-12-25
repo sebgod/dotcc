@@ -108,11 +108,22 @@ internal sealed partial class ZigLowering
     {
         var core = value;
         while (core is Paren or Cast) { core = core is Paren p ? p.Inner : ((Cast)core).Operand; }
-        return core is Binary && IsArithmeticOverLiterals(core)
-               && value.Type.Unqualified is CType.Prim { Integer: true, Name: not "_Bool" } type
-               && _ir.ConstEval128(value) is { } exact && _ir.EvalComptimeValue(value) is IrModule.CtInt { Value: var folded } && folded == exact
-            ? IntegerLiteral(folded, type)
-            : value;
+        if (core is not Binary || !IsArithmeticOverLiterals(core)
+            || value.Type.Unqualified is not CType.Prim { Integer: true, Name: not "_Bool" } type
+            || _ir.ConstEval128(value) is not { } exact || _ir.EvalComptimeValue(value) is not IrModule.CtInt { Value: var folded } || folded != exact)
+        {
+            return value;
+        }
+        // Arithmetic with a constant of a declared type in it has that type, and not only an `int` that carries a comptime_int.
+        static bool IsTyped(CExpr e) => e switch
+        {
+            Cast { Target.Unqualified: CType.Prim { IsComptimeInt: false } } => true,
+            Paren p => IsTyped(p.Inner),
+            Unary u => IsTyped(u.Operand),
+            Binary b => IsTyped(b.Left) || b.Op is not (BinOp.Shl or BinOp.Shr) && IsTyped(b.Right),
+            _ => false,
+        };
+        return IsTyped(value) ? OfDeclaredType(IntegerLiteral(folded, type), type) : IntegerLiteral(folded, type);
     }
 
     /// <summary>Whether <paramref name="e"/> is an integer literal, or arithmetic (no comparison) over nothing else.</summary>

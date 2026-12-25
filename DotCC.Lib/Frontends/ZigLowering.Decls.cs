@@ -453,8 +453,8 @@ internal sealed partial class ZigLowering
         BindEnclosingNames(_currentContainer);
         using var symbolScope = EnterSymbolScope();
         // Seed comptime-TYPE parameters (wall-plan W3b): `T ↦ concrete`, for the instance body to resolve `T` (in a local
-        // type / cast / @sizeOf(T)) through LowerTypeName. The declared width, pointer size class and sentinel ride along,
-        // so the body's `@typeInfo(T).int.bits` answers what the caller spelled, not the widened lowering.
+        // type / cast / @sizeOf(T)) through LowerTypeName. The pointer size class and sentinel, which the type does not say,
+        // ride along.
         foreach (var seed in typeSeeds ?? []) { BindTypeAlias(seed); }
         // Seed comptime-value parameters BEFORE the runtime params + body (wall-plan W3a): a fresh
         // in-scope symbol per seed, its value in _comptimeVars, no runtime decl — references fold to
@@ -2678,14 +2678,13 @@ internal sealed partial class ZigLowering
             case "@mulWithOverflow": return OverflowBin("MulWithOverflow", bname, bargs);
             case "@shlWithOverflow": return OverflowShl(bname, bargs);
             case "@popCount":
-                // `@popCount(x)` — set-bit count (width-agnostic; leading zeros add nothing). → int.
+                // `@popCount(x)`: the number of set bits.
                 return FoldBitCount("PopCount", BitCountArg("@popCount", bargs));
             case "@clz":
-                // `@clz(x)` — leading-zero count within x's bit width (exact for the standard widths
-                // dotcc maps 1:1; an arbitrary `uN` counts in its containing width — a documented edge).
+                // `@clz(x)`: the zeros above the highest set bit, within x's width.
                 return FoldBitCount("Clz", BitCountArg("@clz", bargs));
             case "@ctz":
-                // `@ctz(x)` — trailing-zero count within x's bit width.
+                // `@ctz(x)`: the zeros below the lowest set bit, within x's width.
                 return FoldBitCount("Ctz", BitCountArg("@ctz", bargs));
             case "@intFromPtr":
                 // `@intFromPtr(p)` — the pointer's address as `usize` → an unchecked cast to `ulong`

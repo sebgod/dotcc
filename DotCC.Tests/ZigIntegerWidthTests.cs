@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Text.RegularExpressions;
 using Shouldly;
 using Xunit;
 
@@ -26,6 +27,10 @@ public sealed class ZigIntegerWidthTests
 
     /// <summary>The C# of a program with one function beside an empty <c>main</c>.</summary>
     private static string EmitFunction(string function) => EmitZig(function + "\npub fn main() void {}\n");
+
+    /// <summary>What the function <c>f</c> of a program returns, a body of one statement.</summary>
+    private static string ReturnedByF(string functions) =>
+        Regex.Match(EmitFunction(functions), @" f\(\)\s*\{\s*return ([^;]*);\s*\}").Groups[1].Value;
 
     private static string EmitZig(string body) => Compile(body, paths => Compiler.EmitCSharp(paths));
 
@@ -63,6 +68,58 @@ public sealed class ZigIntegerWidthTests
         EmitFunction($"fn f(a: u5, b: u5) u5 {{ return {expression}; }}").ShouldContain(expected);
         EmitFunction($"fn f(a: u8, b: u8) u8 {{ return {expression}; }}").ShouldContain(expected.Replace(", 5)", ")"));
     }
+
+    /// <summary>The exact result is found first, which an <c>Int128</c> does not always hold, and an untyped integer has no
+    /// bounds to stop at.</summary>
+    [Theory]
+    [InlineData("u64", "@as(u64, 0xFFFF_FFFF_FFFF_FFFF) *| 0xFFFF_FFFF_FFFF_FFFF", "18446744073709551615UL")]
+    [InlineData("i64", "@as(i64, -0x7FFF_FFFF_FFFF_FFFF) *| 0x7FFF_FFFF_FFFF_FFFF", "-9223372036854775808L")]
+    [InlineData("usize", "none.len -| 1", "0UL")]
+    [InlineData("u64", "0xFFFF_FFFF *| 0xFFFF_FFFF", "unchecked((ulong)((System.Int128)18446744065119617025UL))")]
+    [InlineData("i32", "2 -| 5", "-3")]
+    public void A_saturating_operator_over_known_values_is_worked_out(string type, string expression, string expected) =>
+        ReturnedByF($"const none = [_]u8{{}};\nfn f() {type} {{ return {expression}; }}").ShouldBe(expected);
+
+    /// <summary>A function that the compiler runs, for 20 and 13: their sum is 33, their product 260.</summary>
+    [Theory]
+    [InlineData("a +| b", 31)]
+    [InlineData("b -| a", 0)]
+    [InlineData("a *| b", 31)]
+    [InlineData("a <<| 1", 31)]
+    [InlineData("@addWithOverflow(a, b)[0]", 1)]
+    [InlineData("@addWithOverflow(a, b)[1]", 1)]
+    [InlineData("@subWithOverflow(a, b)[1]", 0)]
+    [InlineData("@mulWithOverflow(a, b)[0]", 4)]
+    [InlineData("@shlWithOverflow(a, 1)[0]", 8)]
+    public void The_compiler_runs_a_checked_operator_at_its_width(string expression, int expected) =>
+        ReturnedByF($"fn g(a: u5, b: u5) u5 {{ return {expression}; }}\nfn f() u5 {{ return comptime g(20, 13); }}").ShouldBe($"(byte){expected}");
+
+    /// <summary>A constant is written out where its name is read, and a literal alone does not say what type it is declared
+    /// with. For an <c>i32</c> the C# shows nothing, but the sum has to wrap while compiling, which C# refuses to do.</summary>
+    [Theory]
+    [InlineData("const L = struct { const c: u5 = 20; };", "L.c")]
+    [InlineData("const L = struct { const c: u5 = 20; const d = c; };", "L.d")]
+    [InlineData("const L = struct { const I = struct { const c: u5 = 4 * 5; }; };", "L.I.c")]
+    [InlineData("const L = struct { const c = @as(u5, 20); };", "L.c")]
+    [InlineData("fn G(comptime n: u5) type { return struct { const c = n; }; }", "G(20).c")]
+    [InlineData("const E = enum(u5) { a = 20 };", "@intFromEnum(E.a)")]
+    public void A_constant_keeps_the_type_it_is_declared_with(string declarations, string constant)
+    {
+        ReturnedByF($"{declarations}\nfn f() u5 {{ return {constant} +% 20; }}").ShouldBe("8");
+        var wider = declarations.Replace("u5", "i32").Replace("4 * 5", "20");
+        ReturnedByF($"{wider}\nfn f() i32 {{ return {constant} +% 2147483647; }}").ShouldBe("-2147483629");
+        ReturnedByF($"{wider}\nfn f() i32 {{ return {constant} +| 2147483647; }}").ShouldBe("2147483647");
+    }
+
+    /// <summary>A <c>comptime var</c> is stepped while compiling, and its value stays in its type.</summary>
+    [Theory]
+    [InlineData("u5", "20", "x +%= 20;", "8")]
+    [InlineData("u5", "20", "x <<= 1;", "8")]
+    [InlineData("i32", "2147483647", "x +%= 1;", "-2147483648")]
+    [InlineData("u8", "250", "x +|= 10;", "255")]
+    [InlineData("u3", "5", "comptime { var i: u8 = 0; while (i < 5) : (i += 1) x +%= 1; }", "2")]
+    public void A_compile_time_variable_stays_in_its_type(string type, string start, string step, string expected) =>
+        ReturnedByF($"fn f() {type} {{ comptime var x: {type} = {start}; {step} return x; }}").ShouldBe(expected);
 
     [Fact]
     public void A_compound_assignment_wraps_as_the_operator_does()

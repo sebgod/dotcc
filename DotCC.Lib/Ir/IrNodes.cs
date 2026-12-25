@@ -147,7 +147,8 @@ public sealed record Cast(CType Target, CExpr Operand) : CExpr
     public bool InRange { get; init; }
 
     /// <summary>Whether <see cref="Operand"/> is this very value, in the <c>int</c> that C# promotes a narrow type to: the
-    /// cast only gives it its own type back, and is not needed where C# would promote it again.</summary>
+    /// cast only gives it its own type back, and is not needed where C# would promote it again. It is not needed at all where
+    /// the operand has the type already, and only the zig front end wants to know that the source declares it.</summary>
     public bool UndoesPromotion { get; init; }
 }
 

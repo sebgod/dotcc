@@ -131,7 +131,9 @@ internal sealed partial class ZigLowering
 
     /// <summary>One resolved comptime VALUE argument (<c>comptime f: u11</c> bound to 1600): the parameter name, its value and
     /// its type. Converts from the (name, value, type) tuple most sites build.</summary>
-    private readonly record struct ValueSeed(string Name, long Value, CType Type)
+    /// <param name="Declared">Whether the source declares the type, where an <c>int</c> could carry a <c>comptime_int</c>
+    /// too (<see cref="_annotatedLocals"/>).</param>
+    private readonly record struct ValueSeed(string Name, long Value, CType Type, bool Declared = false)
     {
         /// <summary>A seed from the tuple a site builds.</summary>
         public static implicit operator ValueSeed((string Name, long Value, CType Type) seed) => new(seed.Name, seed.Value, seed.Type);
@@ -144,6 +146,7 @@ internal sealed partial class ZigLowering
     {
         var sym = _symbols.Declare(new Symbol { Name = seed.Name, Kind = SymKind.Var, Type = seed.Type });
         _comptimeVars[sym] = (seed.Value, seed.Type);
+        if (seed.Declared) { _annotatedLocals.Add(sym); }
         return sym;
     }
 
@@ -647,7 +650,7 @@ internal sealed partial class ZigLowering
                         // A negative value can't spell a C# identifier segment, so encode the sign;
                         // long.MinValue has no positive `long`, so widen through Int128 for the magnitude.
                         mangleTokens.Add(v >= 0 ? v.ToString(inv) : "n" + (-(System.Int128)v).ToString(inv));
-                        valueSeeds.Add(new ValueSeed(g.Params[i].Name, v, LowerType(g.Params[i].TypeAst)));
+                        valueSeeds.Add(new ValueSeed(g.Params[i].Name, v, LowerType(g.Params[i].TypeAst), Declared: true));
                         break;
                     case ParamKind.AnyType when typePointerArgs.Contains(g.Params[i].Name):
                         mangleTokens.Add("tp" + MangleTypeSeed(typeSeeds.First(s => s.Name == g.Params[i].Name)));
@@ -1607,7 +1610,7 @@ internal sealed partial class ZigLowering
                     mangleTokens.Add(vv >= 0 ? vv.ToString(inv)
                         : IsUnsigned64(valueParamType) ? unchecked((ulong)vv).ToString(inv)
                         : "n" + (-(System.Int128)vv).ToString(inv));
-                    valueSeeds.Add(new ValueSeed(p.Name, vv, LowerType(p.TypeAst)));
+                    valueSeeds.Add(new ValueSeed(p.Name, vv, LowerType(p.TypeAst), Declared: true));
                 }
             }
             // Module-qualified in an imported module: two modules may each declare a `fn Box(comptime T)`.
@@ -1666,7 +1669,7 @@ internal sealed partial class ZigLowering
                 // may be a captured-if that folds to a type — S4b pt2 / S4c), then the final `return struct {…}`.
                 TypeBodyResult bodyResult;
                 var (outerValueLocals, outerAggregateLocals) = (_typeBodyValueLocals, _typeBodyAggregateLocals);
-                var bodyValueLocals = new List<(string Name, long Value, CType Type)>();
+                var bodyValueLocals = new List<ValueSeed>();
                 var bodyAggregateLocals = new List<(string Name, IrModule.ComptimeValue Value, CType Type)>();
                 (_typeBodyValueLocals, _typeBodyAggregateLocals) = (bodyValueLocals, bodyAggregateLocals);
                 var (outerInstance, outerContainerMethods) = (_typeBodyInstance, _typeBodyContainerMethods);
@@ -1684,7 +1687,7 @@ internal sealed partial class ZigLowering
                 }
                 // The body's comptime VALUE / aggregate locals (std.enums.EnumIndexer's `min`, `fields_len`, `keys`) are what
                 // the returned struct's consts and methods read after the walk, so they ride along as further seeds.
-                valueSeeds = [.. valueSeeds, .. bodyValueLocals.Select(l => (l.Name, l.Value, l.Type))];
+                valueSeeds = [.. valueSeeds, .. bodyValueLocals];
                 aggregateSeeds.AddRange(bodyAggregateLocals.Select(l => (l.Name, l.Value, l.Type)));
                 // `return <type expression>;` (the W4 lift): the body DELEGATED — its result is a type that
                 // already exists (another instance, a primitive, `@Int(…)`), so nothing is reified here.

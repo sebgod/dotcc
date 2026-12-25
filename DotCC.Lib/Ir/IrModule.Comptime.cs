@@ -1365,6 +1365,21 @@ internal sealed partial class IrModule
         public ComptimeAbort(string reason) : base(reason) { }
     }
 
+    /// <summary>The operator that a <c>ZigMath</c> helper computes, and whether it saturates (zig's <c>+|</c>) or detects an
+    /// overflow (<c>@addWithOverflow</c>). Null for any other function.</summary>
+    private static (BinOp Op, bool Saturates)? CheckedOperator(string? callee) => callee switch
+    {
+        "ZigMath.SatAdd" => (BinOp.Add, true),
+        "ZigMath.SatSub" => (BinOp.Sub, true),
+        "ZigMath.SatMul" => (BinOp.Mul, true),
+        "ZigMath.SatShl" => (BinOp.Shl, true),
+        "ZigMath.AddWithOverflow" => (BinOp.Add, false),
+        "ZigMath.SubWithOverflow" => (BinOp.Sub, false),
+        "ZigMath.MulWithOverflow" => (BinOp.Mul, false),
+        "ZigMath.ShlWithOverflow" => (BinOp.Shl, false),
+        _ => null,
+    };
+
     /// <summary>Interpret a function call at compile time: evaluate the arguments in the caller's
     /// frame, bind them to the callee's parameters in a fresh frame, walk the lowered body, and
     /// return the value carried by its <c>return</c>. Null when the call cannot be a compile-time
@@ -1373,25 +1388,24 @@ internal sealed partial class IrModule
     /// declared return type so the spliced literal carries the right carrier.</summary>
     private ComptimeValue? EvalComptimeCall(Call c)
     {
-        // `@addWithOverflow(a, b)` and friends (std.sort.pdq's `@subWithOverflow`): the wrapped result and the overflow
-        // bit, as the two-element tuple the runtime helper returns (a struct with fields "0" and "1").
-        if (c is { Callee: "ZigMath.AddWithOverflow" or "ZigMath.SubWithOverflow" or "ZigMath.MulWithOverflow", Args: [var ovA, var ovB] }
-            && c.Type.Unqualified is CType.Tuple { Elements: [var ovElem, var ovBit] }
-            && ovElem.Unqualified is CType.Prim { Integer: true } ovPrim)
+        // zig's saturating and overflow-detecting operators, in the type of the call. The runtime helper of a type narrower than
+        // its C# one is told the width too, as a last argument.
+        if (CheckedOperator(c.Callee) is var (checkedOp, saturates) && c.Args is [var checkedA, var checkedB, ..])
         {
-            if (EvalComptime(ovA) is not CtInt oa || EvalComptime(ovB) is not CtInt ob) { return null; }
-            var exactOv = c.Callee switch
+            if (EvalComptime(checkedA) is not CtInt x || EvalComptime(checkedB) is not CtInt y) { return null; }
+            if (saturates)
             {
-                "ZigMath.AddWithOverflow" => unchecked(oa.Value + ob.Value),
-                "ZigMath.SubWithOverflow" => unchecked(oa.Value - ob.Value),
-                _ => unchecked(oa.Value * ob.Value),
-            };
-            var wrappedOv = ovPrim.Wrap(exactOv);
-            return new CtStruct(new Dictionary<string, ComptimeValue>(System.StringComparer.Ordinal)
-            {
-                ["0"] = new CtInt(wrappedOv, ovElem),
-                ["1"] = new CtInt(wrappedOv == exactOv ? 0 : 1, ovBit),
-            }, c.Type);
+                return c.Type.Unqualified is CType.Prim { Integer: true } type && type.Saturated(checkedOp, x.Value, y.Value) is { } value ? new CtInt(value, c.Type) : null;
+            }
+            // The wrapped result and the overflow bit, as the two-element tuple the helper returns (a struct with fields "0" and "1").
+            return c.Type.Unqualified is CType.Tuple { Elements: [var element, var bit] }
+                   && (element.Unqualified as CType.Prim)?.WithOverflow(checkedOp, x.Value, y.Value) is var (wrapped, overflowed)
+                ? new CtStruct(new Dictionary<string, ComptimeValue>(System.StringComparer.Ordinal)
+                {
+                    ["0"] = new CtInt(wrapped, element),
+                    ["1"] = new CtInt(overflowed ? 1 : 0, bit),
+                }, c.Type)
+                : null;
         }
         // `System.Math.Min(count, bits)`: `@ctz` of an integer narrower than its carrier caps the carrier's count at the
         // declared width (std.math.gcd's `@ctz(a)` over an IntFittingRange type, std.math.lcm, task #183).

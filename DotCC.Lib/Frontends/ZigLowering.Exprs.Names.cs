@@ -36,7 +36,11 @@ internal sealed partial class ZigLowering
         {
             // A `comptime var`/`comptime const` (Milestone T) — substitute its CURRENT
             // lowering-time value as a literal, so an `inline while` condition / body folds.
-            if (_comptimeVars.TryGetValue(sym, out var cv)) { return ComptimeVarLit(cv.Value, cv.Type); }
+            if (_comptimeVars.TryGetValue(sym, out var cv))
+            {
+                var current = ComptimeVarLit(cv.Value, cv.Type);
+                return _annotatedLocals.Contains(sym) ? OfDeclaredType(current, cv.Type) : current;
+            }
             // A comptime OPTIONAL (a `comptime x: ?T` seed, `const arg_pos = comptime switch (…) { .none => null, … }`):
             // `null` or its payload, as a literal the interpreter and a runtime use both read.
             if (_comptimeOptionalVars.TryGetValue(sym, out var co))
@@ -94,7 +98,7 @@ internal sealed partial class ZigLowering
         // capture usable as an ordinary value (printed, compared, passed) inside the body.
         // Narrow by construction: an ordinary comptime `const` also emits its runtime decl,
         // so it resolves as a symbol above and never reaches here.
-        if (_comptimeValues.TryGetValue(name, out var comptimeBound)) { return comptimeBound; }
+        if (_comptimeValues.TryGetValue(name, out var comptimeBound)) { return IsDeclaredInteger(name, comptimeBound) && LowerLazyValueConst(name) is { } typed ? typed : comptimeBound; }
         // A `const X = @compileError("…");` tombstone named in a VALUE position (road-to-zig-std
         // S7) — the declaration was inert; the reference is what zig analyses, so raise here.
         RaiseIfPoisoned(name);

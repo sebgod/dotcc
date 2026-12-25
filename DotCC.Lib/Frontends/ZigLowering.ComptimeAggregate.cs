@@ -230,7 +230,13 @@ internal sealed partial class ZigLowering
         // `builtin.cpu.arch`, `builtin.target.os.tag`.
         if (!IsModuleRooted(f.Arg0)) { return false; }
         if (TryReadComptimeAggregateField(expr) is not { } field) { return false; }
-        if (field.Value is { } scalar) { value = scalar; return true; }
+        if (field.Value is { } scalar)
+        {
+            // The recorded value does not say what type the constant is declared with; its own module lowers it to that.
+            if (ResolveModulePath(f.Arg0) is { Lowering: { } owner } && owner.IsDeclaredInteger(Tok(f.Arg2), scalar)) { return false; }
+            value = scalar;
+            return true;
+        }
         // A TAG has no value form on its own; it folds only against another tag (see
         // TryEvalComptimeTag), so leave it to that path rather than inventing an integer here.
         return false;

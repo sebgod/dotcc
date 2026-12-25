@@ -28,14 +28,23 @@ internal sealed partial class ZigLowering
     };
 
     /// <summary>Whether an operand is an untyped integer, zig's <c>comptime_int</c>, which takes the type of whatever it
-    /// meets. The IR carries one in an <c>int</c> or in the first C type that holds it.</summary>
+    /// meets. The IR carries one in an <c>int</c> or in the first C type that holds it, so a known value of such a type is
+    /// taken for untyped unless the source spells the type.</summary>
     private bool IsUntypedInteger(Item item, CExpr lowered)
+    {
+        while (lowered is Paren p) { lowered = p.Inner; }
+        return IsUntypedByForm(item, lowered)
+            || lowered.Type.Unqualified is CType.Prim { Name: "int" or "long" or "__int128" } && IsComptimeKnown(lowered) && !SpellsItsType(item, lowered);
+    }
+
+    /// <summary>Whether an operand is an untyped integer by what it is, where <see cref="IsUntypedInteger"/> also goes by what
+    /// nothing says.</summary>
+    private bool IsUntypedByForm(Item item, CExpr lowered)
     {
         while (lowered is Paren p) { lowered = p.Inner; }
         return lowered is LitInt && lowered.Type.Unqualified == CType.Int
             || lowered is VarRef { Sym: var s } && (_comptimeIntConsts.Contains(s) || _untypedTemps.Contains(s))
-            || IsUntypedItem(item) || IsComptimeIntOperand(item, lowered)
-            || lowered.Type.Unqualified is CType.Prim { Name: "int" or "long" or "__int128" } && IsComptimeKnown(lowered) && !SpellsItsType(item, lowered);
+            || IsUntypedItem(item) || IsComptimeIntOperand(item, lowered);
     }
 
     /// <summary>Whether an expression is a <c>comptime_int</c> by its form: a literal, a constant that is one, a builtin
@@ -186,17 +195,16 @@ internal sealed partial class ZigLowering
         // interpreter wraps at the type's width, so the result is a literal. Left as C# arithmetic, a constant product that
         // overflows is CS0220 even in an unchecked program (C# checks constant expressions at compile time). Only a literal
         // tree: a variable is no C# constant, and a call must still run (the interpreter would run it now, dropping its effects).
-        if (IsLiteralTree(wrapped) && _ir.EvalComptimeValue(wrapped) is IrModule.CtInt { Value: var folded } && folded >= 0 && folded <= ulong.MaxValue)
-        {
-            return IntegerLiteral(folded, t);
-        }
-        return wrapped;
+        return IsLiteralTree(wrapped) && _ir.EvalComptimeValue(wrapped) is IrModule.CtInt { Value: var folded } && t.Holds(folded)
+            ? OfDeclaredType(IntegerLiteral(folded, t), t)
+            : wrapped;
     }
 
-    /// <summary>Is <paramref name="e"/> built only from literals, casts and arithmetic over them, a C# constant expression?</summary>
+    /// <summary>Is <paramref name="e"/> built only from literals, enum members, casts and arithmetic over them, a C# constant
+    /// expression?</summary>
     private static bool IsLiteralTree(CExpr e) => e switch
     {
-        LitInt => true,
+        LitInt or EnumConstRef => true,
         Paren p => IsLiteralTree(p.Inner),
         Cast c => IsLiteralTree(c.Operand),
         Unary u => u.Op is UnOp.Neg or UnOp.BitNot or UnOp.Plus && IsLiteralTree(u.Operand),
@@ -217,24 +225,15 @@ internal sealed partial class ZigLowering
     /// <summary>Lower a zig SATURATING operator (<c>+|</c>, <c>-|</c>, <c>*|</c>) to a <c>ZigMath.Sat{Add,Sub,Mul}</c> call
     /// (<see cref="DotCC.Libc.ZigMath"/>), which clamps the exact result to the range of the operands' type. Both operands
     /// are converted to that type, so C# infers the helper's.</summary>
-    private CExpr SatBin(string helper, Item l, Item r)
+    private CExpr SatBin(BinOp op, Item l, Item r)
     {
         var (left, right) = (LowerExpr(l), LowerExpr(r));
-        RejectOperands(SaturatedOp(helper), l, left, r, right);
+        RejectOperands(op, l, left, r, right);
         var t = PeerNumber(l, left, r, right);
+        if (TryFoldSaturating(op, left, right, IsUntypedByForm(l, left) && IsUntypedByForm(r, right) ? null : t) is { } folded) { return folded; }
         GuardNo128Saturation(t);
-        return TryFoldSaturating(helper, left, right, t)
-            ?? new Call($"ZigMath.{helper}", WithWidth(t, CoerceToPeer(left, t), CoerceToPeer(right, t))) { Type = t };
+        return new Call($"ZigMath.Sat{op}", WithWidth(t, CoerceToPeer(left, t), CoerceToPeer(right, t))) { Type = t };
     }
-
-    /// <summary>The operator that a <c>ZigMath.Sat…</c> helper saturates.</summary>
-    private static BinOp SaturatedOp(string helper) => helper switch
-    {
-        "SatAdd" => BinOp.Add,
-        "SatSub" => BinOp.Sub,
-        "SatMul" => BinOp.Mul,
-        _ => BinOp.Shl,
-    };
 
     /// <summary>Lower zig's saturating shift left (<c>a &lt;&lt;| n</c>) to <c>ZigMath.SatShl</c>. Its operands are not peers:
     /// the result has the LEFT operand's type and the shift amount keeps its own (zig takes any unsigned integer
@@ -243,9 +242,10 @@ internal sealed partial class ZigLowering
     {
         var (left, right) = (LowerExpr(l), LowerExpr(r));
         var t = left.Type.Unqualified;
+        var untyped = IsUntypedByForm(l, left);
+        if (TryFoldSaturating(BinOp.Shl, left, right, untyped ? null : t) is { } folded) { return folded; }
         GuardNo128Saturation(t);
-        if (TryFoldSaturating("SatShl", left, right, t) is { } folded) { return folded; }
-        if (left is LitInt)
+        if (left is LitInt && untyped)
         {
             throw new IrUnsupportedException(
                 "zig: the left operand of `<<|` must have a fixed-width integer type when the shift amount is not known at compile time");
@@ -253,26 +253,18 @@ internal sealed partial class ZigLowering
         return new Call("ZigMath.SatShl", WithWidth(t, left, right)) { Type = t };
     }
 
-    /// <summary>Fold a saturating op over two comptime-known operands (std.meta.FieldEnum's
-    /// <c>IntFittingRange(0, field_names.len -| 1)</c>, task #108): the exact result clamped to the range of
-    /// <paramref name="t"/>, or left unclamped when both are untyped literals, a comptime_int being
-    /// unbounded. Null when either operand is not comptime-known or the result leaves a <c>long</c>.</summary>
-    private CExpr? TryFoldSaturating(string helper, CExpr left, CExpr right, CType t)
+    /// <summary>Fold a saturating operator over two values the compiler knows (std.meta.FieldEnum's
+    /// <c>IntFittingRange(0, field_names.len -| 1)</c>, task #108) into the literal it comes to. Null when it does not know
+    /// them.</summary>
+    /// <param name="type">The type to stay in, or null for untyped operands: a <c>comptime_int</c> has no bounds to stop
+    /// at.</param>
+    private CExpr? TryFoldSaturating(BinOp op, CExpr left, CExpr right, CType? type)
     {
         if (_ir.ConstEval128(left) is not { } a || _ir.ConstEval128(right) is not { } b) { return null; }
-        System.Int128 v = helper switch
-        {
-            "SatAdd" => a + b,
-            "SatSub" => a - b,
-            // A value the lowering holds is at most 64 bits wide, so a shift below 60 is exact here; a larger one
-            // of a non-zero value is past every integer type's range.
-            "SatShl" => a == 0 || (b >= 0 && b < 60) ? a << (int)b : a > 0 ? System.Int128.MaxValue : System.Int128.MinValue,
-            _ => a * b,
-        };
-        var untyped = left is LitInt && right is LitInt;
-        if (!untyped && IntegerTypeOf(t) is { Range: var (min, max) }) { v = System.Int128.Clamp(v, min, max); }
-        if (v < long.MinValue || v > long.MaxValue) { return null; }
-        return IntegerLiteral(v, untyped ? ((CType.Prim)CType.Int).Holds(v) ? CType.Int : CType.Long : t);
+        if (type is not null) { return IntegerTypeOf(type)?.Saturated(op, a, b) is { } value ? OfDeclaredType(IntegerLiteral(value, type), type) : null; }
+        return ((CType.Prim)CType.Int128).WithOverflow(op, a, b) is { Overflowed: false, Value: var exact }
+            ? WideComptimeInt(exact, CType.Long) ?? IntegerLiteral(exact, ((CType.Prim)CType.Int).Holds(exact) ? CType.Int : CType.Long)
+            : throw new IrUnsupportedException($"zig: a comptime_int past 128 bits is not supported ({a} and {b} in a saturating operator)");
     }
 
     /// <summary>Reject a saturating op (<c>+|</c>, <c>-|</c>, <c>*|</c>) at a 128-bit operand width.
@@ -304,13 +296,14 @@ internal sealed partial class ZigLowering
     /// LHS width. The lvalue is read on both sides; that is sound only when re-evaluating it has no
     /// side effects, so a non-repeatable target (an index/deref reached through a call) is a clear
     /// deferred error rather than a silent double-eval.</summary>
-    private CStmt SatCompoundAssign(Item targetItem, string helper, Item valueItem)
-        => RejectConstStore(targetItem) ?? new ExprStmt(SatCompoundAssignExpr(targetItem, helper, valueItem));
+    private CStmt SatCompoundAssign(Item targetItem, BinOp op, Item valueItem)
+        => TryAssignComptimeVar(targetItem, op, valueItem, saturates: true)
+           ?? RejectConstStore(targetItem) ?? new ExprStmt(SatCompoundAssignExpr(targetItem, op, valueItem));
 
     /// <summary>The <c>Assign</c> CExpr for a saturating compound assignment <c>x op|= y</c>
     /// (<c>x = ZigMath.Sat…(x, y)</c>), the core shared by the statement form (wrapped in an
     /// <see cref="ExprStmt"/>) and the <c>while (…) : (i +|= 1)</c> continue-expression.</summary>
-    private CExpr SatCompoundAssignExpr(Item targetItem, string helper, Item valueItem)
+    private CExpr SatCompoundAssignExpr(Item targetItem, BinOp op, Item valueItem)
     {
         var target = LowerExpr(targetItem);
         if (!IsPureReread(target))
@@ -321,13 +314,13 @@ internal sealed partial class ZigLowering
         }
         GuardNo128Saturation(target.Type);
         // A shift's count is not the target's type, and may be any number.
-        var value = helper == "SatShl" ? LowerExpr(valueItem) : LowerExprSink(valueItem, target.Type);
-        if (helper != "SatShl")
+        var value = op == BinOp.Shl ? LowerExpr(valueItem) : LowerExprSink(valueItem, target.Type);
+        if (op != BinOp.Shl)
         {
-            RejectOperands(SaturatedOp(helper), targetItem, target, valueItem, value);
+            RejectOperands(op, targetItem, target, valueItem, value);
             value = CoerceToPeer(value, target.Type.Unqualified);
         }
-        var call = new Call($"ZigMath.{helper}", WithWidth(target.Type.Unqualified, target, value)) { Type = target.Type };
+        var call = new Call($"ZigMath.Sat{op}", WithWidth(target.Type.Unqualified, target, value)) { Type = target.Type };
         return new Assign(null, target, call) { Type = target.Type };
     }
 
@@ -437,7 +430,7 @@ internal sealed partial class ZigLowering
                 "Mod" => ((av % bv) + bv) % bv,
                 _ => null,
             };
-            if (folded is { } f) { return IntegerLiteral(f, t); }
+            if (folded is { } f) { return PeerOf(bargs[0], a, bargs[1], b) is null ? IntegerLiteral(f, t) : OfDeclaredType(IntegerLiteral(f, t), t); }
         }
         return new Call($"ZigMath.{helper}", new List<CExpr> { CoerceToPeer(a, t), CoerceToPeer(b, t) }) { Type = t };
     }
@@ -464,7 +457,7 @@ internal sealed partial class ZigLowering
         var (least, greatest) = (bounds.Min(b => b.Min), bounds.Max(b => b.Max));
         var (min, max) = helper == "Min" ? (least, bounds.Min(b => b.Max)) : (bounds.Max(b => b.Min), greatest);
         // A u128's upper half is beyond what a bound can say.
-        var full = operands.Any(o => o.Type.Unqualified is CType.Prim { Signed: false, Bits: 128 });
+        var full = operands.Any(o => o.Type.Unqualified is CType.Prim { IsUInt128: true });
         CType.Prim Fitting(System.Int128 lo, System.Int128 hi) => full && hi == System.Int128.MaxValue ? (CType.Prim)CType.UInt128 : CType.IntegerFitting(lo, hi);
         if (min == max && bounds.All(b => b.Min == b.Max)) { return IntegerLiteral(min, untyped ? CType.UsualArithmetic(operands[0].Type, operands[1].Type) : Fitting(min, max)); }
         if (full && least < 0) { throw new IrUnsupportedException("zig: `@min` / `@max` of an i128 and a u128 is not supported yet: no C# type holds both"); }
@@ -673,6 +666,32 @@ internal sealed partial class ZigLowering
         return !_constLocalValues.TryGetValue(name, out var value) || (_runtimeNames[name] = IsRuntimeValue(value));
     }
 
+    /// <summary>The value of an integer constant declared with a type, as it is written out where its name is read. It takes
+    /// the type along: a literal is a plain <c>int</c> at every integer type, which is all that a store needs, but a reader
+    /// has only the value to go by (<c>limits.max +% 100</c> wraps in the <c>u8</c> that <c>max</c> is). In the three types
+    /// that carry a <c>comptime_int</c> too, a cast to the type it has already says that it is declared.</summary>
+    private CExpr OfDeclaredType(CExpr value, CType? declared)
+    {
+        if (IntegerTypeOf(declared) is not { IsComptimeInt: false } type || IntegerTypeOf(value.Type) is null) { return value; }
+        if (_ir.ConstEval128(value) is { } known && type.Holds(known)) { value = IntegerLiteral(known, type); }
+        var same = value.Type.Unqualified.Equals(type);
+        return same && type.Name is not ("int" or "long" or "__int128") ? value : new Cast(type, value) { Type = type, InRange = true, UndoesPromotion = same };
+    }
+
+    /// <summary>Whether <paramref name="name"/> is a top-level integer constant of this module that has a declared type, itself
+    /// or the one it is another name for. The <paramref name="recorded"/> value of a constant does not say.</summary>
+    private bool IsDeclaredInteger(string name, CExpr recorded)
+    {
+        if (IntegerTypeOf(recorded.Type) is null) { return false; }
+        for (var hops = 0; hops < MaxAliasHops; hops++)
+        {
+            if (_lazyValueConsts.TryGetValue(name, out var constant)) { return constant.typeItem is not null; }
+            if (!_declAliases.TryGetValue(name, out var target) || target.Content is not Zig.Ident { Arg0: var next }) { return false; }
+            name = Tok(next);
+        }
+        return false;
+    }
+
     /// <summary>What a name or a path stands for. One that is no read of a variable or a field is a constant of a container or
     /// a file, written out where it is named: known while compiling, whatever it is made of (a call that zig runs then).</summary>
     private CExpr NamedValue(CExpr value)
@@ -704,6 +723,7 @@ internal sealed partial class ZigLowering
     private bool SpellsItsType(Item item, CExpr lowered)
     {
         while (lowered is Paren p) { lowered = p.Inner; }
+        if (lowered is Cast) { return true; }   // to this very type: spelled in the source, or by OfDeclaredType
         while (item.Content is Zig.Grouped inner) { item = inner.Arg1; }
         // The type of an operator is the one of the operand that gave it. An operand of a kind that never spells one is not
         // looked at, which would lower it again.
@@ -755,7 +775,7 @@ internal sealed partial class ZigLowering
     /// beyond what dotcc evaluates in.</summary>
     private static void RejectUnfit(CType.Prim type, System.Int128 value)
     {
-        if (!type.Holds(value) && type is not { Signed: false, Bits: 128 }) { throw Unrepresentable(type, value); }
+        if (!type.Holds(value) && !type.IsUInt128) { throw Unrepresentable(type, value); }
     }
 
     /// <summary>Whether a value's own type decides if it fits a sink: one of an operator, a literal, a name, an element, a

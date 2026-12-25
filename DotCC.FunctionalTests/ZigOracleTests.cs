@@ -12383,6 +12383,12 @@ public sealed class ZigOracleTests
             fn unused(x: u16) u8 {
                 return x;
             }
+            /// The operators that clamp or report, run by the compiler: 31, then 33 as 1 and a bit, then 40 as 8 and a bit.
+            fn checked(a: u5, b: u5) u8 {
+                const sum = @addWithOverflow(a, b);
+                const twice = @shlWithOverflow(a, 1);
+                return @as(u8, a +| b) + sum[0] + sum[1] + twice[0] + twice[1];
+            }
 
             pub fn main() void {
                 const arr = [_]u16{ 1, 2, 3 };
@@ -12412,9 +12418,29 @@ public sealed class ZigOracleTests
                 const k: u8 = arr[1];
                 t = Sizes(1600).rounds;
                 std.debug.print("{} {} {}\n", .{ t, k, comptime total(&names) });
+                // A saturating operator finds the exact result first, which a signed 128-bit number does not always hold. An untyped
+                // integer has no bounds to stop at.
+                const none = [_]u8{};
+                const most = @as(u64, 0xffff_ffff_ffff_ffff) *| 0xffff_ffff_ffff_ffff;
+                std.debug.print("{} {} {} {}\n", .{ most, none.len -| 1, 0xffff_ffff *| 0xffff_ffff, comptime checked(20, 13) });
+                // A compile-time variable stays in its type, whatever steps it: a statement, a comptime block, the loop it counts.
+                comptime var wraps: u5 = 20;
+                wraps +%= 20;
+                wraps <<= 2;
+                comptime var stops: i8 = 100;
+                stops +|= 100;
+                comptime {
+                    var i: u8 = 0;
+                    while (i < 5) : (i += 1) wraps +%= 7;
+                }
+                comptime var turn: u3 = 5;
+                inline while (turn != 0) : (turn +%= 1) t += turn;
+                std.debug.print("{} {} {}\n", .{ wraps, stops, t });
             }
             """, 0, """
             25 7 22 20 2 4
+            18446744073709551615 0 18446744065119617025 42
+            3 127 38
             """ },
 
         // A value that several places supply (the breaks of a loop or a block, the arms of an if or a switch) has the type
@@ -12607,29 +12633,29 @@ public sealed class ZigOracleTests
         {
             var (zigStdout, zigStderr, zigExit) = ZigOracle.CompileAndRunStreams(zigSrc, workDir);
 
-            dotccExit.ShouldBe(zigExit, $"dotcc's Zig path diverges from real zig on '{name}' (exit code)");
-            dotccExit.ShouldBe(expectedExit, $"'{name}' did not produce the expected exit code");
-            Norm(dotccStdout).ShouldBe(Norm(zigStdout), $"dotcc's Zig path diverges from real zig on '{name}' (stdout)");
-
-            // STDERR is compared ONLY on the success path (exit 0) — that's where `std.debug.print`
-            // output lives (wall-plan W6). On an error-exit, real Zig dumps a debug stack trace to
-            // stderr (absolute source paths + addresses + an unwind) that is inherently non-reproducible
-            // and that dotcc deliberately does NOT replicate (it maps an unhandled error to a clean exit
-            // 1, stdout untouched), so stderr is not comparable there — only the exit code + stdout are.
-            // The committed expected output is therefore the combined stdout+stderr on success, or just
-            // stdout on an error-exit (each stream captured separately and concatenated in a fixed order,
-            // so the comparison is order-stable; no oracle program interleaves the two).
-            if (zigExit == 0)
-            {
-                Norm(dotccStderr).ShouldBe(Norm(zigStderr), $"dotcc's Zig path diverges from real zig on '{name}' (stderr)");
-            }
-            var actual = zigExit == 0 ? dotccStdout + dotccStderr : dotccStdout;
-            Norm(actual).ShouldBe(expectedOutput, $"'{name}' did not produce the expected output");
+            ShouldAgree(name, (dotccStdout, dotccStderr, dotccExit), (zigStdout, zigStderr, zigExit), expectedExit, expectedOutput);
         }
         finally
         {
             try { Directory.Delete(workDir, recursive: true); } catch { /* best effort */ }
         }
+    }
+
+    /// <summary>dotcc's program did what zig's did, and what is committed for it.
+    /// <para>STDERR is compared ONLY on the success path (exit 0): that is where <c>std.debug.print</c> output lives (wall-plan
+    /// W6). On an error-exit, real Zig dumps a debug stack trace to stderr (absolute source paths, addresses, an unwind) that is
+    /// inherently non-reproducible and that dotcc deliberately does NOT replicate (it maps an unhandled error to a clean exit 1,
+    /// stdout untouched), so only the exit code and stdout are comparable there. The committed expected output is therefore the
+    /// combined stdout and stderr on success, or just stdout on an error-exit (each stream captured separately and concatenated
+    /// in a fixed order, so the comparison is order-stable; no oracle program interleaves the two).</para></summary>
+    private static void ShouldAgree(string name, (string Stdout, string Stderr, int Exit) dotcc, (string Stdout, string Stderr, int Exit) zig,
+        int expectedExit, string expectedOutput)
+    {
+        dotcc.Exit.ShouldBe(zig.Exit, $"dotcc's Zig path diverges from real zig on '{name}' (exit code)");
+        dotcc.Exit.ShouldBe(expectedExit, $"'{name}' did not produce the expected exit code");
+        Norm(dotcc.Stdout).ShouldBe(Norm(zig.Stdout), $"dotcc's Zig path diverges from real zig on '{name}' (stdout)");
+        if (zig.Exit == 0) { Norm(dotcc.Stderr).ShouldBe(Norm(zig.Stderr), $"dotcc's Zig path diverges from real zig on '{name}' (stderr)"); }
+        Norm(zig.Exit == 0 ? dotcc.Stdout + dotcc.Stderr : dotcc.Stdout).ShouldBe(expectedOutput, $"'{name}' did not produce the expected output");
     }
 
     /// <summary>MULTI-FILE Zig programs (road-to-zig-std S1 — the module graph). Each case is a root
@@ -13357,6 +13383,81 @@ public sealed class ZigOracleTests
                 pub const deep: Opt = .{ .items = &.{ 5, 5 } };
             };
             """, 42, "" },
+
+        // A constant is written out where its name is read, and there it still has the type it is declared with: one of a container,
+        // of a generic's instance or of another file, a second name for one, an enum's tag, a compile-time parameter or variable.
+        new object[] { "declared_integer_constants", """
+            const std = @import("std");
+            const m = @import("limits.zig");
+
+            const L = struct {
+                const five: u5 = 20;
+                const byte: u8 = 200;
+                const int: i32 = 2147483647;
+                const long: i64 = 9223372036854775807;
+                const again = five;
+                const any = 200;
+                const Inner = struct {
+                    const five: u5 = 20;
+                };
+                fn wrapped() u5 {
+                    return five +% 20;
+                }
+            };
+            const E = enum(u5) { a = 20, b };
+            fn Sized(comptime n: u5) type {
+                return struct {
+                    const same = n;
+                    const most: i32 = 2147483647;
+                };
+            }
+            fn bits(x: anytype) u16 {
+                return @typeInfo(@TypeOf(x)).int.bits;
+            }
+            fn known(comptime n: i32) i32 {
+                comptime var k: u5 = 20;
+                k -= 0;
+                return (n +% 1) + (k +% 20);
+            }
+
+            pub fn main() void {
+                std.debug.print("{} {} {} {}\n", .{ L.five +% 20, L.byte +% 100, L.int +% 1, L.long +% 1 });
+                std.debug.print("{} {} {} {}\n", .{ L.five +| 20, L.byte +| 100, L.int +| 1, L.any +| 100 });
+                std.debug.print("{} {} {} {} {}\n", .{ bits(L.five), bits(L.byte), bits(L.int), bits(L.long), bits(L.again) });
+                std.debug.print("{} {} {} {}\n", .{ ~L.five, @clz(L.Inner.five), L.five << 1, L.wrapped() });
+                std.debug.print("{} {} {}\n", .{ Sized(20).same +% 20, Sized(1).most +| 1, @intFromEnum(E.a) +% 20 });
+                std.debug.print("{} {}\n", .{ known(2147483647), (L.int - 7) +| 100 });
+                // The constants of another file, by their name there, by a second name, and in a container.
+                std.debug.print("{} {} {} {}\n", .{ m.five +% 20, m.other +% 20, m.int +| 1, m.Caps.byte +% 100 });
+                std.debug.print("{} {} {} {}\n", .{ bits(m.five), bits(m.other), bits(m.Caps.byte), m.sum() });
+                // What the compiler knows still goes where it fits.
+                const small: u8 = L.int - 2147483640;
+                const index: usize = L.five;
+                std.debug.print("{} {}\n", .{ small, index });
+            }
+            """,
+            "limits.zig", """
+            pub const five: u5 = 20;
+            pub const other = five;
+            pub const int: i32 = 2147483647;
+            pub const Caps = struct {
+                pub const byte: u8 = 200;
+            };
+            /// The same constants, read in their own file.
+            pub fn sum() u8 {
+                return (five +% 20) + (Caps.byte +% 100);
+            }
+            """, 0, """
+            8 44 -2147483648 -9223372036854775808
+            31 255 2147483647 300
+            5 8 32 64 5
+            11 0 8 8
+            8 2147483647 8
+            -2147483640 2147483647
+            8 8 2147483647 44
+            5 5 8 52
+            7 20
+            """ },
     };
 
     [Theory]
@@ -13388,15 +13489,10 @@ public sealed class ZigOracleTests
         {
             // dotcc: emit from ONLY the root; the module graph discovers the sibling(s).
             var emitted = Compiler.EmitCSharp(new[] { mainPath }, emit: EmitMode.Csproj);
-            var (dotccStdout, dotccExit) = FixtureRunner.CompileAndRunCapturingExit(emitted, Array.Empty<string>());
+            var dotcc = FixtureRunner.CompileAndRunCapturingStreams(emitted, Array.Empty<string>());
 
-            // zig: build + run the same root (CompileAndRun copies the sibling .zig files alongside).
-            var (zigStdout, zigExit) = ZigOracle.CompileAndRun(mainPath, workDir);
-
-            dotccExit.ShouldBe(zigExit, $"dotcc diverges from real zig on '{name}' (exit code)");
-            dotccExit.ShouldBe(expectedExit, $"'{name}' did not produce the expected exit code");
-            Norm(dotccStdout).ShouldBe(Norm(zigStdout), $"dotcc diverges from real zig on '{name}' (stdout)");
-            Norm(dotccStdout).ShouldBe(expectedOutput, $"'{name}' did not produce the expected output");
+            // zig: build + run the same root (CompileAndRunStreams copies the sibling .zig files alongside).
+            ShouldAgree(name, dotcc, ZigOracle.CompileAndRunStreams(mainPath, workDir), expectedExit, expectedOutput);
         }
         finally
         {

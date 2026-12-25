@@ -3377,6 +3377,8 @@ internal sealed partial class CSharpBackend
         // A void cast outside statement position (where RenderStmtExpr peels it) renders its
         // operand: C# has no void cast, and nothing reads the value.
         if (c.Target.Unqualified is CType.VoidType) { return Render(c.Operand); }
+        // A cast that only says the type its operand has already is not needed in C#.
+        if (c.UndoesPromotion && c.Target.Unqualified.Equals(c.Operand.Type.Unqualified)) { return Render(c.Operand); }
         // A null pointer converted to an integer is 0 (C11 6.3.2.3p6 leaves the value to the
         // implementation, 0 on every target dotcc models; obmalloc.c's `(uintptr_t)NULL`).
         if (c.Target.Unqualified is CType.Prim { Integer: true } && IsNullPtr(c.Operand))
