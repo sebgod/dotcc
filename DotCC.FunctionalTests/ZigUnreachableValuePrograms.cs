@@ -346,6 +346,47 @@ public static class ZigUnreachableValuePrograms
                 return if (before[k] == 'Y') 42 else 4;
             }
             """),
+        ("unreachable_value_array_of_pointers", """
+            fn f() u8 { return 20; }
+            fn g() u8 { return 22; }
+            fn call(h: *const fn () u8) u8 { return h(); }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                var a: u8 = 10;
+                var pa: *u8 = &a;
+                _ = &pa;
+                var t = blk: {
+                    const u = [_]*const fn () u8{ &f, &g };
+                    break :blk u;
+                };
+                var direct = t;
+                t[0] = &g;
+                if (call(t[0]) != 22 or call(direct[0]) != 20) return 1;
+                direct = t;
+                if (call(direct[0]) != 22) return 2;
+                var chosen = if (k == 1) direct else unreachable;
+                chosen[0] = &f;
+                var v = blk: {
+                    const u = [_]*anyopaque{ &a, &k };
+                    break :blk u;
+                };
+                _ = &v;
+                var w = blk: {
+                    const u = [_]**u8{ &pa, &pa };
+                    break :blk u;
+                };
+                _ = &w;
+                var o = blk: {
+                    const u = [_]?u8{ null, 5 };
+                    break :blk u;
+                };
+                _ = &o;
+                const first: *u8 = @ptrCast(v[0]);
+                if (first.* != 10 or w[1].*.* != 10 or o[0] != null or o[1].? != 5) return 3;
+                return call(chosen[0]) + call(chosen[1]);
+            }
+            """),
         ("unreachable_value_string_sizeof", """
             const g = "abc".*;
             var h = "abcd".*;
