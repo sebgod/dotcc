@@ -1,0 +1,6 @@
+until EOF: 3 runs, sum 6, feof 1, ferror 0
+one %d: 1 a=1 ftell=1 then ' '
+until feof: 4 calls, 3 read
+word: 1 "héllo" 6 bytes, %n 6
+word: 1 "€5" 4 bytes, feof 1
+after the end: -1

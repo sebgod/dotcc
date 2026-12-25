@@ -1,7 +1,6 @@
 #nullable enable
 
 using System;
-using System.IO;
 
 namespace DotCC.Libc;
 
@@ -20,8 +19,9 @@ namespace DotCC.Libc;
 /// assigned, else the number of assignments.
 /// <para>
 /// Input is read in the units C counts, so field widths and <c>%n</c> are right: the bytes of
-/// <c>sscanf</c>'s source, the UTF-16 units of <c>swscanf</c>'s. The stream forms read through a
-/// <see cref="TextReader"/>, so their units are UTF-16 even for the narrow ones.
+/// <c>sscanf</c>'s source, the UTF-16 units of <c>swscanf</c>'s. The stream forms read their
+/// <c>FILE</c> as <c>fgetc</c> (bytes) and <c>fwscanf</c> as <c>fgetwc</c> does, and give back what
+/// they read past the last item.
 /// </para>
 /// <para>
 /// The format decides what is stored (<c>hh</c> 1 byte, <c>h</c> 2, none 4, <c>l ll j z t</c> 8).
@@ -45,7 +45,8 @@ public unsafe ref struct ScanfReader
 
     private enum Length : byte { None, Hh, H, L, Ll, J, Z, T, BigL }
 
-    private readonly TextReader? _r;   // the stream, or null for a string source
+    private readonly Libc.FILE* _file;   // the stream, looked up at Done
+    private readonly bool _stream;   // whether the source is that stream, not a string
     private readonly byte* _src;   // sscanf's source, read at Done (null otherwise)
     private readonly char* _wsrc;   // swscanf's source, read at Done (null otherwise)
     private readonly byte* _fmt;   // the narrow format, walked in Done (null for a wide one)
@@ -58,17 +59,21 @@ public unsafe ref struct ScanfReader
     /// expression allocates its own.</summary>
     [ThreadStatic] private static Target[]? s_targets;
 
-    internal ScanfReader(TextReader r, byte* fmt) : this()
+    /// <summary>A reader over the stream <paramref name="file"/> with the narrow format
+    /// <paramref name="fmt"/> (<c>fscanf</c>), which is read in <see cref="Done"/>.</summary>
+    internal ScanfReader(Libc.FILE* file, byte* fmt) : this()
     {
-        _r = r;
+        _file = file;
+        _stream = true;
         _fmt = fmt;
     }
 
-    /// <summary>A reader over the stream <paramref name="r"/> with the wide format <paramref name="wfmt"/>
+    /// <summary>A reader over the stream <paramref name="file"/> with the wide format <paramref name="wfmt"/>
     /// (<c>fwscanf</c>), which is read in <see cref="Done"/>.</summary>
-    internal ScanfReader(TextReader r, char* wfmt) : this()
+    internal ScanfReader(Libc.FILE* file, char* wfmt) : this()
     {
-        _r = r;
+        _file = file;
+        _stream = true;
         _wfmt = wfmt;
     }
 
@@ -142,7 +147,12 @@ public unsafe ref struct ScanfReader
     {
         private byte* _bytes;
         private char* _chars;
-        private readonly TextReader? _reader;
+        private readonly bool _stream;
+        private readonly Libc.FileSlot? _slot;   // the stream's, null when it is not open
+        private fixed int _ahead[4];   // units read from the stream and not yet used, -1 for its end
+        private int _held;
+        private long _mark;   // where a wide unit's bytes start, see Libc.ScanReadWide
+        private bool _pending;
 
         /// <summary>The units read so far (<c>%n</c>).</summary>
         public int Count;
@@ -150,29 +160,35 @@ public unsafe ref struct ScanfReader
         /// <summary>Whether a unit is a UTF-16 one, not a byte.</summary>
         public readonly bool Wide;
 
-        public Input(byte* bytes, char* chars, TextReader? reader)
+        public Input(byte* bytes, char* chars, bool wide) : this()
         {
             _bytes = bytes;
             _chars = chars;
-            _reader = reader;
-            Count = 0;
-            Wide = bytes == null;
+            Wide = wide;
+        }
+
+        /// <summary>The stream <paramref name="slot"/>, read as UTF-16 units when <paramref name="wide"/>.</summary>
+        public Input(Libc.FileSlot? slot, bool wide) : this()
+        {
+            _stream = true;
+            _slot = slot;
+            Wide = wide;
         }
 
         /// <summary>The next unit, or -1 at the end of the input.</summary>
         public int Peek()
         {
-            if (_reader != null) { return _reader.Peek(); }
+            if (_stream) { return PeekStream(0); }
             if (Wide) { return *_chars == 0 ? -1 : *_chars; }
             return *_bytes == 0 ? -1 : *_bytes;
         }
 
-        /// <summary>The unit <paramref name="ahead"/> places after the next one. A stream can look no further
-        /// than the next, so it answers -1 there.</summary>
+        /// <summary>The unit <paramref name="ahead"/> places after the next one. A wide stream can look no
+        /// further than the next, so it answers -1 there.</summary>
         public int PeekAt(int ahead)
         {
             if (ahead == 0) { return Peek(); }
-            if (_reader != null) { return -1; }
+            if (_stream) { return Wide ? -1 : PeekStream(ahead); }
             for (int i = 0; i <= ahead; i++)
             {
                 int u = Wide ? _chars[i] : _bytes[i];
@@ -182,12 +198,50 @@ public unsafe ref struct ScanfReader
             return -1;
         }
 
+        /// <summary>Read the stream up to the unit <paramref name="ahead"/> places on. Reading, not
+        /// <c>TextReader.Peek</c>: the console's may answer -1 when it has nothing buffered.</summary>
+        private int PeekStream(int ahead)
+        {
+            while (_held <= ahead)
+            {
+                if (_held > 0 && _ahead[_held - 1] < 0) { return -1; }
+                int u = _slot is not { } s ? -1
+                    : Wide ? Libc.ScanReadWide(s, out _mark, out _pending)
+                    : Libc.ScanReadByte(s);
+                _ahead[_held++] = u;
+            }
+            return _ahead[ahead];
+        }
+
+        /// <summary>Use up the unit <see cref="Peek"/> returned.</summary>
         public void Next()
         {
-            if (_reader != null) { _reader.Read(); }
+            if (_stream)
+            {
+                for (int i = 1; i < _held; i++) { _ahead[i - 1] = _ahead[i]; }
+                _held--;
+            }
             else if (Wide) { _chars++; }
             else { _bytes++; }
             Count++;
+        }
+
+        /// <summary>Give the stream back what was read and not used: the unit that ended the last item.</summary>
+        public void Release()
+        {
+            if (_slot is not { } s) { return; }
+            if (Wide)
+            {
+                if (_held > 0 && _ahead[0] >= 0) { Libc.ScanUnreadWide(s, _ahead[0], _mark, _pending); }
+            }
+            else
+            {
+                Span<byte> back = stackalloc byte[4];
+                int n = 0;
+                while (n < _held && _ahead[n] >= 0) { back[n] = (byte)_ahead[n]; n++; }
+                Libc.UnreadBytes(s, back[..n]);
+            }
+            _held = 0;
         }
     }
 
@@ -253,7 +307,10 @@ public unsafe ref struct ScanfReader
     /// <see cref="FormatException"/> here.</summary>
     public int Done()
     {
-        var input = new Input(_src, _wsrc, _r);
+        // fwscanf reads wide units and swscanf reads a wide string; fscanf and sscanf read bytes.
+        var input = _stream
+            ? new Input(Libc.ScanSlot(_file), _wfmt != null)
+            : new Input(_src, _wsrc, _src == null);
         int i = 0, next = 0, assigned = 0;
         var outcome = Outcome.Ok;
         while (outcome == Outcome.Ok && Fmt(i) != 0)
@@ -269,6 +326,7 @@ public unsafe ref struct ScanfReader
             i++;
             outcome = Convert(ref input, ref i, ref next, ref assigned);
         }
+        input.Release();
         if (_targets is { } targets)
         {
             Array.Clear(targets, 0, _n);
@@ -281,8 +339,8 @@ public unsafe ref struct ScanfReader
 
     private readonly int Fmt(int i) => _wfmt != null ? _wfmt[i] : _fmt[i];
 
-    /// <summary>One ordinary character of the format against the input. A narrow format over a stream matches
-    /// the character its bytes encode.</summary>
+    /// <summary>One ordinary character of the format against the input. A format of the other width matches
+    /// the character its units encode.</summary>
     private Outcome Match(ref Input input, ref int i)
     {
         if ((_wfmt != null) == input.Wide)
@@ -683,7 +741,7 @@ public unsafe ref struct ScanfReader
         return status == System.Buffers.OperationStatus.Done ? rune.Value : System.Text.Rune.ReplacementChar.Value;
     }
 
-    /// <summary>Read the character <see cref="PeekScalar"/> saw. A stream shows only the first half of a
+    /// <summary>Read the character <see cref="PeekScalar"/> saw. A wide stream shows only the first half of a
     /// surrogate pair, so the second is joined to it here, to keep the pair whole.</summary>
     private static int TakeScalar(ref Input input, int c, int units)
     {
