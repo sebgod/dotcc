@@ -418,6 +418,151 @@ public static class ZigUnreachableValuePrograms
                 return 42;
             }
             """),
+        ("unreachable_value_sentinel_places", """
+            const a = "abc".*;
+            const seven: [3:7]u8 = .{ 1, 2, 3 };
+            const Spelled = struct { t: [3:0]u8, b: u8 };
+            fn make() @TypeOf(a) { return "xyz".*; }
+            fn id(v: anytype) @TypeOf(v) { return v; }
+            fn ofParam(v: [3:0]u8, end: usize) u8 {
+                var x: @TypeOf(a) = v;
+                _ = &x;
+                return if (x[0] == 'x' and x[end] == 0 and v[end] == 0) 1 else 0;
+            }
+            fn ofSeven(v: [3:7]u8, end: usize) u8 {
+                var x: [3:7]u8 = v;
+                _ = &x;
+                return x[end];
+            }
+            pub fn main() u8 {
+                var end: usize = 3;
+                _ = &end;
+                var x: @TypeOf(a) = make();
+                _ = &x;
+                if (x[0] != 'x' or x.len != 3 or x[end] != 0) return 1;
+                var y: @TypeOf(a) = id(a);
+                _ = &y;
+                if (y[2] != 'c' or y.len != 3 or y[end] != 0) return 2;
+                var s: Spelled = .{ .t = "xyz".*, .b = 9 };
+                _ = &s;
+                var z: @TypeOf(a) = s.t;
+                _ = &z;
+                if (z[0] != 'x' or z[end] != 0 or s.t[end] != 0 or s.b != 9) return 3;
+                if (ofParam("xyz".*, end) != 1) return 4;
+                if (ofSeven(seven, end) != 7 or ofSeven(.{ 4, 5, 6 }, end) != 7) return 5;
+                var picked: @TypeOf(seven) = id(seven);
+                _ = &picked;
+                return if (picked[end] == 7) 42 else 6;
+            }
+            """),
+        ("unreachable_value_sentinel_types", """
+            const S = struct { zero: [3:0]u8, none: [3]u8, one: [3:1]u8 };
+            fn params(v: [3]u8, w: [3:0]u8) u8 {
+                const a = "abc".*;
+                if (@TypeOf(a) == @TypeOf(v)) return 1;
+                if (@TypeOf(a) != @TypeOf(w)) return 2;
+                if (@TypeOf(v) == @TypeOf(w)) return 3;
+                return 0;
+            }
+            fn size(comptime T: type, v: T) usize { return @sizeOf(T) * 10 + v.len; }
+            pub fn main() u8 {
+                const a = "abc".*;
+                var plain: [3]u8 = .{ 1, 2, 3 };
+                _ = &plain;
+                if (@TypeOf(a) == @TypeOf(plain)) return 1;
+                if (@TypeOf(plain) != [3]u8 or @TypeOf(a) != [3:0]u8) return 2;
+                if (params(plain, a) != 0) return 3;
+                var s: S = undefined;
+                _ = &s;
+                if (@TypeOf(a) != @TypeOf(s.zero) or @TypeOf(a) == @TypeOf(s.none) or @TypeOf(s.zero) == @TypeOf(s.one)) return 4;
+                if (@sizeOf([3:0]u8) != 4 or @sizeOf([3:0]u16) != 8 or @sizeOf(S) != 11 or @offsetOf(S, "none") + 3 > 11) return 5;
+                if (size(@TypeOf(a), a) != 43 or size([3]u8, .{ 1, 2, 3 }) != 33) return 6;
+                var k: u8 = 1;
+                _ = &k;
+                const met = if (k == 1) a else plain;
+                if (@TypeOf(met) != [3]u8 or @sizeOf(@TypeOf(met)) != 3 or met[0] != 'a') return 7;
+                return 42;
+            }
+            """),
+        ("unreachable_value_sentinel_storage", """
+            const y: [3:7]u8 = .{ 1, 2, 3 };
+            var g: @TypeOf(y) = .{ 4, 5, 6 };
+            var blank: @TypeOf(y) = undefined;
+            var spelled: [3:7]u8 = y;
+            const H = struct { t: [3:7]u8, b: u8 };
+            const D = struct { t: [3:7]u8 = @splat(0), u: [2:5]u8 = .{ 1, 2 }, b: u8 = 9 };
+            const fixed: H = .{ .t = .{ 1, 2, 3 }, .b = 9 };
+            fn make() [3:7]u8 { return .{ 4, 5, 6 }; }
+            fn local(n: u8) [3:7]u8 {
+                var x: [3:7]u8 = .{ 1, 2, 3 };
+                x[0] = n;
+                return x;
+            }
+            fn fill(p: *[3:7]u8) void { p.* = .{ 7, 8, 9 }; }
+            pub fn main() u8 {
+                var end: usize = 3;
+                _ = &end;
+                if (@sizeOf(@TypeOf(g)) != 4 or g[end] != 7 or g[0] != 4) return 1;
+                blank = g;
+                if (blank[2] != 6 or blank[end] != 7) return 2;
+                spelled[0] = 9;
+                if (spelled[0] != 9 or spelled[end] != 7 or y[0] != 1) return 3;
+                const h = H{ .t = g, .b = 9 };
+                const m = H{ .t = make(), .b = 8 };
+                if (h.t[0] != 4 or h.t[end] != 7 or h.b != 9 or m.t[2] != 6 or m.t[end] != 7 or m.b != 8) return 4;
+                const r = local(5);
+                if (r[0] != 5 or r[end] != 7 or local(6)[end] != 7) return 5;
+                var s: H = undefined;
+                s.b = 9;
+                s.t = .{ 1, 2, 3 };
+                if (s.t[end] != 7 or s.b != 9) return 6;
+                s.t = r;
+                fill(&g);
+                if (s.t[0] != 5 or s.t[end] != 7 or s.b != 9 or g[0] != 7 or g[end] != 7) return 7;
+                const d: D = .{};
+                end = 2;
+                if (d.t[3] != 7 or d.t[0] != 0 or d.u[end] != 5 or d.b != 9 or fixed.t[3] != 7 or fixed.b != 9) return 8;
+                return 42;
+            }
+            """),
+        ("unreachable_value_sentinel_rows", """
+            var g: [2][3:7]u8 = .{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
+            fn o(b: bool) ?[3:7]u8 {
+                if (b) return .{ 1, 2, 3 };
+                return null;
+            }
+            fn table() [4:9]u8 {
+                var t: [4:9]u8 = undefined;
+                for (&t, 0..) |*e, i| e.* = @intCast(i * 2);
+                return t;
+            }
+            pub fn main() u8 {
+                var end: usize = 3;
+                _ = &end;
+                const r: [3:7]u8 = .{ 7, 8, 9 };
+                var x: [2][3:7]u8 = .{ r, .{ 4, 5, 6 } };
+                _ = &x;
+                if (@sizeOf(@TypeOf(x)) != 8 or x[0][end] != 7 or x[1][0] != 4 or x[1][end] != 7) return 1;
+                x[0] = x[1];
+                g[1] = r;
+                if (x[0][2] != 6 or x[0][end] != 7 or g[0][end] != 7 or g[1][0] != 7 or g[1][end] != 7) return 2;
+                var sum: u32 = 0;
+                for (x) |row| {
+                    for (row) |c| sum += c;
+                    sum += row[end];
+                }
+                if (sum != 44) return 3;
+                const p = o(true) orelse unreachable;
+                const q = o(false) orelse r;
+                if (p[0] != 1 or p[end] != 7 or q[0] != 7 or q[end] != 7) return 4;
+                const t = comptime table();
+                end = 4;
+                if (t.len != 4 or t[3] != 6 or t[end] != 9) return 5;
+                const back: [3]u8 = r;
+                if (back.len != 3 or back[2] != 9 or @sizeOf(@TypeOf(back)) != 3) return 6;
+                return 42;
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows.</summary>

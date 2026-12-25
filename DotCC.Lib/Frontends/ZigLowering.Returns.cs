@@ -121,11 +121,11 @@ internal sealed partial class ZigLowering
         }
         // An array-by-value return (the Milestone K cut, made sound). A `[N]T`-returning function
         // emits a `T*` signature, but `return t;` of a stackalloc array local would hand back a
-        // dangling pointer into the dead callee frame — yet Zig arrays are value types. Copy the N
-        // elements into a heap-owned buffer (ArrayByValReturn) so the result outlives the call. The
+        // dangling pointer into the dead callee frame, yet Zig arrays are value types. Copy what it stores,
+        // a sentinel included, into a heap-owned buffer (ArrayByValReturn) so the result outlives the call. The
         // node's type is the array type, so the return coercion is a no-op. (An array in an `!T`
         // error-union function takes the path above — a follow-up; rare in practice.)
-        if (_currentFnRet is CType.Array retArr && retArr.Count is int retN)
+        if (_currentFnRet is CType.Array { Count: not null } retArr)
         {
             var src = LowerExprSink(valueItem, retArr);
             // `return "0001…"[value * 2 ..][0..2].*;` (std.fmt.digits2): a slice deref'd to its array lowers as the
@@ -134,7 +134,7 @@ internal sealed partial class ZigLowering
             {
                 src = new Member(src, "Ptr", false) { Type = new CType.Pointer(srcSlice.Element) };
             }
-            return new Return(new ArrayByValReturn(src, retArr.Element, retN) { Type = retArr });
+            return new Return(new ArrayByValReturn(src, retArr.FlatElement, FlatElementCount(retArr)) { Type = retArr });
         }
         // The return type is the sink, so `return .member;` / `return .{…};` resolve against
         // a struct/enum-returning function.

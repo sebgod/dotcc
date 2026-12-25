@@ -133,7 +133,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException("zig `a ++ b` of array values: each operand must be a named array (bind a call's result to a `const` first)");
             }
             IEnumerable<CExpr> Elems(CExpr arr, int n) => arr is StackArray sa
-                ? sa.Elems
+                ? sa.Elems.Take(n)
                 : Enumerable.Range(0, n).Select(k => (CExpr)new DotCC.Ir.Index(arr,
                     new LitInt(k.ToString(System.Globalization.CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = element });
             var joined = Elems(left, ln).Concat(Elems(right, rn)).ToList();

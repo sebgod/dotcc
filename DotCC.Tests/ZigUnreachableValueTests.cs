@@ -127,12 +127,33 @@ public sealed class ZigUnreachableValueTests
     {
         var cs = EmitZig($"pub fn main() u8 {{ {main} }}\n");
         cs.ShouldContain("byte* x = stackalloc byte[4]");
-        cs.ShouldContain("x[3] = 7;");
+        cs.ShouldContain("ZigMem.CopyForwards<byte>(new Slice<byte>(x, 4UL)");
+        cs.ShouldMatch(@"stackalloc byte\[\]\{ ?1, 2, 3, 7 ?\}");
     }
 
+    [Theory]
+    [InlineData("const x: [3:0]u8 = y; return x[0];")]
+    [InlineData("var x: [3:0]u8 = undefined; x = y; return x[0];")]
+    [InlineData("const x: ?[3:0]u8 = y; return x.?[0];")]
+    [InlineData("return taken(y);")]
+    [InlineData("const h = Held{ .t = y }; return h.t[0];")]
+    [InlineData("const z: [3:1]u8 = .{ 1, 2, 3 }; return taken(z);")]
+    public void An_array_with_another_sentinel_or_none_is_not_one_that_a_sentinel_array_takes(string main)
+        => Should.Throw<CompileException>(() => EmitZig("const Held = struct { t: [3:0]u8 };\nfn taken(v: [3:0]u8) u8 { return v[0]; }\n"
+                + $"pub fn main() u8 {{ const y: [3]u8 = .{{ 1, 2, 3 }}; _ = &y; {main} }}\n"))
+            .Message.ShouldContain("expected type 'unsigned char[3:0]'");
+
     [Fact]
-    public void An_array_with_no_sentinel_is_not_one_that_a_sentinel_array_takes()
-        => Should.Throw<IrUnsupportedException>(() => EmitZig("pub fn main() u8 { const y: [3]u8 = .{ 1, 2, 3 }; const x: [3:0]u8 = y; return x[0]; }\n"));
+    public void A_global_a_result_and_a_field_store_the_sentinel()
+    {
+        var cs = EmitZig("const y: [3:7]u8 = .{ 1, 2, 3 };\nvar g: @TypeOf(y) = .{ 4, 5, 6 };\nvar u: @TypeOf(y) = undefined;\n"
+            + "const H = struct { t: [3:7]u8 };\nfn make() [3:7]u8 { return g; }\n"
+            + "pub fn main() u8 { const h = H{ .t = make() }; return h.t[0] + u[0]; }\n");
+        cs.ShouldMatch(@"new byte\[\]\{ ?4, 5, 6, 7 ?\}");
+        cs.ShouldMatch(@"new byte\[\]\{ ?0, 0, 0, 7 ?\}");
+        cs.ShouldContain("ZigAlloc.CopyArrayResult<byte>(g, 4)");
+        cs.ShouldContain("fixed byte t[4]");
+    }
 
     [Fact]
     public void An_array_of_function_pointers_is_copied_as_words()

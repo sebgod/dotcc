@@ -741,13 +741,9 @@ internal sealed partial class ZigLowering
         // stackalloc'd C array (see DeclOf), so slicing it (`b[lo..hi]`) yields a stack-backed slice.
         Zig.TyArray a => new CType.Array(LowerDataType(a.Arg3), ConstEvalArraySize(a.Arg1)),
         // `[N:s]T` sentinel-terminated array (Milestone O, part 4; non-zero sentinel in Milestone Z)
-        // → CType.Array(element, N) — the LOGICAL length N (so `.len` / slicing exclude the sentinel,
-        // like Zig). The extra trailing sentinel slot (N+1 total storage) is materialized only at the
-        // decl site (see DeclOf / DeclaredType / SentinelStore); the type itself
-        // stays an ordinary N-element array, so a `[N:0]u8` buffer is a valid NUL-terminated C string
-        // without writing the terminator. A zero sentinel rides C#'s zero-fill; a NON-ZERO sentinel is
-        // written into the trailing slot explicitly. Only a variable's type says the sentinel (DeclaredType).
-        Zig.TySentArray a => new CType.Array(LowerDataType(a.Arg5), ConstEvalArraySize(a.Arg1)),
+        // → CType.Array(element, N) with its Sentinel: the LOGICAL length N (so `.len` / slicing exclude the
+        // sentinel, like Zig), and N+1 slots of storage wherever a value of it lives (GH #480).
+        Zig.TySentArray a => new CType.Array(LowerDataType(a.Arg5), ConstEvalArraySize(a.Arg1)) { Sentinel = new(SpelledSentinel(a.Arg3).Value) },
         // Tuple TYPE `struct { T1, T2, … }` (Milestone G) → CType.Tuple → C# System.ValueTuple<…>.
         // Used as a function return type or a var/param annotation; nested tuple types compose.
         Zig.TyTuple t => LowerTupleType(t.Arg2),
@@ -1071,17 +1067,11 @@ internal sealed partial class ZigLowering
     /// <summary>Lower an element type of a slice, many-item pointer, array, optional or tuple. A <c>void</c> element
     /// (std.StaticStringMap(void)'s <c>[*]const V</c>, a <c>?void</c> result, <c>[3]void{ {}, {}, {} }</c>, task #114) is
     /// <see cref="ZigUnitType"/>: zig stores nothing, and C# needs a real type there. A single pointer to void stays an
-    /// opaque <c>void*</c> (see <see cref="LowerPointee"/>), as does a C pointer. An array element has no sentinel, as a
-    /// spelled <c>[2][3:0]u8</c> has none: <c>[]@TypeOf(a)</c> has to step over the same rows.</summary>
+    /// opaque <c>void*</c> (see <see cref="LowerPointee"/>), as does a C pointer.</summary>
     private CType LowerDataType(Item type)
     {
         var lowered = LowerType(StripVolatile(type));
-        return lowered.Unqualified switch
-        {
-            CType.VoidType => ZigUnitType,
-            CType.Array { Sentinel: not null } array => (array with { Sentinel = null }).WithQuals(lowered.Quals),
-            _ => lowered,
-        };
+        return lowered.Unqualified is CType.VoidType ? ZigUnitType : lowered;
     }
 
     /// <summary>Lower a tuple TYPE body (the <c>T1, T2, …</c> inside <c>struct { … }</c> at a Type
@@ -1483,12 +1473,6 @@ internal sealed partial class ZigLowering
             && cc.Arg2.Content is Zig.EnumLit e
             && Tok(e.Arg1) is "c" or "C";
     }
-
-    /// <summary>True when a declaration's type annotation is a <c>[N:s]T</c> sentinel array
-    /// (Milestone O, part 4). Its storage reserves N+1 elements (the trailing slot is the sentinel),
-    /// so a LOCAL decl lays down one extra slot beyond the <c>CType.Array(element, N)</c> logical
-    /// length (see <see cref="DeclOf"/>); the symbol's type stays the N-element array.</summary>
-    private static bool IsSentinelArrayType(Item? typeItem) => typeItem?.Content is Zig.TySentArray;
 
     /// <summary><c>comptime_int</c> <c>const</c> locals whose initializer did not fold where they were declared (a call), by
     /// symbol, with the lowered initializer: a comptime position that names one (an array extent) runs it then.</summary>
