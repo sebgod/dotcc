@@ -335,30 +335,29 @@ internal sealed partial class ZigLowering
     /// must be copied, since its C# rep is the storage's element pointer.</summary>
     /// <remarks>A conditional selects one of two arrays (an optional array's <c>x orelse fallback</c>, task #151): binding it
     /// without a copy would alias whichever it picked, so it counts too (a fresh arm is merely copied once more). So does
-    /// the array a pointer names (`var c = p.*;`, task #184), whose C# rep is the pointer itself.</remarks>
+    /// the array a pointer names (`var c = p.*;`, task #184), whose C# rep is the pointer itself, and the one a <c>switch</c>
+    /// picks.</remarks>
     private static bool IsArrayLvalue(CExpr e) =>
-        e is VarRef or Member or DotCC.Ir.Index or CondExpr or Unary { Op: UnOp.Deref } || e is Paren p && IsArrayLvalue(p.Inner);
+        e is VarRef or Member or DotCC.Ir.Index or CondExpr or SwitchExpr or Unary { Op: UnOp.Deref } || e is Paren p && IsArrayLvalue(p.Inner);
     /// <summary>Declare <paramref name="sym"/> as a fresh <c>[N]T</c> local and copy <paramref name="source"/>'s elements
-    /// into it. A string literal's array keeps its NUL: one more slot, which begins as zero (<see cref="EndsInNul"/>).</summary>
+    /// into it. The storage of an <paramref name="arr"/> with a sentinel has one slot more, which gets the sentinel by its
+    /// value: the source may be a <c>[N:s]T</c> whose storage holds the elements alone (a call's result).</summary>
     private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, long count, CExpr source)
     {
         _arrayCopySources[sym] = source;
         // A multi-dimensional array (`const plane = cube[1];` of a `[2][2][2]u8`, task #152) is one flat run: its storage
         // and its copy count the innermost elements.
         var flatCount = count * RowFlatCount(arr);
-        var slots = flatCount;
-        if (EndsInNul(source))
-        {
-            _nulTerminatedArrays.Add(sym);
-            slots++;
-        }
+        var slots = arr.Sentinel is null ? flatCount : flatCount + 1;
         var countLit = new LitInt(slots.ToString(CultureInfo.InvariantCulture), slots) { Type = CType.Int };
         var target = new VarRef(sym) { Type = arr, IsLValue = true };
-        return new Seq(new List<CStmt>
+        var stmts = new List<CStmt>
         {
             new ArrayDecl(sym, arr.FlatElement, countLit, null),
             new ExprStmt(ArrayElementCopy(target, source, arr, count)),
-        });
+        };
+        if (SentinelStore(sym, arr) is { } sentinel) { stmts.Add(sentinel); }
+        return new Seq(stmts);
     }
     /// <summary>The array each local that <see cref="ArrayValueCopyDecl"/> declared is a copy of: a <c>const</c> copy of a constant
     /// is that constant's value (<see cref="StaticValue"/>).</summary>

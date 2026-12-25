@@ -305,7 +305,7 @@ internal sealed class CSharpTarget : ITarget
     }
 
     /// <summary>The flat element count of a (possibly nested) array, or null when a dimension is not comptime-known.</summary>
-    private static int? FlatCount(CType t) => t.Unqualified is CType.Array { Count: var n } a
+    private static int? FlatCount(CType t) => t.Unqualified is CType.Array { Slots: var n } a
         ? n is int outer && FlatCount(a.Element) is int inner ? outer * inner : null
         : 1;
 

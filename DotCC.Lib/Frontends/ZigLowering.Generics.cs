@@ -1169,6 +1169,7 @@ internal sealed partial class ZigLowering
             CType.Enum e => e.Name,
             CType.Pointer ptr => (ptr.Pointee.IsConst ? "pc_" : "p_") + MangleType(ptr.Pointee),   // `*const T` is not `*T`
             CType.Slice { Sentinel: { } end } s => MangleType(s with { Sentinel = null }) + SentinelMangle(new ZigSentinel(true, end.Value)),
+            CType.Array { Sentinel: { } last } a => MangleType(a with { Sentinel = null }) + SentinelMangle(new ZigSentinel(true, last.Value)),
             CType.Vector v => "v" + v.Count.ToString(CultureInfo.InvariantCulture) + "_" + MangleType(v.Element),
             _ => SanitizeIdent(t.Describe()),
         };
@@ -1196,8 +1197,8 @@ internal sealed partial class ZigLowering
             return MangleType(seed.Type) + "_" + seed.PointerSize + SentinelMangle(seed.Sentinel);
         }
         // `[:0]u8` is not `[]u8` (task #213): a spelled sentinel keys its own instance; none keeps the plain name. A slice
-        // type carries its own, which MangleType spells.
-        if (seed.Sentinel is { HasSentinel: true } && seed.Type.Unqualified is not CType.Slice { Sentinel: not null })
+        // type carries its own, and an array's may, which MangleType spells.
+        if (seed.Sentinel is { HasSentinel: true } && seed.Type.Unqualified is not (CType.Slice { Sentinel: not null } or CType.Array { Sentinel: not null }))
         {
             return MangleType(seed.Type) + SentinelMangle(seed.Sentinel);
         }

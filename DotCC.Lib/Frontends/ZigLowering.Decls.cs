@@ -2253,19 +2253,16 @@ internal sealed partial class ZigLowering
     private bool IsStringLiteralArray(CExpr value)
         => value is Unary { Op: UnOp.Deref, Operand: var pointer } && pointer.Type.Unqualified is CType.Array && IsStringLiteralValue(pointer);
 
-    /// <summary>The arrays bound to a string literal's value (<c>var a = s.*;</c>), whose storage holds the NUL after the
-    /// elements that their type counts.</summary>
-    private readonly HashSet<Symbol> _nulTerminatedArrays = new();
+    /// <summary>The <c>[N:0]u8</c> that <paramref name="value"/> points at when it is a string literal, whose own type counts the
+    /// NUL and has C's <c>char</c>; null for any other value.</summary>
+    private CType.Array? StringArrayType(CExpr value)
+        => IsStringLiteralValue(value) && value.Type.Unqualified is CType.Array { Count: > 0 and var stored } text
+            ? text with { Element = CType.UChar, Count = stored - 1, Sentinel = new(0) }
+            : null;
 
-    /// <summary>True when an array value is zig's <c>[N:0]u8</c> that came from a string literal: the literal's own array, a
-    /// copy of one, or a choice between two such.</summary>
-    private bool EndsInNul(CExpr value) => value switch
-    {
-        VarRef v => _nulTerminatedArrays.Contains(v.Sym),
-        Paren p => EndsInNul(p.Inner),
-        CondExpr c => EndsInNul(c.Then) && EndsInNul(c.Else),
-        _ => IsStringLiteralArray(value),
-    };
+    /// <summary>The recorded values (<see cref="_comptimeValues"/>) of constants like <c>const a = "abc".*;</c>. Each is the
+    /// literal, which reads as the array does everywhere but in <c>@TypeOf(a)</c>.</summary>
+    private readonly HashSet<CExpr> _stringArrayConstants = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The length, NUL included, of a string literal value; null for any other value.</summary>
     private int? StringLiteralLength(CExpr value)

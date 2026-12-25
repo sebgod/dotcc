@@ -62,21 +62,29 @@ public abstract partial record CType
     public CType Unqualified => Quals == TypeQual.None ? this : this with { Quals = TypeQual.None };
 
     /// <summary>Is a value of this type one of <paramref name="other"/> as it stands? The types are equal up to qualifiers
-    /// and the sentinels of slices, which change the type and not the value.</summary>
-    public bool SameLayout(CType other) => Unterminated(this).Equals(Unterminated(other));
+    /// and the sentinels of slices and arrays, which change the type and not the value.</summary>
+    public bool SameLayout(CType other) => Unterminated(this, slices: true).Equals(Unterminated(other, slices: true));
 
-    /// <summary>This type without qualifiers of its own, and without the sentinel of any slice it is or holds.</summary>
-    private static CType Unterminated(CType type) => type.Unqualified switch
+    /// <summary>This type without qualifiers of its own, and without the sentinel of any array it is or holds. An array's
+    /// sentinel is known for some values and not for a type as spelled (<see cref="Array.Sentinel"/>), so two types are
+    /// compared without it.</summary>
+    public CType WithoutArraySentinels => Unterminated(this, slices: false);
+
+    /// <summary><paramref name="type"/> without qualifiers of its own, and without the sentinel of any array it is or holds,
+    /// nor, when <paramref name="slices"/> is set, of any slice.</summary>
+    private static CType Unterminated(CType type, bool slices)
     {
-        Slice s => new Slice(Kept(s.Element)),
-        Optional o => new Optional(Kept(o.Inner)),
-        Array a => new Array(Kept(a.Element), a.Count),
-        Pointer p => new Pointer(Kept(p.Pointee)),
-        var other => other,
-    };
+        return type.Unqualified switch
+        {
+            Slice s => new Slice(Kept(s.Element)) { Sentinel = slices ? null : s.Sentinel },
+            Optional o => new Optional(Kept(o.Inner)),
+            Array a => new Array(Kept(a.Element), a.Count),
+            Pointer p => new Pointer(Kept(p.Pointee)),
+            var other => other,
+        };
 
-    /// <summary><see cref="Unterminated"/>, with the qualifiers <paramref name="part"/> has.</summary>
-    private static CType Kept(CType part) => Unterminated(part).WithQuals(part.Quals);
+        CType Kept(CType part) => Unterminated(part, slices).WithQuals(part.Quals);
+    }
 
     /// <summary>A human-readable source-C spelling of this type, for diagnostics.
     /// Target-neutral — built from the type's own canonical names, NOT from any
@@ -87,7 +95,8 @@ public abstract partial record CType
         Prim p => p.Name,
         VoidType => "void",
         Pointer ptr => ptr.Pointee.Describe() + "*",
-        Array a => a.Element.Describe() + "[" + (a.Count?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "") + "]",
+        Array a => a.Element.Describe() + "[" + (a.Count?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "")
+            + (a.Sentinel is { } last ? ":" + (last.Value?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null") : "") + "]",
         Vector v => "@Vector(" + v.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + ", " + v.Element.Describe() + ")",
         Func f => f.Return.Describe() + "(*)(" + string.Join(", ", f.Params.Select(p => p.Describe())) + ")",
         Named n => n.Name,
@@ -157,7 +166,17 @@ public abstract partial record CType
     /// sizeof(element)</c> (recursing through the dimensions).</summary>
     public sealed record Array(CType Element, int? Count) : CType
     {
-        public override int SizeOf => Element.SizeOf * (Count ?? 0);
+        public override int SizeOf => Element.SizeOf * (Slots ?? 0);
+
+        /// <summary>The terminator of a zig <c>[N:s]T</c>, stored after the <see cref="Count"/> elements that its <c>len</c>
+        /// counts. Set for a value whose storage is known to hold it (a string literal's <c>.*</c>, a variable declared
+        /// <c>[N:s]T</c>, a copy of either), so the value keeps it whatever expression or statement hands it on (GH #480). Null
+        /// for any other array, C's included, and also for a <c>[N:s]T</c> spelled as a parameter's, a field's or a result's
+        /// type, whose sentinel is erased.</summary>
+        public SliceSentinel? Sentinel { get; init; }
+
+        /// <summary>The elements the storage holds, the sentinel's included; null for an open array.</summary>
+        public int? Slots => Sentinel is null ? Count : Count + 1;
 
         /// <summary>The innermost non-array element (peels all array dimensions) —
         /// the flat scalar/struct the storage holds.</summary>
@@ -349,7 +368,7 @@ public abstract partial record CType
         public SliceSentinel? Sentinel { get; init; }
     }
 
-    /// <summary>A sentinel-terminated slice's terminator: its value, or null for one that is not an integer
+    /// <summary>A sentinel-terminated slice's or array's terminator: its value, or null for one that is not an integer
     /// (<c>[:null]?*T</c>).</summary>
     public sealed record SliceSentinel(long? Value);
 

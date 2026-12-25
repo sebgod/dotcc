@@ -242,6 +242,141 @@ public static class ZigUnreachableValuePrograms
                 return @intCast(a.len + b.len + 36);
             }
             """),
+        ("unreachable_value_array_sentinel", """
+            var global: [3:7]u8 = blk: {
+                break :blk .{ 1, 2, 3 };
+            };
+            fn o(x: u8) ?u8 { return x; }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                var at: usize = 3;
+                _ = &at;
+                const source: [3:7]u8 = .{ 1, 2, 3 };
+                var a: [3:7]u8 = blk: {
+                    var y: [3:7]u8 = .{ 1, 2, 3 };
+                    y[0] = 5;
+                    break :blk y;
+                };
+                a[1] = 9;
+                if (a[at] != 7 or a[0] != 5 or a.len != 3) return 1;
+                var b = blk: {
+                    break :blk source;
+                };
+                b[0] = 9;
+                if (b[at] != 7 or b[2] != 3 or source[0] != 1) return 2;
+                var c = switch (k) {
+                    1 => blk: {
+                        break :blk source;
+                    },
+                    else => unreachable,
+                };
+                c[0] = 9;
+                var d = if (k == 1) source else unreachable;
+                d[0] = 9;
+                var e = if (o(1)) |_| source else unreachable;
+                e[0] = 9;
+                var f = switch (k) {
+                    1 => source,
+                    else => unreachable,
+                };
+                f[0] = 9;
+                if (c[at] != 7 or d[at] != 7 or e[at] != 7 or f[at] != 7 or source[0] != 1) return 3;
+                var i: u8 = 0;
+                var g = while (i < 9) : (i += 1) {
+                    if (i == 4) break source;
+                } else unreachable;
+                g[0] = 9;
+                const h: [3:7]u8 = blk: {
+                    break :blk .{ 4, 5, 6 };
+                };
+                var j = h;
+                j[0] = 9;
+                if (g[at] != 7 or h[at] != 7 or h[0] != 4 or j[at] != 7 or global[at] != 7) return 4;
+                const plain: [3]u8 = .{ 1, 2, 3 };
+                const met = if (k == 1) source else plain;
+                if (@sizeOf(@TypeOf(met)) != 3 or @sizeOf(@TypeOf(d)) != 4) return 5;
+                return 42;
+            }
+            """),
+        ("unreachable_value_string_nul", """
+            fn length(s: [*:0]const u8) usize {
+                var n: usize = 0;
+                while (s[n] != 0) n += 1;
+                return n;
+            }
+            fn o(x: u8) ?u8 { return x; }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                const s = "abcdefghijklmnop";
+                var before: [16]u8 = @splat('Z');
+                before[k] = 'Y';
+                var a = blk: {
+                    break :blk "abcdefghijklmnop".*;
+                };
+                var b = switch (k) {
+                    1 => blk: {
+                        break :blk s.*;
+                    },
+                    else => unreachable,
+                };
+                var c = blk: {
+                    var y: [16:0]u8 = s.*;
+                    y[1] = 'x';
+                    break :blk y;
+                };
+                var d = if (k == 1) "abcdefghijklmnop".* else unreachable;
+                var e = if (o(1)) |_| "abcdefghijklmnop".* else unreachable;
+                var f = switch (k) {
+                    1 => s.*,
+                    else => unreachable,
+                };
+                var g = if (k == 2) unreachable else d;
+                a[0] = 'x';
+                b[0] = 'x';
+                c[0] = 'x';
+                d[0] = 'x';
+                e[0] = 'x';
+                f[0] = 'x';
+                g[0] = 'x';
+                if (s[0] != 'a') return 1;
+                if (length(&a) != 16 or length(&b) != 16 or length(&c) != 16) return 2;
+                if (length(&d) != 16 or length(&e) != 16 or length(&f) != 16 or length(&g) != 16) return 3;
+                return if (before[k] == 'Y') 42 else 4;
+            }
+            """),
+        ("unreachable_value_string_sizeof", """
+            const g = "abc".*;
+            var h = "abcd".*;
+            const Holder = struct { text: @TypeOf(g) };
+            fn sized(x: anytype) usize { return @sizeOf(@TypeOf(x)) * 10 + x.len; }
+            fn isThree(comptime T: type) bool { return T == [3:0]u8; }
+            pub fn main() u8 {
+                const s = "abc";
+                const a = "abc".*;
+                var b = s.*;
+                _ = &b;
+                const plain: [3]u8 = s.*;
+                const Text = @TypeOf(b);
+                if (@sizeOf(@TypeOf(a)) != 4 or @sizeOf(Text) != 4 or @sizeOf(@TypeOf("abc".*)) != 4) return 1;
+                if (@sizeOf(@TypeOf(g)) != 4 or @sizeOf(@TypeOf(h)) != 5 or @sizeOf(@TypeOf(plain)) != 3) return 2;
+                if (a.len != 3 or b.len != 3 or g.len != 3 or h.len != 4) return 3;
+                if (sized(a) != 43 or sized(plain) != 33) return 4;
+                if (!isThree(@TypeOf(a)) or !isThree(Text) or @TypeOf(a) == [3]u8) return 5;
+                var held = Holder{ .text = a };
+                held.text[0] = 'x';
+                var end: usize = 3;
+                _ = &end;
+                if (held.text[2] != 'c' or held.text[end] != 0 or @sizeOf(Holder) != 4) return 6;
+                var other: Text = undefined;
+                other = held.text;
+                if (other[0] != 'x' or other[end] != 0) return 7;
+                const filled = Holder{ .text = .{ 1, 2, 3 } };
+                if (filled.text.len != 3 or filled.text[1] != 2 or filled.text[end] != 0 or held.text.len != 3) return 8;
+                return 42;
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows.</summary>

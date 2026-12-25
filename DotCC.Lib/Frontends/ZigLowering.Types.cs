@@ -224,7 +224,11 @@ internal sealed partial class ZigLowering
                 if (IsModuleAlias(name)) { return true; }
             }
         }
-        if (AsExpr(TryEvalComptime(rhs)) is { } comptimeVal) { _comptimeValues.Bind(name, comptimeVal); }
+        if (AsExpr(TryEvalComptime(rhs)) is { } comptimeVal)
+        {
+            if (comptimeVal is LitStr && rhs.Content is Zig.Deref { Arg0.Content: Zig.StrLit or Zig.Ident }) { _stringArrayConstants.Add(comptimeVal); }
+            _comptimeValues.Bind(name, comptimeVal);
+        }
         // A comptime ARRAY literal (`const a = [_]u8{1,2};`) — record its raw element-type + element
         // items (no lowering, so safe in any pass) for a later `++`/`**` fold (see TryArrayLiteralParts).
         else if (rhs.Content is Zig.TypedStructInit { Arg0.Content: Zig.TyArray ta } arrLit)
@@ -537,8 +541,10 @@ internal sealed partial class ZigLowering
         }
         using var _ = EnterThrowawayHoist();   // @TypeOf's operand is unevaluated
         var lowered = LowerExpr(arg);
-        var type = ValueTypeOf(lowered.Type
-            ?? throw new IrUnsupportedException("zig `@TypeOf`: the operand has no statically known type"));
+        // A file-level `const a = "abc".*;` named before its global is declared (by a field's type) is its recorded literal.
+        var type = _stringArrayConstants.Contains(lowered) && StringArrayType(lowered) is { } text
+            ? text
+            : ValueTypeOf(lowered.Type ?? throw new IrUnsupportedException("zig `@TypeOf`: the operand has no statically known type"));
         return (type, arg.Content is Zig.IntLit || type.Unqualified is CType.Prim { IsComptimeInt: true });
     }
 
@@ -737,10 +743,10 @@ internal sealed partial class ZigLowering
         // `[N:s]T` sentinel-terminated array (Milestone O, part 4; non-zero sentinel in Milestone Z)
         // → CType.Array(element, N) — the LOGICAL length N (so `.len` / slicing exclude the sentinel,
         // like Zig). The extra trailing sentinel slot (N+1 total storage) is materialized only at the
-        // local decl site (see DeclOf / IsSentinelArrayType / SentinelArrayValue); the type itself
+        // decl site (see DeclOf / DeclaredType / SentinelStore); the type itself
         // stays an ordinary N-element array, so a `[N:0]u8` buffer is a valid NUL-terminated C string
         // without writing the terminator. A zero sentinel rides C#'s zero-fill; a NON-ZERO sentinel is
-        // written into the trailing slot explicitly (the sentinel VALUE isn't carried in the type).
+        // written into the trailing slot explicitly. Only a variable's type says the sentinel (DeclaredType).
         Zig.TySentArray a => new CType.Array(LowerDataType(a.Arg5), ConstEvalArraySize(a.Arg1)),
         // Tuple TYPE `struct { T1, T2, … }` (Milestone G) → CType.Tuple → C# System.ValueTuple<…>.
         // Used as a function return type or a var/param annotation; nested tuple types compose.
@@ -1065,11 +1071,17 @@ internal sealed partial class ZigLowering
     /// <summary>Lower an element type of a slice, many-item pointer, array, optional or tuple. A <c>void</c> element
     /// (std.StaticStringMap(void)'s <c>[*]const V</c>, a <c>?void</c> result, <c>[3]void{ {}, {}, {} }</c>, task #114) is
     /// <see cref="ZigUnitType"/>: zig stores nothing, and C# needs a real type there. A single pointer to void stays an
-    /// opaque <c>void*</c> (see <see cref="LowerPointee"/>), as does a C pointer.</summary>
+    /// opaque <c>void*</c> (see <see cref="LowerPointee"/>), as does a C pointer. An array element has no sentinel, as a
+    /// spelled <c>[2][3:0]u8</c> has none: <c>[]@TypeOf(a)</c> has to step over the same rows.</summary>
     private CType LowerDataType(Item type)
     {
         var lowered = LowerType(StripVolatile(type));
-        return lowered.Unqualified is CType.VoidType ? ZigUnitType : lowered;
+        return lowered.Unqualified switch
+        {
+            CType.VoidType => ZigUnitType,
+            CType.Array { Sentinel: not null } array => (array with { Sentinel = null }).WithQuals(lowered.Quals),
+            _ => lowered,
+        };
     }
 
     /// <summary>Lower a tuple TYPE body (the <c>T1, T2, …</c> inside <c>struct { … }</c> at a Type
@@ -1470,21 +1482,6 @@ internal sealed partial class ZigLowering
         return callConv.Content is Zig.CallConv cc
             && cc.Arg2.Content is Zig.EnumLit e
             && Tok(e.Arg1) is "c" or "C";
-    }
-
-    /// <summary>The compile-time sentinel value of a <c>[N:s]T</c> array type (Milestone Z lifts the
-    /// earlier zero-only restriction). V1 requires a literal sentinel; it is materialized into the
-    /// trailing storage slot at the decl site (a zero rides C#'s zero-fill, a non-zero is written
-    /// explicitly). Returns 0 for a non-sentinel type.</summary>
-    private long SentinelArrayValue(Item? typeItem)
-    {
-        if (typeItem?.Content is not Zig.TySentArray a) { return 0; }
-        if (a.Arg3.Content is not Zig.IntLit i || DecodeZigInt(Tok(i.Arg0)).Value is not { } v)
-        {
-            throw new IrUnsupportedException(
-                "a `[N:s]T` sentinel array requires a compile-time integer literal sentinel");
-        }
-        return v;
     }
 
     /// <summary>True when a declaration's type annotation is a <c>[N:s]T</c> sentinel array

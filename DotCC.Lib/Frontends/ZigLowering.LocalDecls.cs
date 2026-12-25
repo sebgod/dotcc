@@ -297,14 +297,14 @@ internal sealed partial class ZigLowering
         return decl;
     }
     /// <summary>The declaration of a local whose value a statement left in <paramref name="temp"/> (a labeled block, an <c>if</c>
-    /// or a <c>switch</c>). A <c>var</c> array is a copy, since the temp may stand for the storage of another array or for a
-    /// string literal's bytes, which the program may not write.</summary>
-    private CStmt DeclOfFilledTemp(Item nameTok, CType? declared, Symbol temp, bool isConst)
+    /// or a <c>switch</c>). An array is a copy, sentinel included, since the temp may stand for the storage of another array,
+    /// which can change later, or for a string literal's bytes, which the program may not write.</summary>
+    private CStmt DeclOfFilledTemp(Item nameTok, CType? declared, Symbol temp)
     {
         var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = temp.Type });
         var value = new VarRef(temp) { Type = temp.Type, IsLValue = true };
         var isLiteral = declared is null && _stringLiteralSyms.Contains(temp);
-        if (!isConst && !isLiteral && temp.Type.Unqualified is CType.Array { Count: { } count } array)
+        if (!isLiteral && temp.Type.Unqualified is CType.Array { Count: { } count } array)
         {
             return ArrayValueCopyDecl(sym, array, count, value);
         }
@@ -315,12 +315,12 @@ internal sealed partial class ZigLowering
     {
         // Compute the declared type FIRST: a result-located init (`.member` / `.{…}`) needs
         // it as its sink, so resolve the annotation before lowering the initializer.
-        var declared = typeItem is not null ? LowerType(typeItem) : null;
+        var declared = DeclaredType(typeItem);
         // `const x = blk: { … break :blk v; };` — a labeled value-block initializer. Temp-fill it
         // (the declared type, if any, is the sink), then bind `x` to the result temp.
         if (IsLabeledValue(initExpr))
         {
-            return LowerLabeledValue(initExpr, declared, temp => DeclOfFilledTemp(nameTok, declared, temp, isConst));
+            return LowerLabeledValue(initExpr, declared, temp => DeclOfFilledTemp(nameTok, declared, temp));
         }
         // `const x = switch (y) { … blk: {…} };` / `const x = if (c) blk:{…} else …;` — a value-
         // position if/switch with a labeled-block (statement-producing) branch (Milestone Y, part 1):
@@ -329,7 +329,7 @@ internal sealed partial class ZigLowering
         // ternary / switch-expression).
         if (IsValueControlFlowStmt(initExpr))
         {
-            return LowerValueControlFlowStmt(initExpr, declared, temp => DeclOfFilledTemp(nameTok, declared, temp, isConst));
+            return LowerValueControlFlowStmt(initExpr, declared, temp => DeclOfFilledTemp(nameTok, declared, temp));
         }
         // `const v = a catch return [x];` / `const v = a orelse return [x];` (Milestone N, part 6) —
         // a control-flow fallback. On the error/none path the `return` runs (early-out); on success
@@ -384,13 +384,9 @@ internal sealed partial class ZigLowering
         if (declared is CType.Array arr)
         {
             // `[N:s]T` sentinel array (part 4; non-zero sentinel in Milestone Z): reserve ONE extra
-            // trailing slot for the sentinel. The symbol keeps the logical `CType.Array(element, N)`
-            // type (so `.len` / slicing exclude the sentinel); only the stackalloc extent (and the
-            // literal's element list) grow by one. A ZERO sentinel is there from the start: the storage begins
-            // as zeros, also when a loop reuses it, and nothing but the sentinel may be stored in that slot. A
-            // NON-ZERO sentinel is written into it explicitly.
-            var sentinel = IsSentinelArrayType(typeItem);
-            var sentVal = sentinel ? SentinelArrayValue(typeItem) : 0;
+            // trailing slot for the sentinel. The type's count stays N (so `.len` / slicing exclude the
+            // sentinel); only the stackalloc extent (and the literal's element list) grow by one.
+            var sentinel = arr.Sentinel is not null;
             if (initExpr.Content is Zig.UndefinedLit)
             {
                 // A multi-dimensional array (`var temp: [n][16]u32 = undefined;` in std.crypto.blake3, task #154) is one
@@ -399,19 +395,7 @@ internal sealed partial class ZigLowering
                 var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = arr });
                 var count = new LitInt(n.ToString(CultureInfo.InvariantCulture), n) { Type = CType.Int };
                 var decl = new ArrayDecl(sym, arr.FlatElement, count, null);
-                if (sentinel && sentVal != 0)
-                {
-                    // The trailing slot is still 0; write the actual non-zero sentinel there.
-                    var nIdx = arr.Count ?? 0;
-                    var slot = new DotCC.Ir.Index(new VarRef(sym) { Type = arr, IsLValue = true },
-                        new LitInt(nIdx.ToString(CultureInfo.InvariantCulture), nIdx) { Type = CType.ULong })
-                        { Type = arr.Element, IsLValue = true };
-                    var write = new ExprStmt(new Assign(null, slot,
-                        new LitInt(sentVal.ToString(CultureInfo.InvariantCulture), sentVal) { Type = CType.Int })
-                        { Type = arr.Element });
-                    return new Seq(new List<CStmt> { decl, write });
-                }
-                return decl;
+                return SentinelStore(sym, arr) is { } write ? new Seq(new List<CStmt> { decl, write }) : decl;
             }
             // `const blk: [4]u64 = @bitCast([_][16]u8{ … });` and `const wide: [2]u64 = @bitCast(@as(u128, a) *% b);`
             // (std.hash.XxHash3, task #176): the local gets its own storage and the operand's bytes are copied in, an
@@ -483,7 +467,8 @@ internal sealed partial class ZigLowering
             {
                 arrInit = pointedInit;
             }
-            if (IsArrayLvalue(arrInit) && !sentinel && arr.Count is { } copyCount)
+            // A `[N:s]T` takes only an array that ends in a sentinel too: zig coerces no `[N]T` to it.
+            if (IsArrayLvalue(arrInit) && (!sentinel || arrInit.Type.Unqualified is CType.Array { Sentinel: not null }) && arr.Count is { } copyCount)
             {
                 var csym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = arr });
                 return ArrayValueCopyDecl(csym, arr, copyCount, arrInit);
@@ -500,12 +485,7 @@ internal sealed partial class ZigLowering
             }
             var asym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = arr });
             // Append the trailing sentinel → `stackalloc T[]{ e0, …, eN-1, s }` lays down N+1 slots.
-            // The sentinel is an `int` literal (NOT element-typed): it renders bare (e.g. `0` / `5`),
-            // which C#'s constant conversion accepts into any element type — an element-typed literal
-            // on an unsigned/narrow element would render `0u`/`5u` and fail the implicit byte conversion.
-            var elems = sentinel
-                ? new List<CExpr>(sa.Elems) { new LitInt(sentVal.ToString(CultureInfo.InvariantCulture), sentVal) { Type = CType.Int } }
-                : sa.Elems;
+            var elems = sentinel ? new List<CExpr>(sa.Elems) { SentinelLiteral(arr) } : sa.Elems;
             var countLit = new LitInt(elems.Count.ToString(CultureInfo.InvariantCulture), elems.Count) { Type = CType.Int };
             return new ArrayDecl(asym, sa.Element, countLit, elems);
         }
