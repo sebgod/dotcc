@@ -2,6 +2,8 @@
 
 using System;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using DotCC;
 using Shouldly;
 using Xunit;
@@ -159,6 +161,31 @@ public sealed class GooseSurfaceTests
             """));
         cs.ShouldContain("bool __ct0 = a != 0;");
         cs.ShouldContain("if (__ct0) { int __ct1; if (b != 0) { note(); __ct1 = 1; } else { __ct1 = 0; }; __ct0 = __ct1 != 0; }");
+        cs.ShouldNotContain("System.Func");
+    }
+
+    /// <summary>A chain of generated bounds checks (<c>i &lt; n ? 1 : (fail(), 0)</c>), and a ternary whose condition holds
+    /// the next one: each operand renders once in its final form. Rendering the left operand again at every level doubled
+    /// the work per term, and the temps of the discarded text left gaps in the numbering.</summary>
+    [Theory]
+    [InlineData("&&")]
+    [InlineData("||")]
+    [InlineData("?:")]
+    public void A_long_chain_of_operands_with_void_commas_renders_each_of_them_once(string op)
+    {
+        const int terms = 12;
+        var check = (int k) => $"(i < n + {k} ? 1 : (fail(), 0))";
+        var chain = op == "?:"
+            ? Enumerable.Range(1, terms - 1).Aggregate(check(0), (c, k) => $"({c} ? {k} : (fail(), 0))")
+            : string.Join($" {op} ", Enumerable.Range(0, terms).Select(check));
+        var cs = UserCode(Emit($$"""
+            void fail(void) {}
+            int f(int i, int n) { if ({{chain}}) return 1; return 0; }
+            int main(void) { return f(1, 0); }
+            """));
+        var temps = Regex.Matches(cs, @"\b__ct(\d+)\b").Select(m => int.Parse(m.Groups[1].Value)).Distinct().Order().ToArray();
+        temps.ShouldBe(Enumerable.Range(0, op == "?:" ? terms : 2 * terms - 1));
+        Regex.Matches(cs, @"\bfail\(\);").Count.ShouldBe(terms);
         cs.ShouldNotContain("System.Func");
     }
 
