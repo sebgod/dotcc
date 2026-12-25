@@ -164,10 +164,9 @@ internal sealed partial class ZigLowering
         }
         if (TryTypeAliasRhs(rhs, out var aliasType))
         {
-            // `const Cp = u21;` — the DECLARED integer width rides the alias, since the lowered type
-            // widened it away (see _declaredIntBits), and so do a pointer's spelled size class (`const Ptr =
-            // @TypeOf(pointer);`, task #119) and a sentinel.
-            BindTypeAlias(new TypeSeed(name, aliasType, DeclaredBitsOfTypeArg(rhs),
+            // A pointer's spelled size class (`const Ptr = @TypeOf(pointer);`, task #119) and a sentinel ride the alias,
+            // since the lowered type has neither.
+            BindTypeAlias(new TypeSeed(name, aliasType,
                 aliasType.Unqualified is CType.Pointer ? PointerSizeOfTypeArg(rhs) : null,
                 aliasType.Unqualified is CType.Pointer or CType.Slice or CType.Array ? SentinelOfTypeArg(rhs) : null));
             // A body's own alias is also what an in-function struct's methods close over (task #124).
@@ -236,12 +235,11 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Bind <paramref name="seed"/>'s name to its type until the innermost scope closes, with all its spelling
-    /// says that the lowered type cannot: a declared integer width, a pointer's size class, a sentinel. One it does not
+    /// says that the lowered type cannot: a pointer's size class, a sentinel. One it does not
     /// have is hidden, so the name never inherits it from an outer binding.</summary>
     private void BindTypeAlias(TypeSeed seed)
     {
         _typeAliases.Bind(seed.Name, seed.Type);
-        if (seed.DeclaredBits is { } bits) { _declaredIntBits.Bind(seed.Name, bits); } else { _declaredIntBits.Hide(seed.Name); }
         if (seed.PointerSize is { } size) { _declaredPtrSize.Bind(seed.Name, size); } else { _declaredPtrSize.Hide(seed.Name); }
         if (seed.Sentinel is { } sentinel) { _declaredSentinel.Bind(seed.Name, sentinel); } else { _declaredSentinel.Hide(seed.Name); }
     }
@@ -283,14 +281,11 @@ internal sealed partial class ZigLowering
             // task #86): the capture is the subject type itself, bound as an alias while the arm resolves.
             if (!TryTypeAliasRhs(subject, out var subjectType)) { return false; }
             var hadPrev = _typeAliases.TryGetValue(typeCapture, out var prevAlias);
-            var prevBits = _declaredIntBits.TryGetValue(typeCapture, out var pb) ? pb : (int?)null;
             _typeAliases[typeCapture] = subjectType;
-            SetDeclaredIntBits(typeCapture, DeclaredBitsOfTypeArg(subject));
             try { return TryTypeAliasRhs(capturedArm, out type); }
             finally
             {
                 if (hadPrev && prevAlias is { } restored) { _typeAliases[typeCapture] = restored; } else { _typeAliases.Remove(typeCapture); }
-                SetDeclaredIntBits(typeCapture, prevBits);
             }
         }
         return (TrySelectTypeProng(subject, prongs) ?? TrySelectBoolProng(subject, prongs)) is { Expr: { } typeArm, CaptureName: null }
@@ -325,8 +320,7 @@ internal sealed partial class ZigLowering
                 return true;
 
             // `const MaskInt = @Int(.unsigned, @bitSizeOf(T));` — a CONSTRUCTED type bound to a name
-            // (road-to-zig-std S7). The width it was built with rides the binding through
-            // SetDeclaredIntBits / DeclaredBitsOfTypeArg, so `@typeInfo(MaskInt).int.bits` answers.
+            // (road-to-zig-std S7).
             case Zig.BuiltinCall { Arg2: not null } rb when TryLowerReifyBuiltin(rb, out var reified):
                 type = reified;
                 return true;
@@ -451,7 +445,7 @@ internal sealed partial class ZigLowering
         if (subject is null || prongs is null || !TryEvalComptimeTag(subject, out _, out _)) { return false; }
         try
         {
-            type = LowerComptimeTypeSwitch("switch", subject, prongs).Type;
+            type = LowerComptimeTypeSwitch("switch", subject, prongs);
             return true;
         }
         catch (IrUnsupportedException)
@@ -1187,9 +1181,7 @@ internal sealed partial class ZigLowering
             {
                 // The shape test inside the scope too: it may evaluate a member call (`Pair(u8)`).
                 if (!IsTypeConstMember(entry.Item2)) { return null; }
-                var (lowered, bits) = LowerComptimeTypeExpr(container, entry.Item2);
-                resolved = lowered;
-                if (bits is { } b) { _typeConstBits[(container, name)] = b; }
+                resolved = LowerComptimeTypeExpr(container, entry.Item2);
             }
             if (!_selfAliases.TryGetValue(container, out var scoped))
             {
@@ -1200,23 +1192,6 @@ internal sealed partial class ZigLowering
             return resolved;
         }
         finally { _typeConstsInFlight.Remove((container, name)); }
-    }
-
-    /// <summary>The declared integer width each container TYPE const spelled (hash_map's
-    /// <c>pub const Hash = u64;</c>, Metadata's <c>const FingerPrint = u7;</c>), keyed by (container, name), so
-    /// <c>@typeInfo(FingerPrint).int.bits</c> answers 7, not the 8 of the byte it lowers to.</summary>
-    private readonly Dictionary<(string Container, string Name), int> _typeConstBits = new();
-
-    /// <summary>The declared width of the container type const <paramref name="name"/> visible from the current
-    /// container (innermost first), or null.</summary>
-    private int? ContainerTypeConstBits(string name)
-    {
-        for (var c = _currentContainer; c is not null; c = _containerParents.GetValueOrDefault(c))
-        {
-            if (_typeConstBits.TryGetValue((c, name), out var bits)) { return bits; }
-            if (_selfAliases.TryGetValue(c, out var aliases) && aliases.ContainsKey(name)) { return null; }
-        }
-        return null;
     }
 
     /// <summary>The (container, name) type consts <see cref="ResolveContainerTypeConst"/> is evaluating, so a
@@ -1798,23 +1773,19 @@ internal sealed partial class ZigLowering
             _ => null,
         };
         if (t is { } resolved) { type = resolved; return true; }
-        // An ARBITRARY-WIDTH integer `uN` / `iN` (road-to-zig-std B3 — `u21` alone has 58 uses and
-        // `std.unicode` is unusable without them). dotcc has no sub-word integer type, so a `uN`/`iN`
-        // lowers to the smallest STANDARD width that holds N bits (a `u4` → `byte`, `u12` → `ushort`,
-        // `i7` → `sbyte`). @sizeOf matches zig (both round up to whole bytes); the extra representable
-        // range means overflow does NOT wrap at N bits — the SAME documented leniency dotcc already
-        // takes for plain `+` (no overflow trap). Sub-byte bit-PACKING inside a `packed struct` is a
-        // separate concern (dotcc byte-packs). N &gt; 128 needs BigInteger — a loud cut for now.
+        // An ARBITRARY-WIDTH integer `uN` / `iN` (road-to-zig-std B3: `u21` alone has 58 uses and `std.unicode` is
+        // unusable without them) is a type of its own (CType.IntegerOf), carried in the smallest C# integer that holds N
+        // bits (a `u4` in a `byte`, a `u12` in a `ushort`). N > 128 needs BigInteger, a loud cut for now.
         if (TryArbitraryWidthInt(name, out var awInt)) { type = awInt; return true; }
         type = CType.Void;
         return false;
     }
 
     /// <summary>Recognize a Zig arbitrary-width integer keyword <c>u&lt;N&gt;</c> / <c>i&lt;N&gt;</c>
-    /// (any 1..128 bit width, not just the standard powers of two the switch lists) and map it to the
-    /// smallest standard <see cref="CType"/> that holds N bits. Returns false for a non-<c>uN</c>/<c>iN</c>
+    /// (any 1..128 bit width, not just the standard powers of two the switch lists), giving the type of that width
+    /// (<see cref="CType.IntegerOf"/>). Returns false for a non-<c>uN</c>/<c>iN</c>
     /// name, a non-numeric tail, a zero/overlarge width (&gt; 128), or a leading zero (<c>u08</c> is not a
-    /// zig type) — so <see cref="TryLowerPrim"/> falls through to its miss.</summary>
+    /// zig type), so <see cref="TryLowerPrim"/> falls through to its miss.</summary>
     private static bool TryArbitraryWidthInt(string name, out CType type)
     {
         type = CType.Void;
@@ -1823,15 +1794,7 @@ internal sealed partial class ZigLowering
         if (digits.Length > 1 && digits[0] == '0') { return false; }   // no leading zero (u08, i007)
         foreach (var ch in digits) { if (ch is < '0' or > '9') { return false; } }
         if (!int.TryParse(digits, out var bits) || bits < 1 || bits > 128) { return false; }
-        var signed = name[0] == 'i';
-        type = bits switch
-        {
-            <= 8  => signed ? CType.SChar : CType.UChar,
-            <= 16 => signed ? CType.Short : CType.UShort,
-            <= 32 => signed ? CType.Int   : CType.UInt,
-            <= 64 => signed ? CType.Long  : CType.ULong,
-            _     => signed ? CType.Int128 : CType.UInt128,   // 65..128
-        };
+        type = CType.IntegerOf(bits, signed: name[0] == 'i');
         return true;
     }
 

@@ -111,7 +111,7 @@ public sealed class ZigParseFloatRunTests
     public void An_untyped_literal_shifted_by_a_wide_count_widens_to_the_comptime_int_carrier()
     {
         var cs = EmitZig(Program);
-        cs.ShouldContain("return (ulong)((System.Int128)1UL << 52 | (ulong)1 << (int)(n));");
+        cs.ShouldContain("return 4503599627370496UL | (ulong)1 << (int)(n);");
     }
 
     [Fact]

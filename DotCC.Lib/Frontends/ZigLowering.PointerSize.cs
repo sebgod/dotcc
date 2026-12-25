@@ -8,8 +8,8 @@ namespace DotCC.Frontends;
 
 /// <summary>A zig pointer's SIZE class (<c>@typeInfo(P).pointer.size</c>: <c>.one</c>, <c>.many</c>, <c>.c</c>) where
 /// the source spelled it (task #119). dotcc lowers <c>*T</c>, <c>[*]T</c> and <c>[*c]T</c> to one C pointer, so the
-/// class is not recoverable from the lowered <see cref="CType"/>; like a declared integer width
-/// (<see cref="_declaredIntBits"/>) it rides ALONGSIDE the type, read from the spelling: a type alias, a typed local,
+/// class is not recoverable from the lowered <see cref="CType"/>, and
+/// rides ALONGSIDE the type, read from the spelling: a type alias, a typed local,
 /// a parameter, <c>&amp;x</c> (always a single-item pointer), and an <c>anytype</c> argument (std.Random.init's
 /// <c>assert(@typeInfo(Ptr).pointer.size == .one)</c> over the <c>*Xoshiro256</c> it is handed). A pointer whose class
 /// no spelling gives stays the loud cut in <see cref="TryFoldTypeInfoValue"/>. (A slice's class, <c>.slice</c>, is its
@@ -17,19 +17,19 @@ namespace DotCC.Frontends;
 internal sealed partial class ZigLowering
 {
     /// <summary>Each type-binding name → the size class of the pointer type bound to it (<c>const Ptr = @TypeOf(pointer);</c>),
-    /// set or cleared with every alias binding, like <see cref="_declaredIntBits"/>.</summary>
+    /// set or cleared with every alias binding.</summary>
     private readonly ZigNameFacts<string> _declaredPtrSize;
 
     /// <summary>Each pointer-valued symbol's size class, where its declaration spelled one (a typed local or a parameter)
     /// or its initializer carries one (<c>&amp;x</c>).</summary>
     private readonly Dictionary<Symbol, string> _valuePtrSize = new();
 
-    /// <summary>Each generic `anytype` parameter's size class while its instance's SIGNATURE lowers (the
-    /// <see cref="_anytypeSeedBits"/> counterpart; shadow-restored with it).</summary>
+    /// <summary>Each generic `anytype` parameter's size class while its instance's SIGNATURE lowers (shadow-saved, like its
+    /// type in <see cref="_anytypeSeeds"/>).</summary>
     private readonly Dictionary<string, string> _anytypeSeedPtrSize = new(System.StringComparer.Ordinal);
 
     /// <summary>Each generic instance's `anytype` parameter size classes, read from the call site's arguments; the
-    /// instance BODY gives them to the parameter symbols (<see cref="RecordParamBits"/>).</summary>
+    /// instance BODY gives them to the parameter symbols (<see cref="RecordParamPtrSizes"/>).</summary>
     private readonly Dictionary<Symbol, Dictionary<string, string>> _instanceAnytypePtrSize = new();
 
     /// <summary>The names of the type aliases the body being lowered declares (<c>const Ptr = @TypeOf(pointer);</c>), in

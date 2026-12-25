@@ -33,15 +33,15 @@ internal sealed partial class ZigLowering
             case Zig.IntLit or Zig.FloatLit or Zig.TrueLit or Zig.FalseLit or Zig.CharLit or Zig.StrLit or Zig.NullLit or Zig.UndefinedLit or Zig.VoidArg or Zig.VoidValue or Zig.EnumLit or Zig.ErrorLit or Zig.ErrorSet or Zig.ErrSetMerge:
                 return LowerLiteralExpr(expr);
             case Zig.Ident id:
-                return LowerIdentExpr(id);
+                return NamedValue(LowerIdentExpr(id));
             case Zig.Field fld:
-                return Remember(expr, LowerFieldExpr(expr, fld));
-            case Zig.Index:
+                return Remember(expr, NamedValue(LowerFieldExpr(expr, fld)));
+            case Zig.Index or Zig.Deref or Zig.Unwrap:
                 return Remember(expr, LowerAccessExpr(expr));
-            case Zig.Deref or Zig.SliceRange or Zig.SliceOpen or Zig.SliceRangeSentinel or Zig.SliceOpenSentinel or Zig.Unwrap:
+            case Zig.SliceRange or Zig.SliceOpen or Zig.SliceRangeSentinel or Zig.SliceOpenSentinel:
                 return LowerAccessExpr(expr);
             case Zig.Add or Zig.Sub or Zig.Mul or Zig.AddWrap or Zig.SubWrap or Zig.MulWrap or Zig.AddSat or Zig.SubSat or Zig.MulSat or Zig.ShlSat or Zig.DivOp or Zig.ModOp or Zig.CmpEq or Zig.CmpNe or Zig.CmpLt or Zig.CmpGt or Zig.CmpLe or Zig.CmpGe or Zig.BoolOr or Zig.BoolAnd or Zig.BitAnd or Zig.BitXor or Zig.BitOr or Zig.Shl or Zig.Shr or Zig.PreNeg or Zig.PreNegWrap or Zig.PreBitNot or Zig.PreNot or Zig.PreAddrOf or Zig.PreTry or Zig.PreComptime or Zig.Concat or Zig.Repeat:
-                return LowerOperatorExpr(expr);
+                return Remember(expr, LowerOperatorExpr(expr));
             case Zig.SwitchExprEmpty or Zig.Grouped or Zig.IfElseExpr or Zig.SwitchExpr or Zig.LabeledBlock or Zig.LabeledSwitch or Zig.OrElse or Zig.CatchOp or Zig.CatchCapture or Zig.OrElseArm or Zig.CatchArm or Zig.CatchCaptureArm or Zig.ReturnExpr or Zig.FbBreak or Zig.FbBreakLabel or Zig.FbBreakLabelValue or Zig.FbBreakValue or Zig.FbContinue or Zig.FbContinueLabel or Zig.FbContinueLabelValue:
                 return LowerControlFlowExpr(expr);
             case Zig.BuiltinCall or Zig.AsmExpr:
@@ -61,7 +61,7 @@ internal sealed partial class ZigLowering
             case Zig.StructMemberExpr sme:
             {
                 var method = ReifyClosureExpr(expr, sme);
-                return new VarRef(method) { Type = method.Type };
+                return FunctionValue(method);
             }
 
             // call of a named function (bare-identifier callee).
@@ -597,15 +597,6 @@ internal sealed partial class ZigLowering
         _ => false,
     };
 
-    /// <summary>The width runtime parameter <paramref name="index"/> of <paramref name="fn"/> spells (<c>u11</c>, <c>usize</c>),
-    /// or null where it names a type (a generic's <c>T</c>), whose lowered carrier then stands in, never narrower.</summary>
-    private int? SpelledParamBits(Symbol fn, int index)
-    {
-        if (!_fnParamInfos.TryGetValue(fn, out var infos)) { return null; }
-        var runtime = infos.Where(p => !p.IsComptime).ToList();
-        return index < runtime.Count ? DeclaredBitsFromSpelling(runtime[index].TypeAst) : null;
-    }
-
     /// <param name="read">The arguments of a generic call that were lowered to select <paramref name="sym"/>
     /// (<see cref="ResolvedCall"/>).</param>
     private CExpr BuildCall(Symbol sym, IReadOnlyList<Item> argItems, CExpr? receiver, IReadOnlyDictionary<Item, ReadArgument>? read = null)
@@ -624,10 +615,7 @@ internal sealed partial class ZigLowering
         {
             var pIndex = i + paramOffset;
             var paramSink = pIndex < fn.Params.Count ? fn.Params[pIndex] : null;
-            var arg = LowerArgument(argItems[i], paramSink, read, out var since);
-            // A runtime integer wider than the parameter is zig's "expected type" error (task #167). Asked after the
-            // argument is lowered, for its lowering to answer.
-            RejectIntegerNarrowing(argItems[i], paramSink, SpelledParamBits(sym, pIndex), since);
+            var arg = LowerArgument(argItems[i], paramSink, read);
             // `utf8Decode2(bytes[0..2].*)` (std.unicode): the comptime-length slice stands for its array copy (see the
             // `.*` lowering), and an array parameter is its element pointer, so the slice passes its `.Ptr`. A
             // parameter is immutable in zig, so no copy is observable.
@@ -838,7 +826,7 @@ internal sealed partial class ZigLowering
             if (methodName != "init"
                 && _imports.NameOf("std") is { } stdName
                 && ResolveImport(stdName) is { Lowering: { } listNav }
-                && listNav.TryEvalExportedTypeReturningCall("ArrayList", Flatten(mca.Arg2), caller: this) is { Type: var realList }
+                && listNav.TryEvalExportedTypeReturningCall("ArrayList", Flatten(mca.Arg2), caller: this) is { } realList
                 && ContainerTypeName(realList) is { } realListName)
             {
                 if ((EnsureMethodDeclared(realListName, methodName) ?? ContainerFnConst(realListName, methodName)) is not { } listStatic)
@@ -1241,138 +1229,6 @@ internal sealed partial class ZigLowering
         return recv;
     }
 
-    /// <summary>zig's rule for <c>/</c> and <c>%</c> (task #98): on a SIGNED integer (and, for <c>%</c>, a float) whose
-    /// operands are not both comptime-known the operator is ambiguous about rounding, so zig rejects it ("signed integers
-    /// must use @divTrunc, @divFloor, or @divExact"; "... must use @rem or @mod"). An unsigned operand, a comptime_int, a
-    /// comptime context and two comptime-known operands are all fine. Returns the division unchanged when legal.</summary>
-    /// <remarks><paramref name="zigPeer"/> is the operands' ZIG peer type when the source spells it (task #103): the lowered
-    /// operands carry C#'s integer promotion, so <c>(i * 37) % 101</c> over a <c>u16</c> would read as a signed <c>int</c>.</remarks>
-    private CExpr RejectRuntimeSignedDivision(CExpr division, CType? zigPeer)
-    {
-        if (_comptimeDepth > 0 || division is not Binary { Op: BinOp.Div or BinOp.Mod } b) { return division; }
-        CheckZigDivision(b.Op, b.Left, b.Right, zigPeer);
-        return division;
-    }
-
-    /// <summary>zig's peer type resolution for an arithmetic or bitwise operator (task #158): a signed and an unsigned
-    /// RUNTIME integer combine only when the signed type holds every value of the unsigned one, so <c>i32 + u8</c> is an
-    /// <c>i32</c> but <c>i16 + usize</c> and <c>i16 - u16</c> are "incompatible types". A comparison is not resolved
-    /// that way (zig compares mixed signedness exactly), nor is a shift; a comptime-known operand coerces to its peer.
-    /// Declared widths are read where the source spells them (a <c>u3</c> beside an <c>i8</c> is fine).</summary>
-    /// <param name="since">The operands' lowerings are later than this (<see cref="LoweringOf"/>).</param>
-    private void RejectIncompatiblePeerSignedness(BinOp op, Item l, Item r, CExpr left, CExpr right, long since)
-    {
-        if (_comptimeDepth > 0 || op is not (BinOp.Add or BinOp.Sub or BinOp.Mul or BinOp.Div or BinOp.Mod
-                or BinOp.BitAnd or BinOp.BitOr or BinOp.BitXor)) { return; }
-        bool Known(CExpr e) => e is ComptimeFold || _ir.ConstEval(e) is not null;
-        if (Known(left) || Known(right)) { return; }
-        // Only operands whose zig integer type is CERTAIN count: a false rejection would break valid zig (std mixes
-        // signedness freely through casts), so anything this cannot pin down is let through, as before.
-        if (CertainZigInt(l, since) is not { } lt || CertainZigInt(r, since) is not { } rt || lt.Signed == rt.Signed) { return; }
-        var (signedBits, unsignedBits) = lt.Signed ? (lt.Bits, rt.Bits) : (rt.Bits, lt.Bits);
-        if (signedBits > unsignedBits) { return; }
-        static string Spell((bool Signed, int Bits) t) => (t.Signed ? "i" : "u") + t.Bits.ToString(CultureInfo.InvariantCulture);
-        throw new CompileException(
-            $"zig: incompatible types: '{Spell(lt)}' and '{Spell(rt)}' "
-            + "(a signed and an unsigned integer combine only when the signed type holds every unsigned value; cast one with @intCast / @as)");
-    }
-
-    /// <summary>The zig integer type (signedness and declared width) of a runtime operand when it is certain, else null
-    /// (<see cref="RejectIncompatiblePeerSignedness"/>): a parameter (its recorded declared width), an
-    /// array or slice element, an <c>@as(T, …)</c>, a 64-bit field read, or an operator over two operands of one such
-    /// type. A comptime-known value, a call and anything narrower whose declared width is not recorded give null.</summary>
-    /// <param name="since">The operand's lowerings are later than this, or <see cref="NotLoweredYet"/>
-    /// (<see cref="LoweringOf"/>).</param>
-    private (bool Signed, int Bits)? CertainZigInt(Item it, long since)
-    {
-        // Plain C `char` is no zig type (zig's `u8` / `i8` lower to `unsigned char` / `signed char`): it is a string literal's
-        // element, a zig `u8` whose C signedness would mislead (task #165).
-        static CType.Prim? RuntimeInt(CType? t) =>
-            t?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false, Name: not ("_Bool" or "char") } prim ? prim : null;
-        // zig's peer type (task #165): an integer literal adopts the other operand's type; two operands of one signedness
-        // meet at the wider; a signed and an unsigned meet at the signed one when it holds every unsigned value (anything
-        // else is the "incompatible types" RejectIncompatiblePeerSignedness reports).
-        (bool, int)? Peer(Item a, Item b)
-        {
-            if (IsIntegerLiteral(b)) { return CertainZigInt(a, since); }
-            if (IsIntegerLiteral(a)) { return CertainZigInt(b, since); }
-            if (CertainZigInt(a, since) is not var (aSigned, aBits) || CertainZigInt(b, since) is not var (bSigned, bBits)) { return null; }
-            if (aSigned == bSigned) { return (aSigned, System.Math.Max(aBits, bBits)); }
-            var (signedBits, unsignedBits) = aSigned ? (aBits, bBits) : (bBits, aBits);
-            return signedBits > unsignedBits ? (true, signedBits) : null;
-        }
-        switch (it.Content)
-        {
-            case Zig.Grouped g: return CertainZigInt(g.Arg1, since);
-            case Zig.Add a: return Peer(a.Arg0, a.Arg2);
-            case Zig.Sub a: return Peer(a.Arg0, a.Arg2);
-            case Zig.Mul a: return Peer(a.Arg0, a.Arg2);
-            case Zig.AddWrap a: return Peer(a.Arg0, a.Arg2);
-            case Zig.SubWrap a: return Peer(a.Arg0, a.Arg2);
-            case Zig.MulWrap a: return Peer(a.Arg0, a.Arg2);
-            case Zig.BitAnd a: return Peer(a.Arg0, a.Arg2);
-            case Zig.BitOr a: return Peer(a.Arg0, a.Arg2);
-            case Zig.BitXor a: return Peer(a.Arg0, a.Arg2);
-            case Zig.Ident id:
-            {
-                // A PARAMETER's type is spelled; a local's may be inferred from an expression whose lowered type is C's
-                // (`const tz = @ctz(x);` is a zig `u4` but a C# `int`), so a local is not certain.
-                if (_symbols.Resolve(Tok(id.Arg0)) is not { Kind: SymKind.Param } s || s.IsConstexpr
-                    || _comptimeVars.ContainsKey(s) || RuntimeInt(s.Type) is not { } p) { return null; }
-                return (p.Signed, _valueBits.TryGetValue(s, out var bits) ? bits : p.Bytes * 8);
-            }
-            case Zig.Index ix:
-            {
-                var read = LoweringOf(it, since);
-                if (read is ComptimeFold || _ir.ConstEval(read) is not null || RuntimeInt(read.Type) is not { } p) { return null; }
-                return (p.Signed, DeclaredElemBitsOfValue(ix.Arg0) ?? p.Bytes * 8);
-            }
-            case Zig.Field:
-            {
-                var read = LoweringOf(it, since);
-                if (read is ComptimeFold || _ir.ConstEval(read) is not null || RuntimeInt(read.Type) is not { Bytes: 8 } p)
-                {
-                    return null;
-                }
-                return (p.Signed, 64);
-            }
-            // A call whose return type spells its width (`std.mem.indexOfMax` returns a `usize`, task #167). A comptime-only
-            // call folds to its value, which zig coerces by value, so it is not certain.
-            case Zig.CallArgs:
-            {
-                var called = LoweringOf(it, since);
-                return called is Call { CalleeSym: { } callee } && _fnReturnBits.TryGetValue(callee, out var returnBits)
-                       && RuntimeInt(called.Type) is { } rp
-                    ? (rp.Signed, returnBits)
-                    : null;
-            }
-            case Zig.BuiltinCall { Arg2: not null } b when Tok(b.Arg0) == "@as" && Flatten(b.Arg2) is [var asType, _]:
-                return RuntimeInt(LowerType(asType)) is { } asPrim ? (asPrim.Signed, DeclaredBitsOfTypeArg(asType) ?? asPrim.Bytes * 8) : null;
-            default:
-                return null;
-        }
-    }
-
-    /// <summary>The check behind <see cref="RejectRuntimeSignedDivision"/>, for a binary or a compound <c>/=</c> /
-    /// <c>%=</c>: the peer type is the typed operand's (a literal yields to its peer, as in zig).</summary>
-    private void CheckZigDivision(BinOp op, CExpr left, CExpr right, CType? zigPeer = null)
-    {
-        if (_comptimeDepth > 0) { return; }
-        var peer = zigPeer?.Unqualified ?? (left is LitInt && right is not LitInt ? right.Type : left.Type).Unqualified;
-        var signedInt = peer is CType.Prim { Integer: true, Signed: true, IsComptimeInt: false };
-        var isFloat = (peer is CType.Prim { Integer: false } && peer != CType.Bool) || peer is CType.Float128Type;
-        if (!signedInt && !(op == BinOp.Mod && isFloat)) { return; }
-        bool Known(CExpr e) => e is ComptimeFold || _ir.ConstEval(e) is not null;
-        if (Known(left) && Known(right)) { return; }
-        throw new CompileException(op == BinOp.Div
-            ? $"zig: division with '{peer.Describe()}' operands: signed integers must use @divTrunc, @divFloor, or @divExact"
-            : $"zig: remainder division with '{peer.Describe()}' operands: signed integers and floats must use @rem or @mod");
-    }
-
-    /// <summary>Lower a binary op, synthesizing the result type the way the C# backend
-    /// will treat it: usual-arithmetic for arithmetic/bitwise, the promoted left type
-    /// for a shift (operands promote independently), and <c>int</c> for a relational /
-    /// boolean (the backend renders those as an integer-valued <c>(CBool)(…)</c>).</summary>
     /// <summary>The operands of <c>a and b</c> / <c>a or b</c>: the left as usual, the right under its own hoist buffer
     /// (<see cref="LowerArmIsolated"/>), since it runs only when the left does not decide the result.
     /// <paramref name="rightHoisted"/> is what the right side hoisted.</summary>
@@ -1384,6 +1240,10 @@ internal sealed partial class ZigLowering
         return (left, right);
     }
 
+    /// <summary>Lower a binary op. Arithmetic and bitwise operators over integers are of the type the operands meet at
+    /// (<see cref="PeerOf"/>) and a shift is of its left operand's; two untyped integers keep C's usual type, which carries
+    /// a <c>comptime_int</c>. A relational or boolean one is an <c>int</c> (the backend renders those as an integer-valued
+    /// <c>(CBool)(…)</c>).</summary>
     private CExpr Bin(BinOp op, Item l, Item r)
     {
         // `<comptime tag> == .member` (road-to-zig-std S5) — `@typeInfo(T).int.signedness == .unsigned`
@@ -1408,7 +1268,6 @@ internal sealed partial class ZigLowering
         // The right side of `and` / `or` runs only when the left does not decide the result, so what it hoists (the early
         // return of `a and (opt orelse return false)`) stays with it (task #203).
         var impureBeforeLeft = _hoistImpureSeen;
-        var since = _loweringCount;
         List<CStmt>? rightHoisted = null;
         var (left, right) = op is BinOp.LogAnd or BinOp.LogOr
             ? LowerShortCircuitOperands(l, r, out rightHoisted)
@@ -1460,9 +1319,19 @@ internal sealed partial class ZigLowering
         // pointer operand — so handle the pointer cases here, mirroring the C frontend's
         // `IrBuilder.BinaryType`. (Zig fixed arrays are values and don't decay in arithmetic, so
         // only `CType.Pointer` participates; you slice an array before pointer-walking it.)
-        RejectUnrepresentableComptimeOperand(op, l, r, left, right);
-        RejectIncompatiblePeerSignedness(op, l, r, left, right, since);
+        RejectOperands(op, l, left, r, right);
         if (TryFoldWideComptimeInt(op, l, r, left, right) is { } wide) { return wide; }
+        if (CompareIntegers(op, l, left, r, right) is { } compared) { return compared; }
+        if (op is BinOp.Shl or BinOp.Shr && IntegerTypeOf(left.Type) is { } shifted && !IsUntypedInteger(l, left))
+        {
+            return IntegerOp(op, left, right, shifted, wraps: op == BinOp.Shl);
+        }
+        var peer = PeerOf(l, left, r, right);
+        if (op is BinOp.Div or BinOp.Mod) { CheckZigDivision(op, left, right, peer); }
+        if (peer is { } t && op is BinOp.Add or BinOp.Sub or BinOp.Mul or BinOp.Div or BinOp.Mod or BinOp.BitAnd or BinOp.BitOr or BinOp.BitXor)
+        {
+            return IntegerOp(op, left, right, peer, wraps: false);
+        }
         var lPtr = left.Type.Unqualified is CType.Pointer;
         var rPtr = right.Type.Unqualified is CType.Pointer;
         var type = op switch
@@ -1512,15 +1381,7 @@ internal sealed partial class ZigLowering
     /// otherwise, <paramref name="ordinary"/>, holds it.</summary>
     private static CExpr? WideComptimeInt(System.Int128 value, CType ordinary)
     {
-        var fits = ordinary.Unqualified switch
-        {
-            CType.Prim { Integer: true, IsComptimeInt: true } => true,
-            CType.Prim { Integer: true, Bytes: var b and < 16, Signed: var sgn } => sgn
-                ? value >= -(System.Int128.One << (b * 8 - 1)) && value < (System.Int128.One << (b * 8 - 1))
-                : value >= 0 && value < (System.Int128.One << (b * 8)),
-            _ => true,
-        };
-        if (fits) { return null; }
+        if (ordinary.Unqualified is not CType.Prim { Integer: true, Bits: < 128 } type || type.Holds(value)) { return null; }
         var magnitude = System.Int128.Abs(value);
         CExpr lit = new LitInt(magnitude.ToString(CultureInfo.InvariantCulture), magnitude <= long.MaxValue ? (long)magnitude : null) { Type = CType.ComptimeInt };
         return value < 0 ? new Unary(UnOp.Neg, lit) { Type = CType.ComptimeInt } : lit;
@@ -1536,257 +1397,10 @@ internal sealed partial class ZigLowering
         return item.Content switch
         {
             Zig.IntLit => true,
-            Zig.Ident id => _symbols.Resolve(Tok(id.Arg0)) is { } sym && _comptimeIntLocals.Contains(sym),
+            Zig.Ident id => _symbols.Resolve(Tok(id.Arg0)) is { } sym && _comptimeIntConsts.Contains(sym),
             Zig.CallArgs => lowered is LitInt or ComptimeFold,
             _ => false,
         };
-    }
-
-    /// <summary>Reject, as zig does, a comptime-known operand its operator's type cannot hold (task #91): a literal shift
-    /// amount that does not fit <c>Log2Int</c> of the shifted operand (<c>~@as(u64, 0) &gt;&gt; 88</c>: "type 'u6' cannot represent
-    /// integer value '88'"), and an integer literal outside the range of its typed peer (<c>@intFromBool(b) * 10</c>: "type
-    /// 'u1' cannot represent integer value '10'"). Only a width dotcc knows from the source is checked, so a comptime_int
-    /// operand (unbounded) is never rejected.</summary>
-    private void RejectUnrepresentableComptimeOperand(BinOp op, Item l, Item r, CExpr left, CExpr right)
-    {
-        if (op is BinOp.Shl or BinOp.Shr)
-        {
-            // Only a LITERAL amount is checked: a typed one (std.math.rotl's `1 +% ~ar`, `ar: Log2Int(T)`) fits by
-            // construction, and dotcc folds its constant at the carrier's width rather than the declared one.
-            var amountItem = r;
-            while (amountItem.Content is Zig.Grouped ga) { amountItem = ga.Arg1; }
-            if (left.Type.Unqualified is not CType.Prim { Integer: true, IsComptimeInt: false } shifted
-                || amountItem.Content is not Zig.IntLit
-                || _ir.ConstEval(right) is not { } amount)
-            {
-                return;
-            }
-            // A literal / comptime-known left side is comptime_int unless the source spells its width (`@as(u64, 0)`).
-            var bits = DeclaredBitsOfValue(l) ?? (_ir.ConstEval(left) is null ? DeclaredBitsOfLowered(left) ?? shifted.Bytes * 8 : null);
-            if (bits is not { } width || width <= 0) { return; }
-            var log2 = width <= 1 ? 0 : 64 - System.Numerics.BitOperations.LeadingZeroCount((ulong)(width - 1));
-            if (amount < 0 || amount >= width)
-            {
-                throw new CompileException(
-                    $"zig: type 'u{log2}' cannot represent integer value '{amount}' (a shift of a {width}-bit operand takes an amount below {width})");
-            }
-            return;
-        }
-        if (op is not (BinOp.Add or BinOp.Sub or BinOp.Mul or BinOp.Div or BinOp.Mod or BinOp.BitAnd or BinOp.BitOr or BinOp.BitXor))
-        {
-            return;
-        }
-        foreach (var (literalItem, literal, peerItem, peer) in new[] { (r, right, l, left), (l, left, r, right) })
-        {
-            if (literalItem.Content is not Zig.IntLit || _ir.ConstEval128(literal) is not { } value
-                || peer.Type.Unqualified is not CType.Prim { Integer: true, IsComptimeInt: false } peerPrim
-                || DeclaredBitsOfValue(peerItem) is not { } peerBits || peerBits is <= 0 or > 64)
-            {
-                continue;
-            }
-            // `@intFromBool` is a `u1` and a `@clz` / `@ctz` / `@popCount` count a `Log2IntCeil(T)`, whatever carrier they lower to.
-            var signed = peerPrim.Signed && !(peerItem.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var peerTok }
-                                              && Tok(peerTok) is "@intFromBool" or "@clz" or "@ctz" or "@popCount");
-            var (min, max) = signed
-                ? (-(System.Int128.One << (peerBits - 1)), (System.Int128.One << (peerBits - 1)) - 1)
-                : (System.Int128.Zero, (System.Int128.One << peerBits) - 1);
-            if (value < min || value > max)
-            {
-                throw new CompileException(
-                    $"zig: type '{(signed ? "i" : "u")}{peerBits}' cannot represent integer value '{value}'");
-            }
-        }
-    }
-
-    /// <summary>Lower a Zig WRAPPING arithmetic operator (<c>+%</c>/<c>-%</c>/<c>*%</c>) —
-    /// two's-complement arithmetic that wraps at the OPERAND width. Zig has no integer promotion,
-    /// so the result type is the peer-resolved operand type (<see cref="PeerIntType"/>), and the
-    /// wrap happens at that width. The emitted C# runs in the project's default <c>unchecked</c>
-    /// context, where a narrowing cast truncates rather than throwing. For a sub-<c>int</c> peer
-    /// width (<c>byte</c>/<c>short</c>/…) C# would promote the operands to <c>int</c> and so NOT
-    /// wrap at the operand width — so a truncating <see cref="Cast"/> back to the peer type is
-    /// inserted (correct even when the result is then widened: <c>u8 +% u8</c> wraps at 8 bits
-    /// BEFORE any widening). At <c>int</c> and wider, native C# arithmetic already wraps at the
-    /// right width, so no cast is needed.</summary>
-    private CExpr WrapBin(BinOp op, Item l, Item r)
-    {
-        var left = LowerExpr(l);
-        var right = LowerExpr(r);
-        var t = PeerIntType(left, right);
-        CExpr inner = new Binary(op, left, right) { Type = t };
-        // An arbitrary-width unsigned operand (`u3`, std.math.rotl's `1 +% ~ar` with `ar: Log2Int(u8)`) wraps at ITS width,
-        // not its carrier's: 1 +% 6 is 7 in a u3 (task #97; it had been computed in C#'s int).
-        if ((DeclaredBitsOfValue(l) ?? DeclaredBitsOfValue(r)) is { } bits) { inner = MaskToBits(inner, t, bits); }
-        CExpr wrapped = t.SizeOf < 4 ? new Cast(t, inner) { Type = t } : inner;
-        // Both operands LITERALS (std.hash.XxHash3's `input.len *% XxHash64.prime_1` over a comptime length, task #179): the
-        // interpreter wraps at the type's width, so the result is a literal. Left as C# arithmetic, a constant product that
-        // overflows is CS0220 even in an unchecked program (C# checks constant expressions at compile time). Only a literal
-        // tree: a variable is no C# constant, and a call must still run (the interpreter would run it now, dropping its effects).
-        if (IsLiteralTree(wrapped) && _ir.EvalComptimeValue(wrapped) is IrModule.CtInt { Value: var folded } && folded >= 0 && folded <= ulong.MaxValue)
-        {
-            return IntegerLiteral(folded, t);
-        }
-        return wrapped;
-    }
-
-    /// <summary>Is <paramref name="e"/> built only from literals, casts and arithmetic over them, a C# constant expression?</summary>
-    private static bool IsLiteralTree(CExpr e) => e switch
-    {
-        LitInt => true,
-        Paren p => IsLiteralTree(p.Inner),
-        Cast c => IsLiteralTree(c.Operand),
-        Unary u => u.Op is UnOp.Neg or UnOp.BitNot or UnOp.Plus && IsLiteralTree(u.Operand),
-        Binary b => IsLiteralTree(b.Left) && IsLiteralTree(b.Right),
-        _ => false,
-    };
-
-    /// <summary><paramref name="value"/> reduced to its low <paramref name="bits"/> bits, for an unsigned
-    /// <paramref name="carrier"/> wider than that declared width (dotcc carries a <c>u3</c> in a byte); unchanged
-    /// otherwise.</summary>
-    private static CExpr MaskToBits(CExpr value, CType carrier, int bits)
-    {
-        if (carrier.Unqualified is not CType.Prim { Integer: true, Signed: false, Bytes: var bytes } || bits >= bytes * 8 || bits <= 0)
-        {
-            return value;
-        }
-        var mask = (1L << bits) - 1;
-        var maskLit = new LitInt(mask.ToString(System.Globalization.CultureInfo.InvariantCulture), mask) { Type = CType.Int };
-        return new Binary(BinOp.BitAnd, value, maskLit) { Type = CType.IntegerPromote(carrier) };
-    }
-
-    /// <summary>The fixed-width integer type a wrapping/saturating operator wraps (or saturates) at —
-    /// Zig's peer-resolved operand type. Valid Zig gives both operands one shared type; a bare integer
-    /// literal (a <c>comptime_int</c>, lowered to a <see cref="LitInt"/>) yields to its concrete-typed
-    /// peer. With both concrete the wider wins (they are equal in valid Zig; ties resolve to the left).
-    /// Two comptime literals have no fixed-width peer — Zig evaluates them at comptime (exact, then
-    /// coerced to the result location, erroring if it overflows), so dotcc just picks the wider integer
-    /// (a fit-checking comptime engine is out of scope; a non-fitting literal pair is already a Zig
-    /// error, never round-trippable code).</summary>
-    private static CType PeerIntType(CExpr left, CExpr right)
-    {
-        var lt = left.Type.Unqualified;
-        var rt = right.Type.Unqualified;
-        if (left is LitInt && right is not LitInt) return rt;
-        if (right is LitInt && left is not LitInt) return lt;
-        return lt.SizeOf >= rt.SizeOf ? lt : rt;
-    }
-
-    /// <summary>Lower a Zig SATURATING arithmetic operator (<c>+|</c>/<c>-|</c>/<c>*|</c>) to a
-    /// <c>ZigMath.Sat{Add,Sub,Mul}&lt;T&gt;</c> call (<see cref="DotCC.Libc.ZigMath"/>) that clamps
-    /// the true result to the operand type's range. Zig has no integer promotion, so the result
-    /// type is the peer-resolved operand type (<see cref="PeerIntType"/>); both operands are coerced
-    /// to it so C# infers the generic <c>T</c> and the runtime clamps at the right width. Unlike
-    /// wrapping (a truncating cast in the unchecked context), a clamp has no native C# operator, so
-    /// this routes through the spliced runtime.</summary>
-    private CExpr SatBin(string helper, Item l, Item r)
-    {
-        var left = LowerExpr(l);
-        var right = LowerExpr(r);
-        var t = PeerIntType(left, right);
-        GuardNo128Saturation(t);
-        if (TryFoldSaturating(helper, left, right, t, DeclaredBitsOfValue(l) ?? DeclaredBitsOfValue(r)) is { } folded) { return folded; }
-        var args = new List<CExpr> { CoerceToPeer(left, t), CoerceToPeer(right, t) };
-        return new Call($"ZigMath.{helper}", args) { Type = t };
-    }
-
-    /// <summary>Lower zig's saturating shift left (<c>a &lt;&lt;| n</c>) to <c>ZigMath.SatShl</c>. Unlike the other
-    /// saturating operators its operands are not peers: the result has the LEFT operand's type and the shift amount
-    /// keeps its own (zig takes any unsigned integer there).</summary>
-    private CExpr SatShl(Item l, Item r)
-    {
-        var left = LowerExpr(l);
-        var right = LowerExpr(r);
-        var t = left.Type.Unqualified;
-        GuardNo128Saturation(t);
-        if (TryFoldSaturating("SatShl", left, right, t, DeclaredBitsOfValue(l)) is { } folded) { return folded; }
-        if (left is LitInt)
-        {
-            throw new IrUnsupportedException(
-                "zig: the left operand of `<<|` must have a fixed-width integer type when the shift amount is not known at compile time");
-        }
-        return new Call("ZigMath.SatShl", new List<CExpr> { left, right }) { Type = t };
-    }
-
-    /// <summary>Fold a saturating op over two comptime-known operands (std.meta.FieldEnum's
-    /// <c>IntFittingRange(0, field_names.len -| 1)</c>, task #108): the exact result clamped to the peer type's range (its
-    /// declared width when the source spells one), or left unclamped when both are untyped literals, a comptime_int being
-    /// unbounded. Null when either operand is not comptime-known or the result leaves a <c>long</c>.</summary>
-    private CExpr? TryFoldSaturating(string helper, CExpr left, CExpr right, CType t, int? declaredBits)
-    {
-        if (_ir.ConstEval128(left) is not { } a || _ir.ConstEval128(right) is not { } b) { return null; }
-        System.Int128 v = helper switch
-        {
-            "SatAdd" => a + b,
-            "SatSub" => a - b,
-            // A value the lowering holds is at most 64 bits wide, so a shift below 60 is exact here; a larger one
-            // of a non-zero value is past every integer type's range.
-            "SatShl" => a == 0 || (b >= 0 && b < 60) ? a << (int)b : a > 0 ? System.Int128.MaxValue : System.Int128.MinValue,
-            _ => a * b,
-        };
-        if (!(left is LitInt && right is LitInt) && t.Unqualified is CType.Prim { Integer: true, Signed: var signed, Bytes: var bytes })
-        {
-            var (min, max) = IntRange(signed, declaredBits is { } db and > 0 ? db : bytes * 8);
-            v = System.Int128.Clamp(v, min, max);
-        }
-        if (v < long.MinValue || v > long.MaxValue) { return null; }
-        var value = (long)v;
-        var literal = new LitInt(value.ToString(System.Globalization.CultureInfo.InvariantCulture), value)
-        {
-            Type = value is >= int.MinValue and <= int.MaxValue ? CType.Int : CType.Long,
-        };
-        // A narrow type's literal renders through a cast (a `u8` result is `(byte)255`, not an unsuffixed-uint `255u`).
-        return literal.Type == t.Unqualified ? literal : new Cast(t, literal) { Type = t };
-    }
-
-    /// <summary>Reject a saturating op (<c>+|</c>/<c>-|</c>/<c>*|</c>) at a 128-bit operand width.
-    /// <see cref="DotCC.Libc.ZigMath"/> clamps via an exact-in-128-bit accumulator, which a 16-byte
-    /// operand would itself overflow — so it can't honor the saturation contract there. Wrapping
-    /// (<c>+%</c>) and ordinary arithmetic on <c>i128</c>/<c>u128</c> are unaffected (native C#
-    /// <c>Int128</c>/<c>UInt128</c>). A documented V1 cut.</summary>
-    private static void GuardNo128Saturation(CType t)
-    {
-        if (t.Unqualified is CType.Prim { Integer: true, Bytes: >= 16 })
-        {
-            throw new IrUnsupportedException(
-                "saturating arithmetic (+|/-|/*|) on a 128-bit integer is not supported — the exact " +
-                "128-bit accumulator would itself overflow; use wrapping (+%) or clamp manually");
-        }
-    }
-
-    /// <summary>Coerce a wrapping/saturating operand to the peer integer type, skipping the cast when
-    /// it already has that type — so <c>i32 +| i32</c> emits <c>ZigMath.SatAdd(a, b)</c> with no
-    /// redundant casts, while <c>u8 +| 5</c> casts the literal so C# infers <c>byte</c>.</summary>
-    private static CExpr CoerceToPeer(CExpr e, CType t)
-        => e.Type.Unqualified.Equals(t) ? e
-            // An untyped float literal at an `f128` peer is rounded at 128 bits, not converted from a double (task #214).
-            : t is CType.Float128Type && RetypeFloatLiteralTree(e, t) is { } quad ? quad
-            : new Cast(t, e) { Type = t };
-
-    /// <summary>Lower a Zig SATURATING compound assignment (<c>x op|= y</c>). There is no native C#
-    /// saturating compound operator, so it desugars to <c>target = ZigMath.Sat…(target, y)</c> at the
-    /// LHS width. The lvalue is read on both sides; that is sound only when re-evaluating it has no
-    /// side effects, so a non-repeatable target (an index/deref reached through a call) is a clear
-    /// deferred error rather than a silent double-eval.</summary>
-    private CStmt SatCompoundAssign(Item targetItem, string helper, Item valueItem)
-        => RejectConstStore(targetItem) ?? new ExprStmt(SatCompoundAssignExpr(targetItem, helper, valueItem));
-
-    /// <summary>The <c>Assign</c> CExpr for a saturating compound assignment <c>x op|= y</c>
-    /// (<c>x = ZigMath.Sat…(x, y)</c>) — the core shared by the statement form (wrapped in an
-    /// <see cref="ExprStmt"/>) and the <c>while (…) : (i +|= 1)</c> continue-expression.</summary>
-    private CExpr SatCompoundAssignExpr(Item targetItem, string helper, Item valueItem)
-    {
-        var target = LowerExpr(targetItem);
-        if (!IsRepeatableLValue(target))
-        {
-            throw new IrUnsupportedException(
-                "a saturating compound assignment (`x op|= y`) to a target with side effects is not " +
-                "supported yet — assign in two steps (`x = x op| y;`) with a simpler target");
-        }
-        GuardNo128Saturation(target.Type);
-        var value = LowerExprSink(valueItem, target.Type);
-        var call = new Call($"ZigMath.{helper}", new List<CExpr> { target, CoerceToPeer(value, target.Type) })
-            { Type = target.Type };
-        return new Assign(null, target, call) { Type = target.Type };
     }
 
     /// <summary>True when <paramref name="e"/> is an lvalue that can be re-evaluated without side
@@ -1838,30 +1452,6 @@ internal sealed partial class ZigLowering
             ? new Member(operand, info.TagFieldName, false) { Type = info.TagType, IsLValue = operand.IsLValue }
             : operand;
 
-    /// <summary>Lower a value-prefix unary op. <c>!x</c> yields an int (the backend
-    /// renders it 0/1); <c>-x</c>/<c>~x</c> take the integer-promoted operand type.</summary>
-    private CExpr Pre(UnOp op, Item operandItem)
-    {
-        var operand = LowerExpr(operandItem);
-        // `~x` of an unsigned integer keeps x's type, as zig has no integer promotion: `~@as(u8, 1)` is 254, not C#'s
-        // `int` -2, and a `u3` complement is masked to its three bits (std.math.rotl's `~ar`, task #97).
-        if (op == UnOp.BitNot && operand.Type.Unqualified is CType.Prim { Integer: true, Signed: false, Bytes: < 4 } narrow)
-        {
-            CExpr complement = new Unary(op, operand) { Type = CType.IntegerPromote(narrow) };
-            if ((DeclaredBitsOfValue(operandItem) ?? DeclaredBitsOfLowered(operand)) is { } bits) { complement = MaskToBits(complement, narrow, bits); }
-            return new Cast(narrow, complement) { Type = narrow };
-        }
-        var type = op == UnOp.LogNot ? CType.Int : CType.IntegerPromote(operand.Type);
-        // zig negates a comptime_int exactly, where the unsigned type of a literal past i64's range would wrap it:
-        // `-9223372036854775808` is the smallest i64.
-        if (op == UnOp.Neg && IsComptimeIntOperand(operandItem, operand) && _ir.ConstEval128(operand) is { } positive
-            && WideComptimeInt(-positive, type) is { } wide)
-        {
-            return wide;
-        }
-        return new Unary(op, operand) { Type = type };
-    }
-
     /// <summary>Peel redundant <see cref="Paren"/> wrappers to reach the inner expr
     /// (so `&(x)` still marks `x` AddressTaken). Mirrors <c>IrBuilder.Unparen</c>.</summary>
     private static CExpr Unparen(CExpr e) => e is Paren p ? Unparen(p.Inner) : e;
@@ -1902,7 +1492,7 @@ internal sealed partial class ZigLowering
     /// index) the expression is typed and allowed across the variadic boundary.</summary>
     private static bool IsComptimeUntypedNumeric(Item it) => it.Content switch
     {
-        Zig.IntLit or Zig.FloatLit => true,
+        Zig.IntLit or Zig.FloatLit or Zig.CharLit => true,
         Zig.Grouped g   => IsComptimeUntypedNumeric(g.Arg1),
         Zig.PreNeg p    => IsComptimeUntypedNumeric(p.Arg1),
         Zig.PreBitNot p => IsComptimeUntypedNumeric(p.Arg1),
@@ -1922,58 +1512,4 @@ internal sealed partial class ZigLowering
         Zig.ShlSat a => IsComptimeUntypedNumeric(a.Arg0) && IsComptimeUntypedNumeric(a.Arg2),
         _ => false,
     };
-
-    /// <summary>The range of a <paramref name="bits"/>-wide integer, as far as an <see cref="System.Int128"/> reaches: a 128-bit
-    /// type (or a u127) spans every value an Int128 holds on its side of zero, and a shift by 128 would wrap.</summary>
-    private static (System.Int128 Min, System.Int128 Max) IntRange(bool signed, int bits) => signed
-        ? bits >= 128 ? (System.Int128.MinValue, System.Int128.MaxValue)
-                      : (-(System.Int128.One << (bits - 1)), (System.Int128.One << (bits - 1)) - 1)
-        : (System.Int128.Zero, bits >= 127 ? System.Int128.MaxValue : (System.Int128.One << bits) - 1);
-
-    /// <summary>Reject, as zig does, a typed declaration whose untyped comptime integer initializer its type cannot hold
-    /// (task #112): <c>const s: u8 = 300;</c>, <c>-2</c>, <c>3 -| 5</c> (comptime_int arithmetic, so -2) are "type 'u8'
-    /// cannot represent integer value …". The initializer is evaluated as the comptime_int it is, before any narrowing
-    /// to the declared type; the range is the declared width the source spells (a <c>u3</c> holds 0 to 7).</summary>
-    private void RejectUnrepresentableInit(Item? typeItem, CType? declared, Item initExpr)
-    {
-        if (typeItem is null
-            || declared?.Unqualified is not CType.Prim { Integer: true, IsComptimeInt: false, Name: not "_Bool", Signed: var signed, Bytes: var bytes }
-            || !IsComptimeUntypedNumeric(initExpr))
-        {
-            return;
-        }
-        System.Int128? value;
-        using (EnterThrowawayHoist()) { value = _ir.ConstEval128(LowerExpr(initExpr)); }
-        if (value is not { } v) { return; }
-        var bits = DeclaredBitsOfTypeArg(typeItem) is { } db and > 0 ? db : bytes * 8;
-        var (min, max) = IntRange(signed, bits);
-        if (v < min || v > max)
-        {
-            throw new CompileException($"zig: type '{(signed ? "i" : "u")}{bits}' cannot represent integer value '{v}'");
-        }
-    }
-
-    /// <summary>Reject, as zig does, a RUNTIME integer coerced into a type that cannot hold all its values (task #165):
-    /// <c>fn f(x: u16) u8 { return x; }</c> and <c>const a: u8 = x;</c> are "expected type 'u8', found 'u16'", where dotcc
-    /// had truncated silently. zig coerces an integer only into a type whose range holds the source's: the same signedness
-    /// at least as wide, or an unsigned source into a strictly wider signed type. Checked only where both zig types are
-    /// certain: the value's (<see cref="CertainZigInt"/>, which gives none for a comptime-known value, whose coercion zig
-    /// decides by the value) and the sink's, a plain integer whose width the caller passes where it is spelled.</summary>
-    /// <param name="since">For a value that was lowered already, the <see cref="_loweringCount"/> before it.</param>
-    private void RejectIntegerNarrowing(Item valueItem, CType? sinkType, int? sinkBits, long since = NotLoweredYet)
-    {
-        if (sinkType?.Unqualified is not CType.Prim { Integer: true, IsComptimeInt: false, Name: not ("_Bool" or "char"), Signed: var dstSigned, Bytes: var dstBytes }
-            || CertainZigInt(valueItem, since) is not var (srcSigned, srcBits))
-        {
-            return;
-        }
-        var dstBits = sinkBits is { } sb and > 0 ? sb : dstBytes * 8;
-        var fits = srcSigned == dstSigned ? srcBits <= dstBits : !srcSigned && srcBits < dstBits;
-        if (!fits)
-        {
-            throw new CompileException(
-                $"zig: expected type '{(dstSigned ? "i" : "u")}{dstBits}', found '{(srcSigned ? "i" : "u")}{srcBits}'");
-        }
-    }
-
 }

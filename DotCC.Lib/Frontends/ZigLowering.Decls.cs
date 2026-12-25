@@ -24,13 +24,8 @@ internal sealed partial class ZigLowering
     {
         var declared = DeclareFnCore(nameTok, paramsItem, retType, body, errUnion, mangledName);
         if (IsInlineFnName(nameTok)) { _zigInlineFns.Add(declared.sym); }
-        // The raw parameter ASTs, so the body can give each parameter the width its type spelled, and the
-        // return width, so a call's result carries it.
+        // The raw parameter ASTs, so the body can give each pointer parameter the size class its type spelled.
         _fnParamInfos[declared.sym] = CollectParamInfos(paramsItem, out _);
-        if (!_genericFns.ContainsKey(declared.sym) && DeclaredBitsOfTypeArg(retType) is { } retBits)
-        {
-            _fnReturnBits[declared.sym] = retBits;
-        }
         return declared;
     }
 
@@ -487,7 +482,7 @@ internal sealed partial class ZigLowering
         // A named parameter keeps its own spelling, so the unnamed ones are given theirs after it.
         foreach (var named in paramSyms.Where(p => !p.Name.StartsWith(UnnamedParam, System.StringComparison.Ordinal))) { _symbols.Declare(named); }
         foreach (var unnamed in paramSyms.Where(p => p.Name.StartsWith(UnnamedParam, System.StringComparison.Ordinal))) { _symbols.DeclareUnnamed(unnamed); }
-        RecordParamBits(funcSym, paramSyms);
+        RecordParamPtrSizes(funcSym, paramSyms);
         var bodyState = CaptureBodyState();
         Block blk;
         try { blk = LowerBlock(body); }
@@ -535,18 +530,6 @@ internal sealed partial class ZigLowering
         foreach (var f in parts)
         {
             if (f.Default is { } preDefault) { _structFieldDecls[(name, f.Name)] = (f.Type, preDefault); }
-        }
-        // Each field's declared integer width (`value: u21`), which the lowered carrier type loses (task #121). Only a type
-        // SPELLED as an integer (`u21`, `i32`) is read, off the spelling: resolving any other field type here would lower it
-        // ahead of its turn (std.Io.Limit's `math.maxInt` before math's functions are declared).
-        foreach (var f in parts)
-        {
-            if (f.Type is { Content: Zig.Ident { Arg0: var bitsTok } }
-                && Tok(bitsTok) is var spelled && spelled.Length > 1 && spelled[0] is 'u' or 'i'
-                && int.TryParse(spelled.AsSpan(1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var declaredFieldBits))
-            {
-                _structFieldBits[(name, f.Name)] = declaredFieldBits;
-            }
         }
         foreach (var f in parts)
         {
@@ -629,12 +612,9 @@ internal sealed partial class ZigLowering
         {
             return new StructField(name, type, 1);
         }
-        if (layout == AggregateLayout.Packed && type.Unqualified is CType.Prim { Integer: true, Name: not "_Bool", Bytes: var bytes }
-            && DeclaredBitsOfTypeArg(typeAst) is { } bits && bits < bytes * 8)
-        {
-            return new StructField(name, type, bits);
-        }
-        return new StructField(name, type);
+        return layout == AggregateLayout.Packed && type.Unqualified is CType.Prim { Integer: true, FillsStorage: false, Bits: var bits }
+            ? new StructField(name, type, bits)
+            : new StructField(name, type);
     }
 
     /// <summary>Register an in-function <c>const P = struct { … };</c> (wall-plan W2) on the fly
@@ -719,14 +699,13 @@ internal sealed partial class ZigLowering
     private readonly Dictionary<string, List<System.Action>> _enclosingNames = new(System.StringComparer.Ordinal);
 
     /// <summary>The type aliases the body being lowered has declared so far (<see cref="_bodyTypeAliases"/>), each as a
-    /// <see cref="TypeSeed"/> of its current binding: its type, declared width and pointer size class.</summary>
+    /// <see cref="TypeSeed"/> of its current binding: its type and pointer size class.</summary>
     private IEnumerable<TypeSeed> BodyAliasSeeds()
     {
         foreach (var name in _bodyTypeAliases)
         {
             if (!_typeAliases.TryGetValue(name, out var type)) { continue; }
-            yield return new TypeSeed(name, type, _declaredIntBits.TryGetValue(name, out var bits) ? bits : null,
-                _declaredPtrSize.GetValueOrDefault(name));
+            yield return new TypeSeed(name, type, _declaredPtrSize.GetValueOrDefault(name));
         }
     }
 
@@ -1855,7 +1834,8 @@ internal sealed partial class ZigLowering
     /// literal <c>.{…}</c> — need that type to resolve, so they're dispatched here; every
     /// other expression ignores the sink and lowers via <see cref="LowerExpr"/> (the backend
     /// still coerces at the store). Used at each typed sink: a typed decl init, a
-    /// <c>return</c>, an assignment target, a switch case value, a struct-literal field.</summary>
+    /// <c>return</c>, an assignment target, a switch case value, a struct-literal field. An integer that the
+    /// sink cannot hold is refused here (<see cref="RejectIntegerNarrowing"/>).</summary>
     private CExpr LowerExprSink(Item expr, CType? sink)
     {
         // A labeled value-block in a hoistable sub-expression, result-located at the sink (task #178, see HoistLabeledValue).
@@ -1971,6 +1951,7 @@ internal sealed partial class ZigLowering
             case Zig.BuiltinCall { Arg2: not null } b:
             {
                 var builtinValue = LowerBuiltinCall(b, sink);
+                RejectIntegerNarrowing(expr, sink, builtinValue);
                 // `@as(*const [1]u8, &c)` at a `[]const u8` parameter (std.Io.Writer.printAsciiChar): a pointer to an
                 // array coerces to a slice of it, as the ordinary path below does. So does an array value
                 // (`@field(args, "0")` of a tuple holding a string literal, whose element type drops the NUL).
@@ -2011,7 +1992,7 @@ internal sealed partial class ZigLowering
                 if (thenPre.Count > 0 || elsePre.Count > 0)
                 {
                     return HoistedValueIf(ifCond, ifImpure, then, thenPre, otherwise, elsePre,
-                        HoistedResultType(sink, condType, new[] { then, otherwise }));
+                        HoistedResultType(sink, condType, (ie.Arg5, then), (ie.Arg8, otherwise)));
                 }
                 return new CondExpr(ifCond, then, otherwise) { Type = condType };
             }
@@ -2072,6 +2053,7 @@ internal sealed partial class ZigLowering
             default:
             {
                 var lowered = LowerExpr(expr);
+                RejectIntegerNarrowing(expr, sink, lowered);
                 // An array, a pointer to one, or a slice at a SIMD-vector sink is loaded (T5).
                 if (sink?.Unqualified is CType.Vector vectorSink && TryCoerceToVector(lowered, vectorSink) is { } loaded)
                 {
@@ -2473,11 +2455,10 @@ internal sealed partial class ZigLowering
                 {
                     throw new IrUnsupportedException("zig `@intFromEnum` expects an enum operand");
                 }
-                return new Cast(en.Underlying, enumOperand) { Type = en.Underlying };
+                var tagValue = new Cast(en.Underlying, enumOperand) { Type = en.Underlying };
+                return TagTypeOf(en) is CType.Prim tagType && tagType != en.Underlying ? Narrowed(tagValue, tagType, wraps: false) : tagValue;
             case "@intFromBool":
-                // `@intFromBool(b)` — a bool → its integer value (0 or 1). Zig types the result `u1`;
-                // dotcc yields an `int`-typed 0/1 (exactly like a bool comparison result), which then
-                // narrows to any integer sink the same way. The operand's lowered `_Bool` (CBool)
+                // `@intFromBool(b)`: a bool's integer value (0 or 1), a `u1`. The operand's lowered `_Bool` (CBool)
                 // carries a defined conversion to int, so the cast is valid C#. Used by `std.ascii`'s
                 // `toUpper`/`toLower` (`@as(u8, @intFromBool(isLower(c))) << 5`).
                 if (bargs.Count != 1)
@@ -2490,18 +2471,14 @@ internal sealed partial class ZigLowering
                 var settled = (boolOperand as ComptimeFold)?.Resolved ?? boolOperand;
                 if (settled is LitBool { Value: var settledBool })
                 {
-                    var bit = settledBool ? 1 : 0;
-                    return new LitInt(bit.ToString(System.Globalization.CultureInfo.InvariantCulture), bit) { Type = CType.Int };
+                    return IntegerLiteral(settledBool ? 1 : 0, CType.IntegerOf(1, signed: false));
                 }
                 // A runtime helper's result is a C# `bool` (the curated std.mem.eql's `ZigMem.Eql`), which has no cast to
                 // `int` as CBool has: pick 1 or 0 instead (`@intFromBool(std.mem.eql(u8, &a, &b))`, task #156's Blake3 check).
-                if (boolOperand is ZigMemCall)
-                {
-                    var one = new LitInt("1", 1) { Type = CType.Int };
-                    var zero = new LitInt("0", 0) { Type = CType.Int };
-                    return new CondExpr(boolOperand, one, zero) { Type = CType.Int };
-                }
-                return new Cast(CType.Int, boolOperand) { Type = CType.Int };
+                CExpr boolValue = boolOperand is ZigMemCall
+                    ? new CondExpr(boolOperand, IntLit(1), IntLit(0)) { Type = CType.Int }
+                    : new Cast(CType.Int, boolOperand) { Type = CType.Int };
+                return Narrowed(boolValue, CType.IntegerOf(1, signed: false), wraps: false);
             case "@sizeOf":
                 // `@sizeOf(T)` — the byte size as `usize`. Reuses the C `sizeof` IR (folded for a
                 // user aggregate via the layout model, else C#'s `sizeof(T)`).
@@ -2518,8 +2495,7 @@ internal sealed partial class ZigLowering
                 }
                 return new SizeOfExpr(sizedType) { Type = CType.ULong };
             case "@bitSizeOf":
-                // `@bitSizeOf(T)` — the width in BITS (road-to-zig-std S7), answered from the declared
-                // spelling so an arbitrary-width `u21` reports 21 and not the 32 it widened to.
+                // `@bitSizeOf(T)`: the width in BITS (road-to-zig-std S7).
                 return BitSizeOfBuiltin(bargs);
             case "@compileError":
                 // Reaching here means the branch survived comptime folding — which is exactly when zig
@@ -2739,16 +2715,14 @@ internal sealed partial class ZigLowering
                     throw new IrUnsupportedException($"zig `@bitReverse` expects (integer); got {bargs.Count} argument(s)");
                 }
                 var brvArg = LowerExpr(bargs[0]);
-                if (brvArg.Type.Unqualified is not CType.Prim { Integer: true, Bytes: var brvBytes })
+                if (IntegerTypeOf(brvArg.Type) is not { } brvType)
                 {
                     throw new IrUnsupportedException($"zig `@bitReverse` expects an integer; got {brvArg.Type.Describe()}");
                 }
-                var brvBits = DeclaredBitsOfArgument(bargs[0]) ?? brvBytes * 8;
-                return new Call("ZigMath.BitReverse", new List<CExpr>
-                {
-                    brvArg,
-                    new LitInt(brvBits.ToString(CultureInfo.InvariantCulture), brvBits) { Type = CType.Int },
-                }) { Type = brvArg.Type };
+                // The reversed bits of a signed value are the type's again: its top bit is the sign.
+                var brvBitsType = CType.UnsignedOf(brvType);
+                var reversed = new Call("ZigMath.BitReverse", new List<CExpr> { CoerceToPeer(brvArg, brvBitsType), IntLit(brvType.Bits) }) { Type = brvBitsType };
+                return brvType.Signed ? new Cast(brvType, reversed) { Type = brvType } : reversed;
             }
             // The float math builtins (std.math.sqrt's `@sqrt(x)`): System.Math for f64, System.MathF for f32, each
             // at the operand's own type. An untyped float literal operand is f64 unless the result has a float sink.
@@ -2788,11 +2762,10 @@ internal sealed partial class ZigLowering
                 if (_ir.ConstEval(absArg) is { } absConst && absConst != long.MinValue)
                 {
                     var magnitude = System.Math.Abs(absConst);
-                    var magnitudeType = absPrim.IsComptimeInt ? absArg.Type : UnsignedPeerInt(absArg.Type);
-                    return new LitInt(magnitude.ToString(CultureInfo.InvariantCulture), magnitude) { Type = magnitudeType };
+                    return IntegerLiteral(magnitude, absPrim.IsComptimeInt || IsUntypedInteger(bargs[0], absArg) ? absArg.Type : CType.UnsignedOf(absPrim));
                 }
-                var absU = UnsignedPeerInt(absArg.Type);
-                return new Cast(absU, new Call("ZigMath.Abs128", new List<CExpr> { absArg }) { Type = CType.UInt128 }) { Type = absU };
+                var absU = CType.UnsignedOf(absPrim);
+                return new Cast(absU, new Call("ZigMath.Abs128", new List<CExpr> { absArg }) { Type = CType.UInt128 }) { Type = absU, InRange = true };
             }
             case "@errorName":
                 // `@errorName(e)` → the error's name as `[]const u8` (real zig: `[:0]const u8`).
@@ -3033,239 +3006,6 @@ internal sealed partial class ZigLowering
         return new LitStr(segs) { Type = new CType.Array(CType.Char, byteLen) };
     }
 
-    /// <summary>Lower a two-operand Zig math builtin (<c>@min</c>/<c>@max</c>/<c>@rem</c>/<c>@divTrunc</c>/
-    /// <c>@mod</c>/<c>@divFloor</c>) to a <c>ZigMath.&lt;helper&gt;&lt;T&gt;</c> call
-    /// (<see cref="DotCC.Libc.ZigMath"/>). Zig has no integer promotion, so the result type is the
-    /// peer-resolved operand type (<see cref="PeerIntType"/>); both operands coerce to it so C# infers
-    /// the generic <c>T</c> and the op runs at the right width (evaluated once, as call arguments — no
-    /// double-eval). <c>@min</c>/<c>@max</c> are variadic in Zig; V1 handles the binary form and makes a
-    /// wider call a clear arity error.</summary>
-    private CExpr MathBin2(string helper, string zigName, IReadOnlyList<Item> bargs)
-    {
-        // `@min` / `@max` are variadic in zig, and a comptime-known result is a comptime value: `@Int(s,
-        // @max(8, info.int.bits))` (std.fmt.parseIntWithSign) needs its width during lowering.
-        if (zigName is "@min" or "@max" && bargs.Count >= 2)
-        {
-            var operands = bargs.Select(LowerExpr).ToList();
-            var values = new List<long>(operands.Count);
-            foreach (var o in operands) { if (_ir.ConstEval(o) is { } v) { values.Add(v); } }
-            var peer = operands.Skip(1).Aggregate(operands[0].Type, (acc, o) => PeerIntType(new DefaultLit { Type = acc }, o));
-            if (values.Count == operands.Count)
-            {
-                var r = zigName == "@max" ? values.Max() : values.Min();
-                return new LitInt(r.ToString(System.Globalization.CultureInfo.InvariantCulture), r) { Type = peer };
-            }
-            var acc = CoerceToPeer(operands[0], peer);
-            for (var i = 1; i < operands.Count; i++)
-            {
-                acc = new Call($"ZigMath.{helper}", new List<CExpr> { acc, CoerceToPeer(operands[i], peer) }) { Type = peer };
-            }
-            return acc;
-        }
-        if (bargs.Count != 2)
-        {
-            throw new IrUnsupportedException(
-                $"zig `{zigName}` expects (a, b); got {bargs.Count} argument(s)"
-                + (zigName is "@min" or "@max" ? " (variadic `@min`/`@max` beyond two operands is not lowered yet)" : ""));
-        }
-        var a = LowerExpr(bargs[0]);
-        var b = LowerExpr(bargs[1]);
-        var t = PeerIntType(a, b);
-        // Two compile-time constants fold, so a quotient can size an array (`*const [@divExact(@typeInfo(T).int
-        // .bits, 8)]u8` in std.mem.readInt): the same arithmetic ZigMath performs at runtime.
-        if (_ir.ConstEval(a) is { } av && _ir.ConstEval(b) is { } bv && bv != 0)
-        {
-            long? folded = helper switch
-            {
-                "DivTrunc" => av / bv,
-                "DivFloor" => (av / bv) - ((av % bv != 0) && ((av < 0) != (bv < 0)) ? 1 : 0),
-                "Rem" => av % bv,
-                "Mod" => ((av % bv) + bv) % bv,
-                _ => null,
-            };
-            if (folded is { } f) { return new LitInt(f.ToString(System.Globalization.CultureInfo.InvariantCulture), f) { Type = t }; }
-        }
-        return new Call($"ZigMath.{helper}", new List<CExpr> { CoerceToPeer(a, t), CoerceToPeer(b, t) }) { Type = t };
-    }
-
-    /// <summary>Lower a two-operand overflow-detecting builtin (<c>@addWithOverflow</c>/
-    /// <c>@subWithOverflow</c>/<c>@mulWithOverflow</c>) to a <c>ZigMath.&lt;helper&gt;&lt;T&gt;</c> call
-    /// (<see cref="DotCC.Libc.ZigMath"/>) returning Zig's <c>struct { T, u1 }</c> — modeled as a
-    /// <c>CType.Tuple([T, u8])</c> so it destructures / indexes through the existing tuple path. Both
-    /// operands coerce to the peer-resolved type (evaluated once, as call arguments). A 128-bit pair takes the
-    /// runtime's exact BigInteger overloads (task #214), since no primitive accumulator is wider.</summary>
-    private CExpr OverflowBin(string helper, string zigName, IReadOnlyList<Item> bargs)
-    {
-        if (bargs.Count != 2)
-        {
-            throw new IrUnsupportedException($"zig `{zigName}` expects (a, b); got {bargs.Count} argument(s)");
-        }
-        var a = LowerExpr(bargs[0]);
-        var b = LowerExpr(bargs[1]);
-        var t = PeerIntType(a, b);
-        return new Call($"ZigMath.{helper}", new List<CExpr> { CoerceToPeer(a, t), CoerceToPeer(b, t) })
-        {
-            Type = new CType.Tuple(new List<CType> { t, CType.UChar }),
-        };
-    }
-
-    /// <summary>Lower <c>@shlWithOverflow(value, shift)</c> — like <see cref="OverflowBin"/> but the
-    /// second operand is a shift COUNT (Zig's small <c>Log2(T)</c>), coerced to <c>int</c>, not
-    /// peer-resolved with the value. The result type is <c>struct { T, u1 }</c> over the value's type.</summary>
-    private CExpr OverflowShl(string zigName, IReadOnlyList<Item> bargs)
-    {
-        if (bargs.Count != 2)
-        {
-            throw new IrUnsupportedException($"zig `{zigName}` expects (value, shift); got {bargs.Count} argument(s)");
-        }
-        var value = LowerExpr(bargs[0]);
-        var t = value.Type.Unqualified;
-        if (t is not CType.Prim { Integer: true })
-        {
-            throw new IrUnsupportedException($"zig `{zigName}` expects an integer value operand, got {value.Type.Describe()}");
-        }
-        var shift = new Cast(CType.Int, LowerExpr(bargs[1])) { Type = CType.Int };
-        return new Call("ZigMath.ShlWithOverflow", new List<CExpr> { value, shift })
-        {
-            Type = new CType.Tuple(new List<CType> { t, CType.UChar }),
-        };
-    }
-
-    /// <summary>A bit-count builtin (<c>@popCount</c>/<c>@clz</c>/<c>@ctz</c>) → <c>ZigMath.&lt;helper&gt;</c>,
-    /// or its literal when the operand is compile-time-known and its type is a standard width. That fold is
-    /// what lets a comptime computation use one — <c>std.math.Log2Int</c>'s
-    /// <c>const log2_bits = 16 - @clz(bits - 1);</c> sizes the type it returns — and it counts in the same
-    /// width the runtime helper would, so the two can never disagree.
-    /// <para>That width is the operand's ZIG type (<see cref="ZigIntOperandType"/>), not its lowered one:
-    /// the IR types <c>bits - 1</c> on a <c>u16</c> with C's promotion to <c>int</c>, but zig has no
-    /// promotion — it is a <c>u16</c>, and <c>@clz</c> counts in 16 bits. The operand is narrowed back to
-    /// that type (a truncating cast, zig's own wrap-on-overflow in ReleaseFast) before counting, at comptime
-    /// and at runtime alike.</para></summary>
-    private CExpr FoldBitCount(string helper, Item argItem)
-    {
-        var arg = LowerExpr(argItem);
-        if (ZigIntOperandType(argItem) is CType.Prim { Integer: true } zt
-            && arg.Type?.Unqualified is CType.Prim { Integer: true } lt
-            && zt.SizeOf < lt.SizeOf)
-        {
-            arg = new Cast(zt, arg) { Type = zt };
-        }
-        // An arbitrary-width operand (`u5`, `u12`, carried in a byte / ushort) counts within its DECLARED width (task #101):
-        // `@clz(@as(u5, 5))` is 2, not the carrier's 5, and `@ctz` of a zero `u5` is 5, not 8.
-        var carrierBits = arg.Type?.Unqualified is CType.Prim { Integer: true, Bytes: var cb } ? cb * 8 : 0;
-        var declaredBits = DeclaredBitsOfArgument(argItem) is { } db && db > 0 && db < carrierBits ? db : carrierBits;
-        if (_ir.ConstEval(arg) is { } v
-            && arg.Type?.Unqualified is CType.Prim { Integer: true, Name: not "_Bool", Bytes: 1 or 2 or 4 or 8 } p)
-        {
-            var width = declaredBits > 0 ? declaredBits : p.Bytes * 8;
-            var bits = unchecked((ulong)v) & (width == 64 ? ulong.MaxValue : (1UL << width) - 1);
-            var n = helper switch
-            {
-                "PopCount" => System.Numerics.BitOperations.PopCount(bits),
-                "Clz"      => bits == 0 ? width : System.Numerics.BitOperations.LeadingZeroCount(bits) - (64 - width),
-                _          => bits == 0 ? width : System.Numerics.BitOperations.TrailingZeroCount(bits),
-            };
-            return new LitInt(n.ToString(System.Globalization.CultureInfo.InvariantCulture), n) { Type = CType.Int };
-        }
-        CExpr count = new Call("ZigMath." + helper, new List<CExpr> { arg }) { Type = CType.Int };
-        if (declaredBits < carrierBits)
-        {
-            var extra = carrierBits - declaredBits;
-            var declaredLit = new LitInt(declaredBits.ToString(System.Globalization.CultureInfo.InvariantCulture), declaredBits) { Type = CType.Int };
-            count = helper switch
-            {
-                "Clz" => new Binary(BinOp.Sub, count,
-                    new LitInt(extra.ToString(System.Globalization.CultureInfo.InvariantCulture), extra) { Type = CType.Int }) { Type = CType.Int },
-                "Ctz" => new Call("System.Math.Min", new List<CExpr> { count, declaredLit }) { Type = CType.Int },
-                _ => count,
-            };
-        }
-        return count;
-    }
-
-    /// <summary>The ZIG type of an integer operand expression, or null when it is an untyped
-    /// <c>comptime_int</c> (a literal, or arithmetic over literals) or a shape this does not follow. Zig has
-    /// no integer promotion: arithmetic takes its operands' peer type, with an untyped literal yielding to
-    /// the typed side — so <c>bits - 1</c> on a <c>u16</c> is a <c>u16</c>. A leaf is a name (its declared
-    /// symbol type, which for a comptime const is its annotation) or an <c>@as(T, …)</c>.</summary>
-    private CType? ZigIntOperandType(Item it)
-    {
-        switch (it.Content)
-        {
-            case Zig.Grouped g: return ZigIntOperandType(g.Arg1);
-            case Zig.Add a:     return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.Sub a:     return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.Mul a:     return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.AddWrap a: return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.SubWrap a: return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.MulWrap a: return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.DivOp a:   return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.ModOp a:   return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.BitAnd a:  return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.BitOr a:   return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.BitXor a:  return PeerZigType(a.Arg0, a.Arg2);
-            case Zig.Shl a:     return ZigIntOperandType(a.Arg0);   // a shift keeps its LEFT operand's type
-            case Zig.Shr a:     return ZigIntOperandType(a.Arg0);
-            case Zig.ShlSat a:  return ZigIntOperandType(a.Arg0);
-            case Zig.Ident id:  return _symbols.Resolve(Tok(id.Arg0))?.Type?.Unqualified;
-            // An element, field or pointee READ is its declared type, unpromoted (task #136: `(out[1] & 0xff) % 10` over a
-            // `[16]u16` is a `u16` remainder, and `(e[1] - '0') % 10` over a `[]const u8` a `u8` one, both legal in zig).
-            case Zig.Index or Zig.Field or Zig.Deref:
-            {
-                CExpr read;
-                using (EnterThrowawayHoist()) { read = LowerExpr(it); }
-                return read.Type?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false } readType ? readType : null;
-            }
-            case Zig.BuiltinCall { Arg2: not null } b when Tok(b.Arg0) == "@as" && Flatten(b.Arg2) is [var asType, _]:
-                return LowerType(asType).Unqualified;
-            // A call of a plain function has its declared return type (`score() + other()` over a `u16` and a `u8` is a
-            // `u16`, not C#'s promoted `int`, task #111). A generic one's result depends on its arguments: null.
-            case Zig.CallArgs { Arg2: not null } ca:   return CallReturnIntType(ca.Arg0);
-            case Zig.CallArgs { Arg2: null } cn: return CallReturnIntType(cn.Arg0);
-            default: return null;
-        }
-    }
-
-    /// <summary>The declared integer return type of a call's callee when it is a plain (non-generic) function named by an
-    /// identifier, or null.</summary>
-    private CType? CallReturnIntType(Item callee)
-        => callee.Content is Zig.Ident id
-           && _symbols.Resolve(Tok(id.Arg0)) is { Kind: SymKind.Func, Type: { } ft } fnSym && !_genericFns.ContainsKey(fnSym)
-           && ft.Unqualified is CType.Func { Return: var ret } && ret.Unqualified is CType.Prim { Integer: true }
-            ? ret.Unqualified
-            : null;
-
-    /// <summary>The peer type of two zig operands (<see cref="ZigIntOperandType"/>): an untyped side yields
-    /// to the typed one; two typed sides take the wider (they are equal in valid zig).</summary>
-    private CType? PeerZigType(Item l, Item r)
-    {
-        var lt = ZigIntOperandType(l);
-        var rt = ZigIntOperandType(r);
-        if (lt is null) { return rt; }
-        if (rt is null) { return lt; }
-        return lt.SizeOf >= rt.SizeOf ? lt : rt;
-    }
-
-    /// <summary>Validate + return the single integer argument of a bit-count builtin
-    /// (<c>@popCount</c>/<c>@clz</c>/<c>@ctz</c>) — a clear arity error otherwise.</summary>
-    private static Item BitCountArg(string zigName, IReadOnlyList<Item> bargs)
-        => bargs.Count == 1
-            ? bargs[0]
-            : throw new IrUnsupportedException($"zig `{zigName}` expects (integer); got {bargs.Count} argument(s)");
-
-    /// <summary>The unsigned peer of a signed integer <see cref="CType.Prim"/> (same byte width,
-    /// <c>Signed = false</c>) — for <c>@abs</c>, whose result type is <c>uN</c> for an <c>iN</c> operand.
-    /// An already-unsigned or non-integer type is returned unchanged.</summary>
-    private static CType UnsignedPeerInt(CType t) => t.Unqualified switch
-    {
-        CType.Prim { Integer: true, Signed: true, Bytes: 1 } => CType.UChar,
-        CType.Prim { Integer: true, Signed: true, Bytes: 2 } => CType.UShort,
-        CType.Prim { Integer: true, Signed: true, Bytes: 4 } => CType.UInt,
-        CType.Prim { Integer: true, Signed: true, Bytes: 8 } => CType.ULong,
-        CType.Prim { Integer: true, Signed: true, Bytes: 16 } => CType.UInt128,
-        _ => t,
-    };
-
     /// <summary>Lower a result-location cast builtin at its sink. Each is single-arg; the cast
     /// TARGET is the <paramref name="sink"/> (Zig infers it from the result location, unlike
     /// <c>@as(T, x)</c> which carries the type). Most map to the C <see cref="Cast"/> IR — the
@@ -3305,14 +3045,10 @@ internal sealed partial class ZigLowering
         {
             operand = new Cast(enumBase, operand) { Type = enumBase };
         }
-        // `@bitCast(self.toInt() | other.toInt())` (std.crypto.blake3's Flags.with, task #156): zig's operand is the `u8`
-        // its operands are, but the IR widens a narrow integer operation to C's `int`. zig requires equal sizes, so an
-        // integer operand wider than the destination is that promotion, narrowed back to the destination's size.
-        if (name == "@bitCast" && operand.Type.Unqualified is CType.Prim { Integer: true } bitOperand
-            && _ir.SizeOfConst(sink) is { } sinkBytes && sinkBytes < bitOperand.Bytes)
+        // Between two integers of one width a `@bitCast` is the conversion: the same bits, read with the other sign.
+        if (name == "@bitCast" && IntegerTypeOf(operand.Type) is not null && IntegerTypeOf(sink) is not null)
         {
-            var narrow = sinkBytes switch { 1 => CType.UChar, 2 => CType.UShort, 4 => CType.UInt, _ => (CType?)null };
-            if (narrow is not null) { operand = new Cast(narrow, operand) { Type = narrow }; }
+            return new Cast(sink, operand) { Type = sink };
         }
         // `@truncate(mem.nativeToLittle(Chunk, chunk))` into a `@Vector(16, u8)` (std.unicode.utf16LeToUtf8Impl, task #188):
         // a vector cast is lane by lane, which a C# cast between .NET vector types is not (CS0030).
@@ -3326,9 +3062,11 @@ internal sealed partial class ZigLowering
                 + toVector.Bits.ToString(System.Globalization.CultureInfo.InvariantCulture);
             return new Call(laneHelper, new List<CExpr> { operand, laneWitness }) { Type = sink };
         }
+        // `@truncate` keeps the low bits; of every other cast zig says that the value fits, and looks at one it knows.
+        if (name == "@intCast" && IntegerTypeOf(sink) is { } toInteger && _ir.ConstEval128(operand) is { } known) { RejectUnfit(toInteger, known); }
         return name == "@bitCast"
             ? new BitCast(sink, operand) { Type = sink }
-            : new Cast(sink, operand) { Type = sink };
+            : new Cast(sink, operand) { Type = sink, InRange = name != "@truncate" };
     }
 
 }

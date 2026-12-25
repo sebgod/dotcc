@@ -361,14 +361,8 @@ internal sealed partial class ZigLowering
         if (IsUnmodeledPrimitiveType(right) && TryTypeAliasRhs(left, out _)) { return false; }
         if (IsUnmodeledPrimitiveType(left) && TryTypeAliasRhs(right, out _)) { return false; }
         if (!TryTypeAliasRhs(left, out var lt)) { return null; }
-        var lb = DeclaredBitsOfTypeArg(left);
         if (!TryTypeAliasRhs(right, out var rt)) { return null; }
-        var rb = DeclaredBitsOfTypeArg(right);
-        // A side with no recorded width is its carrier's (an alias whose width was never tracked); comparing the raw null
-        // against `u64`'s 64 had made `DT == u64` false for `const DT = if (…) u64 else u128;`, silently (task #77).
-        static int? Carrier(CType t) => t.Unqualified is CType.Prim { Integer: true, Bytes: var bytes } ? bytes * 8 : null;
-        return lt.Unqualified.Equals(rt.Unqualified) && (lb ?? Carrier(lt)) == (rb ?? Carrier(rt))
-            && SamePointerKind(left, lt, right, rt);
+        return lt.Unqualified.Equals(rt.Unqualified) && SamePointerKind(left, lt, right, rt);
     }
 
     /// <summary>Do two types of one lowered shape agree in what a <see cref="CType"/> does not say about a pointer or an

@@ -24,7 +24,7 @@ namespace DotCC.Libc;
 /// </para>
 /// <para>
 /// <b>Design — exact-in-128-bit, then clamp.</b> Every integer type the Zig front-end produces is
-/// at most 64-bit (<c>usize</c>→<c>ulong</c>; arbitrary <c>iN</c>/<c>uN</c> are unsupported), so
+/// at most 64-bit (<c>usize</c>→<c>ulong</c>; a <c>u5</c> is carried in a <c>byte</c>, with its own width as an argument), so
 /// the true result of an add/sub/mul of two such operands always fits in a 128-bit accumulator
 /// (the largest case, <c>ulong * ulong</c>, is below <see cref="System.UInt128"/>'s max). So each
 /// operation widens both operands to <see cref="System.Int128"/> / <see cref="System.UInt128"/>,
@@ -161,6 +161,84 @@ public static class ZigMath
         => T.IsNegative(T.MinValue)
             ? OverflowSigned<T>(System.Int128.CreateTruncating(a) << shift)
             : OverflowUnsigned<T>(System.UInt128.CreateTruncating(a) << shift);
+
+    // ---- The saturating and overflow-detecting operators at a width of their own. zig's `u5` is carried in a `byte`,
+    // which clamps and overflows later than a `u5` does, so these take the width as `bits`. It is below 64 here, so an exact
+    // result always fits an Int128.
+
+    /// <summary><c>a +| b</c> on a type of <paramref name="bits"/> bits, carried in a <typeparamref name="T"/>.</summary>
+    public static T SatAdd<T>(T a, T b, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        => Clamped<T>(System.Int128.CreateTruncating(a) + System.Int128.CreateTruncating(b), bits);
+
+    /// <summary><c>a -| b</c> on a type of <paramref name="bits"/> bits, carried in a <typeparamref name="T"/>.</summary>
+    public static T SatSub<T>(T a, T b, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        => Clamped<T>(System.Int128.CreateTruncating(a) - System.Int128.CreateTruncating(b), bits);
+
+    /// <summary><c>a *| b</c> on a type of <paramref name="bits"/> bits, carried in a <typeparamref name="T"/>.</summary>
+    public static T SatMul<T>(T a, T b, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        => Clamped<T>(System.Int128.CreateTruncating(a) * System.Int128.CreateTruncating(b), bits);
+
+    /// <summary><c>a &lt;&lt;| n</c> on a type of <paramref name="bits"/> bits, carried in a <typeparamref name="T"/>.</summary>
+    public static T SatShl<T, TShift>(T a, TShift n, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        where TShift : System.Numerics.IBinaryInteger<TShift>
+        // Any non-zero value leaves the type when it is shifted by the type's width.
+        => T.IsZero(a) ? a : Clamped<T>(System.Int128.CreateTruncating(a) << System.Math.Min(int.CreateSaturating(n), bits), bits);
+
+    /// <summary><c>@addWithOverflow(a, b)</c> on a type of <paramref name="bits"/> bits.</summary>
+    public static (T, byte) AddWithOverflow<T>(T a, T b, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        => Wrapped<T>(System.Int128.CreateTruncating(a) + System.Int128.CreateTruncating(b), bits);
+
+    /// <summary><c>@subWithOverflow(a, b)</c> on a type of <paramref name="bits"/> bits.</summary>
+    public static (T, byte) SubWithOverflow<T>(T a, T b, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        => Wrapped<T>(System.Int128.CreateTruncating(a) - System.Int128.CreateTruncating(b), bits);
+
+    /// <summary><c>@mulWithOverflow(a, b)</c> on a type of <paramref name="bits"/> bits.</summary>
+    public static (T, byte) MulWithOverflow<T>(T a, T b, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        => Wrapped<T>(System.Int128.CreateTruncating(a) * System.Int128.CreateTruncating(b), bits);
+
+    /// <summary><c>@shlWithOverflow(a, shift)</c> on a type of <paramref name="bits"/> bits.</summary>
+    public static (T, byte) ShlWithOverflow<T>(T a, int shift, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        => Wrapped<T>(System.Int128.CreateTruncating(a) << shift, bits);
+
+    /// <summary>The range of an integer of <paramref name="bits"/> bits with the sign of <typeparamref name="T"/>.</summary>
+    private static (System.Int128 Min, System.Int128 Max) RangeOf<T>(int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        => T.IsNegative(T.MinValue)
+            ? (-(System.Int128.One << (bits - 1)), (System.Int128.One << (bits - 1)) - 1)
+            : (System.Int128.Zero, (System.Int128.One << bits) - 1);
+
+    /// <summary>An exact result, clamped to the range of <paramref name="bits"/> bits.</summary>
+    private static T Clamped<T>(System.Int128 exact, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+    {
+        var (min, max) = RangeOf<T>(bits);
+        return T.CreateTruncating(System.Int128.Clamp(exact, min, max));
+    }
+
+    /// <summary>An exact result, wrapped at <paramref name="bits"/> bits, and whether it had left their range.</summary>
+    private static (T, byte) Wrapped<T>(System.Int128 exact, int bits)
+        where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+    {
+        var (min, max) = RangeOf<T>(bits);
+        if (exact >= min && exact <= max) { return (T.CreateTruncating(exact), 0); }
+        var low = exact & ((System.Int128.One << bits) - 1);
+        return (T.CreateTruncating(low > max ? low - (System.Int128.One << bits) : low), 1);
+    }
+
+    /// <summary>The order of an <c>i128</c> and a <c>u128</c> by value, which no C# operator gives: negative, zero or
+    /// positive, as <c>CompareTo</c>.</summary>
+    public static int Compare(System.Int128 a, System.UInt128 b) => System.Int128.IsNegative(a) ? -1 : ((System.UInt128)a).CompareTo(b);
+
+    /// <summary>The order of a <c>u128</c> and an <c>i128</c> by value.</summary>
+    public static int Compare(System.UInt128 a, System.Int128 b) => -Compare(b, a);
 
     // ---- Zig math builtins (road-to-zig-std B3) — each maps to a BCL/generic-math primitive.
     // The Zig front-end coerces both operands to their peer integer type, so C# infers T and the

@@ -75,9 +75,9 @@ internal sealed partial class ZigLowering
                 if (thenPre.Count > 0 || elsePre.Count > 0)
                 {
                     return HoistedValueIf(ifCond, ifImpure, then, thenPre, otherwise, elsePre,
-                        HoistedResultType(null, then.Type, new[] { then, otherwise }));
+                        PeerOfArms((e.Arg5, then), (e.Arg8, otherwise)));
                 }
-                return new CondExpr(ifCond, then, otherwise) { Type = PeerSentinel(then.Type, otherwise.Type) };
+                return new CondExpr(ifCond, then, otherwise) { Type = PeerOfArms((e.Arg5, then), (e.Arg8, otherwise)) };
             }
             // Value-position captured `if` — `if (opt) |x| thenE else elseE` (S4a). The payload binds
             // `x` in the then-branch, so a pure ternary can't express it; it hoists (ANF) to a result

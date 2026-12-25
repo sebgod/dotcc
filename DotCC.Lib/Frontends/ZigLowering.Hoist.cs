@@ -147,27 +147,11 @@ internal sealed partial class ZigLowering
         }
     }
 
-    /// <summary>The type of the result temp of a value <c>if</c> / switch whose arms hoisted: an arithmetic
-    /// <paramref name="sink"/> when there is one, else the arithmetic peer of the arms (the ternary it replaces was typed
-    /// by C# the same way: <c>c ? 5 : someULong</c> is a <c>ulong</c>, and an <c>int</c> temp would not hold it). A
-    /// <c>bool</c> is not widened, and anything else keeps <paramref name="fallback"/>.</summary>
-    private static CType HoistedResultType(CType? sink, CType fallback, IEnumerable<CExpr> arms)
-    {
-        if (sink is { IsArithmetic: true } arithmeticSink && arithmeticSink.Unqualified != CType.Bool) { return arithmeticSink; }
-        CType? peer = null;
-        foreach (var arm in arms)
-        {
-            if (IsUnreachableCallExpr(arm)) { continue; }
-            if (peer is null) { peer = arm.Type; continue; }
-            if (peer.Unqualified is not CType.Prim p || arm.Type.Unqualified is not CType.Prim a || p == a
-                || p == CType.Bool || a == CType.Bool)
-            {
-                return sink is null ? arms.Aggregate(fallback, (type, a) => PeerSentinel(type, a.Type)) : fallback;
-            }
-            peer = CType.UsualArithmetic(peer, arm.Type);
-        }
-        return peer is { Unqualified: CType.Prim } ? peer : fallback;
-    }
+    /// <summary>The type of the result temp of a value <c>if</c> / switch whose arms hoisted: what its arms meet at when it
+    /// is not wanted at any type, and for a number the type that it is wanted at (an <c>int</c> temp would not hold
+    /// <c>c ? 5 : someULong</c>). A <c>bool</c>, and anything else, keeps <paramref name="fallback"/>.</summary>
+    private CType HoistedResultType(CType? sink, CType fallback, params IReadOnlyList<(Item Item, CExpr Value)> arms) =>
+        sink is null ? PeerOfArms(arms) : sink.IsArithmetic && sink.Unqualified != CType.Bool ? sink : fallback;
 
     /// <summary>A value <c>if</c> an arm of which hoisted statements (<see cref="LowerArmIsolated"/>): no longer a ternary,
     /// but a statement <c>if</c> hoisted ahead of the enclosing statement, each branch running its arm's statements and

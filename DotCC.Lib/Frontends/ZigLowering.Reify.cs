@@ -21,11 +21,8 @@ namespace DotCC.Frontends;
 /// reifiers.</para>
 ///
 /// <para><b>The exact-width rule carries over.</b> <c>@bitSizeOf</c> (431 uses, and the operand of
-/// most <c>@Int</c> calls: <c>@Int(.unsigned, @bitSizeOf(T))</c>) is answered from the SAME declared
-/// spelling <c>@typeInfo(T).int.bits</c> uses (<see cref="DeclaredBitsOfTypeArg"/>), because dotcc
-/// widens an arbitrary-width <c>uN</c> to the smallest standard width and the lowered type alone
-/// would answer 32 where zig says 21. Composing the two round-trips: <c>@Int(.unsigned,
-/// @bitSizeOf(u21))</c> is <c>u21</c> again, and the width rides the binding it is given.</para>
+/// most <c>@Int</c> calls: <c>@Int(.unsigned, @bitSizeOf(T))</c>) is the integer type's own width, as
+/// <c>@typeInfo(T).int.bits</c> is, so <c>@Int(.unsigned, @bitSizeOf(u21))</c> is <c>u21</c> again.</para>
 ///
 /// <para><b><c>@compileError</c> fires where it is REACHED, not where it is written.</b> That is not
 /// a dotcc leniency — it is what the language reference specifies: "this function, WHEN SEMANTICALLY
@@ -61,14 +58,6 @@ internal sealed partial class ZigLowering
     /// lowered (see <see cref="SetEvalBranchQuota"/>). Starts at the
     /// <see cref="IrModule.DefaultComptimeStepBudget"/> dotcc has always used.</summary>
     private long _evalStepBudget = IrModule.DefaultComptimeStepBudget;
-
-    /// <summary>The width each lowered <c>@Int(…)</c> SITE was constructed with, keyed by AST
-    /// reference like <see cref="_inlineStructNames"/>. dotcc widens <c>u21</c> to a 32-bit
-    /// <c>uint</c>, so the constructed <see cref="CType"/> no longer knows it was built with 21 —
-    /// this is how the width reaches <see cref="DeclaredBitsOfTypeArg"/> and therefore rides the
-    /// binding, exactly as a source SPELLING does (S5b). Recording it at the site also means the
-    /// width operand is evaluated once, not again per query.</summary>
-    private readonly Dictionary<Item, int> _reifiedIntBits = new(ReferenceEqualityComparer.Instance);
 
     // ---- @Int and the rest of the reification family ----------------------
 
@@ -246,7 +235,7 @@ internal sealed partial class ZigLowering
             }
             fields.Add(new ReifiedField(names[i], types[i], defaults[i]));
         }
-        return new TypeBodyResult(true, null, null, null, layout, fields);
+        return new TypeBodyResult(true, null, null, layout, fields);
     }
 
     /// <summary>Evaluate a type-returning body's <c>return @Enum(TagInt, mode, field_names, field_values);</c> (std.meta.FieldEnum,
@@ -276,8 +265,8 @@ internal sealed partial class ZigLowering
             if (!seenNames.Add(names[i])) { throw new CompileException($"zig: `@Enum`: duplicate enum field name '{names[i]}'"); }
             if (!seenValues.Add(values[i])) { throw new CompileException($"zig: `@Enum`: enum tag value {values[i]} already taken"); }
         }
-        return new TypeBodyResult(false, null, null, null,
-            Enum: new ReifiedEnum(tag, DeclaredBitsOfTypeArg(args[0]), names, values, nonExhaustive));
+        return new TypeBodyResult(false, null, null,
+            Enum: new ReifiedEnum(tag, names, values, nonExhaustive));
     }
 
     /// <summary><c>@Enum</c>'s mode: <c>.exhaustive</c> (false) or <c>.nonexhaustive</c> (true).</summary>
@@ -589,12 +578,8 @@ internal sealed partial class ZigLowering
         return cur;
     }
 
-    /// <summary>Lower <c>@Int(signedness, bits)</c> to the integer <see cref="CType"/> it names —
-    /// <c>@Int(.unsigned, 18)</c> is <c>u18</c>, so it goes through the SAME
-    /// <see cref="TryArbitraryWidthInt"/> widening a spelled <c>u18</c> does (there is one widening
-    /// rule in the front end, and this is it). The declared width is not lost: a binding records it
-    /// via <see cref="DeclaredBitsOfTypeArg"/>, so <c>@typeInfo(@Int(.unsigned, 21)).int.bits</c>
-    /// answers 21.</summary>
+    /// <summary>Lower <c>@Int(signedness, bits)</c> to the integer <see cref="CType"/> it names:
+    /// <c>@Int(.unsigned, 18)</c> is <c>u18</c> (<see cref="CType.IntegerOf"/>).</summary>
     /// <summary>Above zero while a type-returning call's TYPE argument lowers (a pure type computation, where a
     /// wider-than-128 integer may appear, see <see cref="IntBuiltinType"/>).</summary>
     private int _typeArgDepth;
@@ -609,20 +594,16 @@ internal sealed partial class ZigLowering
         }
         var signed = ComptimeSignedness(args[0]);
         var bits = ComptimeBitCount(args[1], "@Int");
-        _reifiedIntBits[call.Arg2] = bits;   // the width the site was built with — see _reifiedIntBits
-        var spelling = (signed ? "i" : "u") + bits.ToString(CultureInfo.InvariantCulture);
-        if (!TryArbitraryWidthInt(spelling, out var type))
+        // A WIDE integer built inside a type-returning body, or as a type-returning call's TYPE argument
+        // (`std.math.Log2Int(@Int(.unsigned, 384))` in std.Target's Feature.Set) is only a width for another type computation
+        // to read. A runtime value of one, outside such a body, stays loud.
+        if (bits < 1 || bits > 128 && _typeBodiesInProgress.Count == 0 && _typeArgDepth == 0)
         {
-            // A WIDE integer built inside a type-returning body, or as a type-returning call's TYPE argument
-            // (`std.math.Log2Int(@Int(.unsigned, 384))` in std.Target's Feature.Set) is only a width for another type computation
-            // to read: it is carried as 128 bits with its declared width recorded above, which is what
-            // `@typeInfo(T).int.bits` answers. A runtime value of one, outside such a body, stays loud.
-            if (bits > 128 && (_typeBodiesInProgress.Count > 0 || _typeArgDepth > 0)) { return signed ? CType.Int128 : CType.UInt128; }
             throw new IrUnsupportedException(
                 $"zig `@Int(.{(signed ? "signed" : "unsigned")}, {bits})`: dotcc models integer widths 1..128 "
-                + $"(`{spelling}` is outside that range; a wider one needs BigInteger)");
+                + $"(`{(signed ? "i" : "u")}{bits}` is outside that range; a wider one needs BigInteger)");
         }
-        return type;
+        return CType.IntegerOf(bits, signed);
     }
 
     /// <summary>Evaluate <c>@Int</c>'s first argument to a signedness. Two producers, matching how the
@@ -675,11 +656,7 @@ internal sealed partial class ZigLowering
     // ---- @bitSizeOf -------------------------------------------------------
 
     /// <summary>Lower <c>@bitSizeOf(T)</c> — zig's "bits this type occupies as a field of a packed
-    /// struct" — to a comptime literal. Answered from the type's DECLARED SPELLING first
-    /// (<see cref="DeclaredBitsOfTypeArg"/>, the S5b machinery that also travels with a
-    /// <c>comptime T: type</c> binding), because dotcc widens <c>u21</c> to a 32-bit <c>uint</c> and
-    /// the lowered type would answer 32 where zig says 21. Only when no spelling is available does it
-    /// fall back to the lowered type, and only for the kinds whose width is EXACTLY recoverable —
+    /// struct" — to a comptime literal, for the kinds whose width dotcc can state EXACTLY,
     /// which the measured operands are almost entirely made of (<c>usize</c> ×78, a
     /// <c>comptime T: type</c> ×69, integer aliases, and enums).
     ///
@@ -696,16 +673,10 @@ internal sealed partial class ZigLowering
         return new LitInt(bits.ToString(CultureInfo.InvariantCulture), bits) { Type = CType.Int };
     }
 
-    /// <summary>The zig bit width of a type ARGUMENT: its declared spelling when there is one, else
-    /// the exactly-recoverable width of the lowered type. Throws the fidelity cut when neither
-    /// answers — the same judgement <c>@typeInfo(T).int.bits</c> makes, and for the same reason: a
-    /// silently-32 answer where zig says 21 is the one outcome worth refusing.</summary>
+    /// <summary>The zig bit width of a type ARGUMENT, or the fidelity cut when dotcc cannot state it exactly.</summary>
     private int ZigBitWidth(Item typeAst)
     {
-        // Lower FIRST: a constructed type's width (an `@Int` site, a type-returning call) is recorded by
-        // the lowering itself, so asking before it would miss it and fall through to the widened width.
         var type = LowerType(typeAst);
-        if (DeclaredBitsOfTypeArg(typeAst) is { } declared) { return declared; }
         if (ExactBitWidth(type) is { } exact) { return exact; }
         throw new IrUnsupportedException(
             $"zig `@bitSizeOf({type.Describe()})`: only a scalar (integer, float, bool, void, pointer) or an "
@@ -720,16 +691,14 @@ internal sealed partial class ZigLowering
     /// returns null deliberately — see the cut in <see cref="ZigBitWidth"/>.</summary>
     private int? ExactBitWidth(CType type)
     {
-        var t = type.Unqualified;
-        if (t.Equals(CType.Bool)) { return 1; }
-        return t switch
+        return type.Unqualified switch
         {
             CType.VoidType => 0,
             // `void` as data (task #114's runtime `Unit`, std.array_hash_map's `Hash = void`) has no bits, as `void` has.
             CType.Named { Name: "Unit" } => 0,
             CType.Pointer => 64,
-            CType.Enum e => ExactBitWidth(e.Underlying),
-            CType.Prim p => p.Bytes * 8,
+            CType.Enum e => ExactBitWidth(TagTypeOf(e)),
+            CType.Prim p => p.Bits,
             CType.Named n => UniformStructBits(n.Name),
             _ => null,
         };
@@ -822,20 +791,8 @@ internal sealed partial class ZigLowering
     /// than the <c>@typeName</c> VALUE path (<see cref="ZigTypeSpelling"/>), which refuses an
     /// unspellable type because emitting a wrong name into the program would be a real defect: here the
     /// name is prose, and an approximate one beats losing the author's message. The source spelling
-    /// wins when there is one; a <c>comptime T: type</c> is named from its resolved type, honouring the
-    /// declared width so a <c>u21</c> instantiation says <c>u21</c> rather than the <c>u32</c> it
-    /// widened to (the <see cref="MangleTypeSeed"/> rule, for the same reason).</summary>
-    private string DiagnosticTypeName(Item typeAst)
-    {
-        if (ZigTypeSpelling(typeAst) is { } spelled) { return spelled; }
-        var type = LowerType(typeAst).Unqualified;
-        if (DeclaredBitsOfTypeArg(typeAst) is { } bits
-            && type is CType.Prim { Integer: true, Name: not "_Bool" } p)
-        {
-            return (p.Signed ? "i" : "u") + bits.ToString(CultureInfo.InvariantCulture);
-        }
-        return MangleType(type);
-    }
+    /// wins when there is one; a <c>comptime T: type</c> is named from its resolved type.</summary>
+    private string DiagnosticTypeName(Item typeAst) => ZigTypeSpelling(typeAst) ?? MangleType(LowerType(typeAst).Unqualified);
 
     /// <summary>Lower <c>@compileLog(…)</c>. Zig prints its arguments at compile time AND fails the
     /// build ("a compilation error is added to the build, pointing to the compile log statement", so

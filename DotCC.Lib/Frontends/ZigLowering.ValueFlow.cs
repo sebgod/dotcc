@@ -14,13 +14,11 @@ namespace DotCC.Frontends;
 internal sealed partial class ZigLowering
 {
     /// <summary>A result temp shared while a value-position <c>if</c>/<c>switch</c> is lowered as a
-    /// statement (Milestone Y, part 1). Every branch fills <see cref="Temp"/>; <see cref="ResultType"/>
-    /// is the sink when known, else fixed by the first branch's value type (so a sink-less
-    /// <c>const x = switch …</c> still types the temp).</summary>
-    private sealed class ValueTempTarget
+    /// statement (Milestone Y, part 1). Every branch fills <see cref="Temp"/>, whose type they supply when no sink gives
+    /// it.</summary>
+    private sealed class ValueTempTarget : SuppliedValue
     {
         public required Symbol Temp;
-        public CType? ResultType;
     }
     /// <summary>True when <paramref name="rhs"/> is a value-position <c>if</c>/<c>switch</c> EXPRESSION
     /// with a branch that needs STATEMENTS to produce its value — a labeled value-block branch
@@ -87,7 +85,7 @@ internal sealed partial class ZigLowering
     {
         var n = _blockLabelCounter++;
         var temp = _symbols.Declare(new Symbol { Name = "__vcf" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var rt = new ValueTempTarget { Temp = temp, ResultType = sink };
+        var rt = new ValueTempTarget { Temp = temp, Sink = sink };
         // The cond/subject is lowered before the branches (left-to-right C# argument evaluation), and
         // the first branch's FillValueTemp fixes rt.ResultType so a sink-less switch/if still types.
         CStmt filler = rhs.Content switch
@@ -103,6 +101,7 @@ internal sealed partial class ZigLowering
         var resultType = rt.ResultType
             ?? throw new IrUnsupportedException("a value-position `if`/`switch` must yield a value in every branch");
         temp.Type = resultType;
+        if (rt.IsUntyped) { _untypedTemps.Add(temp); }
         return new Seq(new List<CStmt>
         {
             // Default-initialized so C# definite-assignment is satisfied even though every real path
@@ -175,7 +174,7 @@ internal sealed partial class ZigLowering
         var n = _loopValueCounter++;
         var endLabel = "__lv" + n + "_end";
         var temp = _symbols.Declare(new Symbol { Name = "__lv" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var target = new LoopValueTarget { Temp = temp, EndLabel = endLabel, Label = label, Sink = sink, ResultType = sink };
+        var target = new LoopValueTarget { Temp = temp, EndLabel = endLabel, Label = label, Sink = sink };
 
         // Lower the loop with the value target active so a `break v` inside resolves to it. The cond /
         // iterable is lowered before the body (it can't `break`), so it never references the temp.
@@ -212,11 +211,11 @@ internal sealed partial class ZigLowering
         }
 
         // The `else` value supplies the result on NORMAL completion. A `break v` jumped to `endLabel`,
-        // skipping this. Sink it at the now-known result type (a `break` may have fixed it).
-        var elseSink = target.ResultType ?? target.Sink;
-        var elseVal = elseSink is { } sk ? LowerExprSink(elseItem, sk) : LowerExpr(elseItem);
-        target.ResultType = PeerSentinel(target.ResultType ?? elseVal.Type, elseVal.Type);
-        var resultType = target.ResultType;
+        // skipping this. A `break` may have fixed the type that a literal here takes.
+        var elseVal = target.Hint is { } sk ? LowerExprSink(elseItem, sk) : LowerExpr(elseItem);
+        target.Meet(elseVal.Type, IsUntypedNumber(elseItem, elseVal));
+        if (target.IsUntyped) { _untypedTemps.Add(temp); }
+        var resultType = target.ResultType ?? elseVal.Type;
         temp.Type = resultType;
 
         var stmts = new List<CStmt>
@@ -239,27 +238,27 @@ internal sealed partial class ZigLowering
         return e.Arg2;
     }
     /// <summary>An lvalue reference to a value-loop result temp at its (now-resolved) type.</summary>
-    private static VarRef LvRef(LoopValueTarget t) => new VarRef(t.Temp) { Type = t.ResultType!, IsLValue = true };
+    private static VarRef LvRef(LoopValueTarget t) => new VarRef(t.Temp) { Type = t.ResultType ?? t.Temp.Type, IsLValue = true };
     /// <summary>Lower a <c>break v</c> targeting <paramref name="target"/>: assign the value to the
     /// loop's result temp, then <c>goto</c> its end label (skipping the loop's <c>else</c>). A braced
     /// <see cref="Block"/> (not a brace-less <see cref="Seq"/>) so a conditional break (`if (c) break v;`)
     /// keeps both the assign and the goto guarded. (Milestone Y, part 2.)</summary>
     private CStmt BuildLoopBreakValue(LoopValueTarget target, Item valueItem)
     {
-        var value = (target.ResultType ?? target.Sink) is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
-        target.ResultType = PeerSentinel(target.ResultType ?? value.Type, value.Type);
+        var value = target.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
+        target.Meet(value.Type, IsUntypedNumber(valueItem, value));
         target.BreakUsed = true;
         return new Block(new List<CStmt>
         {
-            new ExprStmt(new Assign(null, LvRef(target), value) { Type = target.ResultType }),
+            new ExprStmt(new Assign(null, LvRef(target), value) { Type = target.ResultType ?? value.Type }),
             new Goto(target.EndLabel),
         });
     }
     /// <summary>Build the statement that fills a value-control-flow result temp from one branch's value
     /// (Milestone Y, part 1). A labeled value-block branch (<c>blk: { … break :blk v; }</c>) is
     /// temp-filled — its <c>break :blk v</c> assigns its own temp — and that temp copied into
-    /// <paramref name="rt"/>'s; any other expression is lowered at the running result type and assigned.
-    /// The first branch lowered fixes <see cref="ValueTempTarget.ResultType"/>.</summary>
+    /// <paramref name="rt"/>'s; any other expression is lowered at the type it can be told and assigned.
+    /// The first branch lowered fixes <see cref="SuppliedValue.ResultType"/>.</summary>
     private CStmt FillValueTemp(Item valueItem, ValueTempTarget rt)
     {
         // An `unreachable` prong (`error.CodepointTooLarge => unreachable` in std.unicode's utf16LeToUtf8Impl, task #188) has
@@ -268,27 +267,27 @@ internal sealed partial class ZigLowering
         // A value loop (`=> for (…) |m| { … break .other; } else .tuple,`, std's zig/Ast/Render.zig) fills its own temp.
         if (valueItem.Content is Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr)
         {
-            return LowerLoopValue(valueItem, rt.ResultType, loopTemp =>
+            return LowerLoopValue(valueItem, rt.Hint, loopTemp =>
             {
-                rt.ResultType = PeerSentinel(rt.ResultType ?? loopTemp.Type, loopTemp.Type);
-                return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(loopTemp) { Type = loopTemp.Type }) { Type = rt.ResultType });
+                rt.Meet(loopTemp.Type, _untypedTemps.Contains(loopTemp));
+                return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(loopTemp) { Type = loopTemp.Type }) { Type = rt.ResultType ?? loopTemp.Type });
             });
         }
         if (IsLabeledValue(valueItem))
         {
-            return LowerLabeledValue(valueItem, rt.ResultType, blkTemp =>
+            return LowerLabeledValue(valueItem, rt.Hint, blkTemp =>
             {
-                rt.ResultType = PeerSentinel(rt.ResultType ?? blkTemp.Type, blkTemp.Type);
-                return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(blkTemp) { Type = blkTemp.Type }) { Type = rt.ResultType });
+                rt.Meet(blkTemp.Type, _untypedTemps.Contains(blkTemp));
+                return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(blkTemp) { Type = blkTemp.Type }) { Type = rt.ResultType ?? blkTemp.Type });
             });
         }
-        var value = rt.ResultType is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
-        rt.ResultType = PeerSentinel(rt.ResultType ?? value.Type, value.Type);
-        return new ExprStmt(new Assign(null, RtRef(rt), value) { Type = rt.ResultType });
+        var value = rt.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
+        rt.Meet(value.Type, IsUntypedNumber(valueItem, value));
+        return new ExprStmt(new Assign(null, RtRef(rt), value) { Type = rt.ResultType ?? value.Type });
     }
     /// <summary>An lvalue reference to a value-control-flow result temp at its (now-resolved) type.
-    /// Only called after a branch has fixed <see cref="ValueTempTarget.ResultType"/>, so it is non-null.</summary>
-    private static VarRef RtRef(ValueTempTarget rt) => new VarRef(rt.Temp) { Type = rt.ResultType!, IsLValue = true };
+    /// Only called after a branch has fixed <see cref="SuppliedValue.ResultType"/>, so it is non-null.</summary>
+    private static VarRef RtRef(ValueTempTarget rt) => new VarRef(rt.Temp) { Type = rt.ResultType ?? rt.Temp.Type, IsLValue = true };
     /// <summary>Build the statement <c>switch</c> that fills a value-control-flow result temp — each
     /// prong assigns the temp (via <see cref="FillValueTemp"/>) then <c>break</c>s (Zig has no
     /// fall-through). Because it's a STATEMENT switch over a default-initialized temp, C#'s
@@ -311,7 +310,7 @@ internal sealed partial class ZigLowering
                 EnterComptimeProng(ctProng, ctPayload);
                 try
                 {
-                    rt.ResultType ??= CType.Int;
+                    if (rt.ResultType is null) { rt.Meet(CType.Int, untyped: true); }
                     return LowerBlock(ctBlock);
                 }
                 finally { ExitComptimeProng(); }

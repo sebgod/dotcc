@@ -386,22 +386,11 @@ internal sealed partial class ZigLowering
         return false;
     }
 
-    /// <summary>The width zig infers for an untyped enum's tag: the bits of its largest member value (members count up
-    /// from 0), 0 for a single member.</summary>
-    private int InferredTagBits(CType.Enum en)
-    {
-        var members = MembersOfEnum(en)?.Count ?? 0;
-        return members <= 1 ? 0 : 64 - System.Numerics.BitOperations.LeadingZeroCount((ulong)(members - 1));
-    }
-
-    /// <summary>The standard unsigned carrier for an inferred tag of <paramref name="bits"/> bits.</summary>
-    private static CType InferredTagCarrier(int bits) => bits switch
-    {
-        <= 8 => CType.UChar,
-        <= 16 => CType.UShort,
-        <= 32 => CType.UInt,
-        _ => CType.ULong,
-    };
+    /// <summary>The integer type of an enum's tag: the one it spells (<c>enum(u8) {…}</c>), else the one zig infers, which has
+    /// the fewest bits that hold its members (they count up from 0): a <c>u2</c> for four, a <c>u0</c> for one. C# carries
+    /// an inferred one in an <c>int</c>.</summary>
+    private CType TagTypeOf(CType.Enum en) => _enumsWithSpelledTag.Contains(en.Name) ? en.Underlying
+        : CType.IntegerOf(BitLength((ulong)System.Math.Max((MembersOfEnum(en)?.Count ?? 0) - 1, 0)), signed: false);
 
     /// <summary>Fold a comptime INDEX into a list of TYPES — the type-position counterpart of
     /// <see cref="TryFoldTypeInfoListValue"/> — plus the <c>tag_type</c> of an enum. Consulted from
@@ -416,11 +405,8 @@ internal sealed partial class ZigLowering
         {
             if (tinfo.Type.Unqualified is CType.Enum en)
             {
-                // A SPELLED tag (`enum(u8) {…}`) is the enum's own underlying type. An untyped enum's is zig's INFERRED
-                // one (std.enums.EnumIndexer's `@as(@typeInfo(E).@"enum".tag_type, …)`): the smallest unsigned int that
-                // holds its largest member, `u2` for four, in the smallest standard carrier, with that declared width
-                // riding along (InferredTagBits) so `@bitSizeOf` answers zig's 2, not the carrier's 8.
-                type = _enumsWithSpelledTag.Contains(en.Name) ? en.Underlying : InferredTagCarrier(InferredTagBits(en));
+                // std.enums.EnumIndexer's `@as(@typeInfo(E).@"enum".tag_type, …)`.
+                type = TagTypeOf(en);
                 return true;
             }
             // A tagged union's tag_type is its tag enum (the synthesized `U_Tag`, or the `union(E)` enum), task #142.

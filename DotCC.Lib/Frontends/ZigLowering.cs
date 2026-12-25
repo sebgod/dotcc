@@ -378,14 +378,13 @@ internal sealed partial class ZigLowering
     private readonly Dictionary<string, Item> _deferredTypeCalls = new(System.StringComparer.Ordinal);
 
     /// <summary>Evaluate the deferred top-level call <paramref name="name"/> as a type alias, on its first use
-    /// as a type: true (and the alias registered, with its declared width) when it denotes a type. Consumed
+    /// as a type: true (and the alias registered) when it denotes a type. Consumed
     /// either way, so a call that turns out to be a VALUE stays the lazy value const it already is.</summary>
     private bool TryDeferredTypeAlias(string name, out CType type)
     {
         type = CType.Int;
         if (!_deferredTypeCalls.Remove(name, out var rhs) || !TryTypeAliasRhs(rhs, out type)) { return false; }
         _typeAliases.BindAtFileScope(name, type);
-        SetDeclaredIntBits(name, DeclaredBitsOfTypeArg(rhs));
         SetDeclaredPtrSize(name, type.Unqualified is CType.Pointer ? PointerSizeOfTypeArg(rhs) : null);
         return true;
     }
@@ -487,6 +486,19 @@ internal sealed partial class ZigLowering
     /// <summary>The comptime-only functions of a lowering built without a module graph.</summary>
     private readonly Dictionary<Symbol, string> _ownComptimeReturnFns = new();
 
+    /// <summary>Functions that do with a runtime integer what zig allows only of one known at compile time, build-wide, with
+    /// the error of the first (<see cref="RejectAtRuntime"/>).</summary>
+    private Dictionary<Symbol, string> _runtimeErrors => _moduleGraph?.RuntimeErrors ?? _ownRuntimeErrors;
+
+    /// <summary>The runtime errors of a lowering built without a module graph.</summary>
+    private readonly Dictionary<Symbol, string> _ownRuntimeErrors = new();
+
+    /// <summary>Functions used as values, build-wide: a runtime call may reach them through a pointer.</summary>
+    private HashSet<Symbol> _functionValues => _moduleGraph?.FunctionValues ?? _ownFunctionValues;
+
+    /// <summary>The function values of a lowering built without a module graph.</summary>
+    private readonly HashSet<Symbol> _ownFunctionValues = new();
+
     /// <summary>Record that the function lowering now calls <paramref name="callee"/> at runtime (task #92).</summary>
     private void RecordRuntimeCall(Symbol callee)
     {
@@ -569,17 +581,14 @@ internal sealed partial class ZigLowering
     /// <summary>An enclosing labeled value-block (<c>blk: { … break :blk v; }</c>) being lowered
     /// (Milestone L, part 2). Each <c>break :blk v</c> assigns <c>v</c> to the block's result
     /// <see cref="Temp"/> and jumps to <see cref="EndLabel"/>; the surrounding statement then reads
-    /// the temp. <see cref="Sink"/> is the result-location hint (the annotated type / function
-    /// return / lvalue type) and <see cref="ResultType"/> is the resolved type — the sink if known,
-    /// else the first <c>break</c> value's type. A stack so nested labeled blocks resolve a
+    /// the temp. Its <see cref="SuppliedValue.Sink"/> is the result-location hint (the annotated type / function
+    /// return / lvalue type). A stack so nested labeled blocks resolve a
     /// <c>break :label</c> innermost-first.</summary>
-    private sealed class LabeledBlockTarget
+    private sealed class LabeledBlockTarget : SuppliedValue
     {
         public required string Label { get; init; }
         public required Symbol Temp { get; init; }
         public required string EndLabel { get; init; }
-        public CType? Sink { get; init; }
-        public CType? ResultType { get; set; }
     }
 
     /// <summary>Active labeled value-blocks, innermost on top — see <see cref="LabeledBlockTarget"/>.</summary>
@@ -638,16 +647,13 @@ internal sealed partial class ZigLowering
     /// (Milestone Y, part 2): a <c>break v</c> (unlabeled, innermost) or <c>break :lbl v</c> (matching
     /// <see cref="Label"/>) inside the body assigns <see cref="Temp"/> and jumps to
     /// <see cref="EndLabel"/> (skipping the <c>else</c> value, which supplies the result on normal
-    /// completion). <see cref="ResultType"/> is the sink when known, else fixed by the first
-    /// <c>break</c> value (or the <c>else</c> value). <see cref="BreakUsed"/> gates emitting the end
+    /// completion). <see cref="BreakUsed"/> gates emitting the end
     /// label (an else-only loop never jumps there — avoids a C# unreferenced-label warning).</summary>
-    private sealed class LoopValueTarget
+    private sealed class LoopValueTarget : SuppliedValue
     {
         public required Symbol Temp { get; init; }
         public required string EndLabel { get; init; }
         public string? Label { get; init; }
-        public CType? Sink { get; init; }
-        public CType? ResultType { get; set; }
         public bool BreakUsed { get; set; }
     }
 
@@ -1434,7 +1440,6 @@ internal sealed partial class ZigLowering
         _imports = Facts<string>();
         _moduleAliasPaths = Facts<Item>();
         _typeAliases = Facts<CType>();
-        _declaredIntBits = Facts<int>();
         _declaredPtrSize = Facts<string>();
         _declaredSentinel = Facts<ZigSentinel>();
         _errorSets = Facts<ErrorSetInfo>();
@@ -1883,6 +1888,7 @@ internal sealed partial class ZigLowering
                 fold.Resolved = _ir.ResolveComptimeFold(fold.Inner) ?? throw _ir.ComptimeFoldFailure(fold.Inner);
             }
             CheckComptimeReturnsAtRuntime(RuntimeRoots(), _ownRuntimeCalls, _ownComptimeReturnFns, _ownComptimeOnlyFns);
+            CheckComptimeReturnsAtRuntime(RuntimeRoots().Concat(_ownFunctionValues), _ownRuntimeCalls, _ownRuntimeErrors, _ownComptimeOnlyFns);
             _ir.Functions.RemoveAll(f => _ownComptimeOnlyFns.Contains(f.Sym) || HasComptimeOnlySignature(f.Sym));
         }
     }
@@ -2081,6 +2087,7 @@ internal sealed partial class ZigLowering
             ConstValue = folded ?? 0,
         });
         if (declared is null && init is LitStr) { _stringLiteralSyms.Add(sym); }
+        if (declared is null && folded is not null && IsUntypedItem(rhsItem)) { _comptimeIntConsts.Add(sym); }
         NoteComptimeFloatConst(sym, isConst, declared, init);
         // Every thread starts at the initial value: a non-zero one is set per thread.
         _ir.Globals.Add(new GlobalVar(sym, init) { PerThreadInit = threadLocal && !_ir.IsZeroInitializer(init) });

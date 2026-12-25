@@ -167,7 +167,7 @@ public sealed class ZigPrintPathTests
                 return check(2) + @as(u8, @intCast(w));
             }
             """, ("m.zig", "pub const Word = u21;\n"));
-        cs.ShouldContain("int max = 21;");   // the SPELLED width, although u21 lowers to uint
+        cs.ShouldContain("ushort max = 21;");   // the SPELLED width, although u21 lowers to uint; zig counts bits in a u16
         cs.ShouldContain("uint w = 8;");
     }
 }

@@ -98,7 +98,6 @@ internal sealed partial class ZigLowering
         _comptimeValues.Hide(name);
         _comptimeStrings.Hide(name);
         _typeAliases.Hide(name);
-        _declaredIntBits.Hide(name);
         _declaredPtrSize.Hide(name);
         _declaredSentinel.Hide(name);
 
@@ -109,7 +108,7 @@ internal sealed partial class ZigLowering
         }
         else if (list.Types is { } types)
         {
-            BindTypeAlias(new TypeSeed(name, types[k], null, Sentinel: list.TypeSentinels?[k]));
+            BindTypeAlias(new TypeSeed(name, types[k], Sentinel: list.TypeSentinels?[k]));
         }
         else if (list.Attrs is { } attrs)
         {

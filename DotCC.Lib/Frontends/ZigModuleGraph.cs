@@ -88,13 +88,8 @@ internal sealed class ZigImportScope
     /// its template and drains its instances), so a call from any module in the chain instantiates it.</summary>
     public Dictionary<Symbol, ZigLowering> GenericMethodOwners { get; } = new();
 
-    /// <summary>Each function's declared RETURN width (see ZigLowering's <c>_fnReturnBits</c>), shared: a generic
-    /// instantiated in its owner module (<c>std.math.cast(isize, v)</c>) is read from the caller's.</summary>
-    public Dictionary<Symbol, int> FnReturnBits { get; } = new();
-
-    /// <summary>Each struct field's declared integer width, by (struct IR name, field), shared: std.Io.Writer.printValue reads
-    /// a user struct's field (<c>@field(value, f_name)</c>) and asks its width (task #121).</summary>
-    public Dictionary<(string Struct, string Field), int> StructFieldBits { get; } = new();
+    /// <summary>The constants of every module that are untyped integers (see ZigLowering's <c>_comptimeIntConsts</c>).</summary>
+    public HashSet<Symbol> ComptimeIntConsts { get; } = new();
 
     /// <summary>Each struct field's attributes for <c>@typeInfo(T).@"struct".field_attrs</c>, by (struct IR name, field),
     /// shared: std.MultiArrayList reads a user struct's (task #108). <c>Align</c> is the spelled <c>align(N)</c> expression,
@@ -421,11 +416,22 @@ internal sealed class ZigModuleGraph
     /// non-inline one returning from a <c>comptime { }</c> block (task #92), one iterating a tuple (task #100).</summary>
     internal Dictionary<Symbol, string> ComptimeReturnFns { get; } = new();
 
+    /// <summary>Functions of the build that do with a runtime integer what zig allows only of one known at compile time, with
+    /// the error of the first: storing a <c>u16</c> in a <c>u8</c>.</summary>
+    internal Dictionary<Symbol, string> RuntimeErrors { get; } = new();
+
+    /// <summary>Functions of the build used as values: a runtime call may reach them through a pointer.</summary>
+    internal HashSet<Symbol> FunctionValues { get; } = new();
+
     /// <summary>zig's "function called at runtime cannot return value at comptime", once every body is lowered: see
-    /// <see cref="ZigLowering.CheckComptimeReturnsAtRuntime"/>, rooted at each root module's runtime roots.</summary>
+    /// <see cref="ZigLowering.CheckComptimeReturnsAtRuntime"/>, rooted at each root module's runtime roots. The
+    /// <see cref="RuntimeErrors"/> also at the functions a pointer may call.</summary>
     internal void CheckComptimeReturnsAtRuntime()
-        => ZigLowering.CheckComptimeReturnsAtRuntime(_roots.SelectMany(r => r.RuntimeRoots()), RuntimeCalls, ComptimeReturnFns,
-            ComptimeOnlyFns);
+    {
+        var roots = _roots.SelectMany(r => r.RuntimeRoots()).ToList();
+        ZigLowering.CheckComptimeReturnsAtRuntime(roots, RuntimeCalls, ComptimeReturnFns, ComptimeOnlyFns);
+        ZigLowering.CheckComptimeReturnsAtRuntime(roots.Concat(FunctionValues), RuntimeCalls, RuntimeErrors, ComptimeOnlyFns);
+    }
 
     /// <summary>Drain every lazy module's enqueued function bodies at TOP LEVEL, to a fixpoint. Lowering a
     /// body may reference more decls (in this or another module) or prepare a NEW module, so this loops

@@ -114,52 +114,36 @@ internal sealed partial class ZigLowering
     /// (re-entrancy-safe — see the class doc), so its <see cref="LowerFnBodyCore"/> runs in a clean
     /// between-functions state. Carries the per-instance runtime parameter list + the comptime VALUE and
     /// TYPE seeds resolved at the call site, so the body lowers against the concrete signature.</summary>
-    /// <summary>One resolved <c>comptime T: type</c> argument: the parameter name, the type it
-    /// resolved to, and — when the source SPELLED an integer width — that declared width. The width
-    /// travels with the seed because the lowered type cannot carry it: dotcc widens `uN`/`iN` to the
-    /// smallest standard width, so `u21` and `u32` are the same `CType`. See
-    /// <see cref="_declaredIntBits"/> for why this rides alongside the type rather than on it. A pointer's spelled size
-    /// class (<see cref="PointerSizeOfTypeArg"/>) travels the same way, in <c>PointerSize</c>, and a pointer, slice or
+    /// <summary>One resolved <c>comptime T: type</c> argument: the parameter name and the type it
+    /// resolved to. A pointer's spelled size class (<see cref="PointerSizeOfTypeArg"/>) travels alongside, since the lowered
+    /// type does not have it, in <c>PointerSize</c>, and a pointer, slice or
     /// array's spelled sentinel (<see cref="SentinelOfTypeArg"/>, task #213) in <c>Sentinel</c>.</summary>
-    private readonly record struct TypeSeed(string Name, CType Type, int? DeclaredBits, string? PointerSize = null,
-        ZigSentinel? Sentinel = null)
+    private readonly record struct TypeSeed(string Name, CType Type, string? PointerSize = null, ZigSentinel? Sentinel = null)
     {
-        /// <summary>The name, type and declared width: the three parts most seed sites read (the pointer size class is
+        /// <summary>The name and type: the parts most seed sites read (the pointer size class is
         /// read by name where it matters).</summary>
-        public void Deconstruct(out string name, out CType type, out int? declaredBits)
+        public void Deconstruct(out string name, out CType type)
         {
             name = Name;
             type = Type;
-            declaredBits = DeclaredBits;
         }
     }
 
-    /// <summary>One resolved comptime VALUE argument (<c>comptime f: u11</c> bound to 1600): the parameter name, its value,
-    /// its lowered type, and, when the parameter's type spelled an integer width, that declared width (task #163), which the
-    /// lowered type cannot carry for the reason <see cref="TypeSeed"/> gives. Converts from the (name, value, type) tuple most
-    /// sites build, where no width is known.</summary>
-    private readonly record struct ValueSeed(string Name, long Value, CType Type, int? DeclaredBits = null)
+    /// <summary>One resolved comptime VALUE argument (<c>comptime f: u11</c> bound to 1600): the parameter name, its value and
+    /// its type. Converts from the (name, value, type) tuple most sites build.</summary>
+    private readonly record struct ValueSeed(string Name, long Value, CType Type)
     {
-        /// <summary>The name, value and type: the three parts most seed sites read.</summary>
-        public void Deconstruct(out string name, out long value, out CType type)
-        {
-            name = Name;
-            value = Value;
-            type = Type;
-        }
-
-        /// <summary>A seed with no declared width, from the tuple a site builds.</summary>
+        /// <summary>A seed from the tuple a site builds.</summary>
         public static implicit operator ValueSeed((string Name, long Value, CType Type) seed) => new(seed.Name, seed.Value, seed.Type);
     }
 
-    /// <summary>Declare a comptime VALUE seed in the current scope: a symbol whose reads fold to the value, carrying the seed's
-    /// declared width (<see cref="_valueBits"/>), so `math.log2(f / 25)` over a <c>comptime f: u11</c> instantiates for
-    /// <c>u11</c> as zig's does (task #163).</summary>
+    /// <summary>Declare a comptime VALUE seed in the current scope: a symbol whose reads fold to the value at the seed's
+    /// type, so `math.log2(f / 25)` over a <c>comptime f: u11</c> instantiates for <c>u11</c> as zig's does (task
+    /// #163).</summary>
     private Symbol DeclareValueSeed(ValueSeed seed)
     {
         var sym = _symbols.Declare(new Symbol { Name = seed.Name, Kind = SymKind.Var, Type = seed.Type });
         _comptimeVars[sym] = (seed.Value, seed.Type);
-        RecordValueBits(sym, seed.DeclaredBits, null);
         return sym;
     }
 
@@ -445,8 +429,6 @@ internal sealed partial class ZigLowering
         var optionalSeeds = new List<(string name, bool hasValue, long value, CType inner)>();
         var stringSeeds = new List<(string name, LitStr value)>();
         var anytypeSeeds = new List<(string name, CType type)>();
-        var anytypeBits = new Dictionary<string, int>(System.StringComparer.Ordinal);
-        var anytypeTupleBits = new Dictionary<string, int?[]>(System.StringComparer.Ordinal);
         var anytypePtrSize = new Dictionary<string, string>(System.StringComparer.Ordinal);
         var fnSeeds = new List<(string name, ZigLowering owner, Symbol fn)>();
         var aggregateSeeds = new List<(string name, IrModule.ComptimeValue value, CType type)>();
@@ -480,11 +462,9 @@ internal sealed partial class ZigLowering
             switch (g.Params[i].Kind)
             {
                 case ParamKind.ComptimeType:
-                    // The declared width rides the seed: `f(u21)` and `f(u32)` resolve to the SAME
-                    // CType, so without it they would key one instance and share one `bits` answer.
-                    // So does a pointer's spelled size class (task #150): `*T` and `[*]T` lower to one CType.
+                    // A pointer's spelled size class rides the seed (task #150): `*T` and `[*]T` lower to one CType.
                     var fnSeedType = argScope.LowerType(argItems[i]).Unqualified;
-                    typeSeeds.Add(new TypeSeed(g.Params[i].Name, fnSeedType, argScope.DeclaredBitsOfTypeArg(argItems[i]),
+                    typeSeeds.Add(new TypeSeed(g.Params[i].Name, fnSeedType,
                                                fnSeedType is CType.Pointer ? argScope.PointerSizeOfTypeArg(argItems[i]) : null,
                                                fnSeedType is CType.Pointer or CType.Slice or CType.Array ? argScope.SentinelOfTypeArg(argItems[i]) : null));
                     break;
@@ -499,7 +479,7 @@ internal sealed partial class ZigLowering
                 // `comptime tables: anytype` fed `&Backend64_TablesFull` (std.fmt.float.binaryToDecimal, task #85): a pointer
                 // to a container TYPE is a comptime namespace, so the parameter binds as that type, like a `comptime T: type`.
                 case ParamKind.AnyType when argScope.TypePointerArg(argItems[i]) is { } pointedType:
-                    typeSeeds.Add(new TypeSeed(g.Params[i].Name, pointedType.Unqualified, null));
+                    typeSeeds.Add(new TypeSeed(g.Params[i].Name, pointedType.Unqualified));
                     typePointerArgs.Add(g.Params[i].Name);
                     break;
                 case ParamKind.AnyType when g.Params[i].Comptime && argScope.ComptimeTupleArg(argItems[i]) is { } tupleArg:
@@ -508,10 +488,6 @@ internal sealed partial class ZigLowering
                     break;
                 case ParamKind.AnyType:
                     anytypeSeeds.Add((g.Params[i].Name, argScope.InferArgType(argItems[i], Read(argItems[i]))));
-                    // The argument's declared width, where its value carries one (road-to-zig-std G3).
-                    if (argScope.DeclaredBitsOfArgument(argItems[i], Read(argItems[i])) is { } argBits) { anytypeBits[g.Params[i].Name] = argBits; }
-                    // A tuple literal's per-element widths (std.fmt's `.{42}`: `@field(args, "0")` is an `int`, 32 bits).
-                    if (argScope.TupleLiteralElemBits(argItems[i]) is { } tupleBits) { anytypeTupleBits[g.Params[i].Name] = tupleBits; }
                     // A pointer argument's spelled size class (task #119: std.Random.init's `pointer: anytype`).
                     if (argScope.PointerSizeOfValue(argItems[i]) is { } argPtrSize) { anytypePtrSize[g.Params[i].Name] = argPtrSize; }
                     break;
@@ -520,14 +496,11 @@ internal sealed partial class ZigLowering
 
         // Phase 2 — seed the resolved type args (shadow-saved), so a later parameter / return type that
         // references `T`, and a comptime VALUE param whose type is `T`, resolve while we lower them.
-        var typeShadows = new List<(string name, CType? prev, int? prevBits)>();
-        foreach (var (name, type, bits) in typeSeeds)
+        var typeShadows = new List<(string name, CType? prev)>();
+        foreach (var (name, type) in typeSeeds)
         {
-            typeShadows.Add((name,
-                             _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null,
-                             _declaredIntBits.TryGetValue(name, out var pb) ? pb : (int?)null));
+            typeShadows.Add((name, _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null));
             _typeAliases[name] = type;
-            SetDeclaredIntBits(name, bits);
         }
         // A pointer seed's size class too (task #150); a seed without one clears the name's, as the drain-time seeding does.
         var ptrSizeShadows = new List<(string name, string? prev, ZigSentinel? prevSentinel)>();
@@ -541,7 +514,6 @@ internal sealed partial class ZigLowering
         // return type or a later parameter) resolves through TypeOfBuiltin — the param is not yet an
         // in-scope symbol at signature-lowering time (it becomes one only in the instance body).
         var anytypeShadows = new List<(string name, CType? prev)>();
-        var anytypeBitShadows = new List<(string name, int? prev)>();
         var anytypePtrSizeShadows = new List<(string name, string? prev)>();
         foreach (var (name, type) in anytypeSeeds)
         {
@@ -549,8 +521,6 @@ internal sealed partial class ZigLowering
             if (anytypePtrSize.TryGetValue(name, out var aps)) { _anytypeSeedPtrSize[name] = aps; } else { _anytypeSeedPtrSize.Remove(name); }
             anytypeShadows.Add((name, _anytypeSeeds.TryGetValue(name, out var pv) ? pv : (CType?)null));
             _anytypeSeeds[name] = type;
-            anytypeBitShadows.Add((name, _anytypeSeedBits.TryGetValue(name, out var pb) ? pb : null));
-            if (anytypeBits.TryGetValue(name, out var ab)) { _anytypeSeedBits[name] = ab; } else { _anytypeSeedBits.Remove(name); }
         }
         Symbol instanceSym;
         try
@@ -677,8 +647,7 @@ internal sealed partial class ZigLowering
                         // A negative value can't spell a C# identifier segment, so encode the sign;
                         // long.MinValue has no positive `long`, so widen through Int128 for the magnitude.
                         mangleTokens.Add(v >= 0 ? v.ToString(inv) : "n" + (-(System.Int128)v).ToString(inv));
-                        valueSeeds.Add(new ValueSeed(g.Params[i].Name, v, LowerType(g.Params[i].TypeAst),
-                            DeclaredBitsOfTypeArg(g.Params[i].TypeAst)));
+                        valueSeeds.Add(new ValueSeed(g.Params[i].Name, v, LowerType(g.Params[i].TypeAst)));
                         break;
                     case ParamKind.AnyType when typePointerArgs.Contains(g.Params[i].Name):
                         mangleTokens.Add("tp" + MangleTypeSeed(typeSeeds.First(s => s.Name == g.Params[i].Name)));
@@ -699,15 +668,11 @@ internal sealed partial class ZigLowering
                         // A hybrid (wall-plan W5): its inferred type keys the specialization AND the
                         // argument is passed at runtime — so it contributes BOTH a mangle token and a
                         // runtime argument (unlike a comptime TYPE arg, which is compile-time-only).
-                        // A declared width other than the lowered type's own (`u21` in a `uint`) keys its own
-                        // instance, since `@typeInfo(@TypeOf(x)).int.bits` differs between them.
                         var anyType = _anytypeSeeds[g.Params[i].Name];
-                        // Likewise a pointer's size class (task #119): `.one` is the plain key, `[*]T` / `[*c]T` key their
+                        // A pointer's size class joins the key (task #119): `.one` is the plain key, `[*]T` / `[*c]T` key their
                         // own, and a pointer no spelling classifies keys apart from all three, so an instance that reads
                         // `@typeInfo(@TypeOf(p)).pointer.size` never answers for an argument of another class.
                         mangleTokens.Add(MangleType(anyType)
-                            + (anytypeBits.TryGetValue(g.Params[i].Name, out var mb) && anyType.Unqualified is CType.Prim { Integer: true } mp
-                               && mb != mp.Bytes * 8 ? "w" + mb.ToString(inv) : "")
                             + (anyType.Unqualified is CType.Pointer
                                ? anytypePtrSize.GetValueOrDefault(g.Params[i].Name) switch { "one" => "", "many" => "pm", "c" => "pc", _ => "pu" }
                                : ""));
@@ -831,9 +796,6 @@ internal sealed partial class ZigLowering
                         + "a vector only at compile time (the runtime array fallback is github.com/sebgod/dotcc/issues/127)");
                 }
                 _fnParamInfos[instanceSym] = g.Params;
-                if (DeclaredBitsOfTypeArg(g.RetType) is { } instRetBits) { _fnReturnBits[instanceSym] = instRetBits; }
-                if (anytypeBits.Count > 0) { _instanceAnytypeBits[instanceSym] = anytypeBits; }
-                if (anytypeTupleBits.Count > 0) { _instanceAnytypeTupleBits[instanceSym] = anytypeTupleBits; }
                 if (anytypePtrSize.Count > 0) { _instanceAnytypePtrSize[instanceSym] = anytypePtrSize; }
                 // A method instance's body re-enters its owner's seeds too, its own LAST so they win a clash.
                 if (ownerSeedsKey is { } osk && _reifiedSeeds.TryGetValue(osk, out var os))
@@ -851,9 +813,8 @@ internal sealed partial class ZigLowering
             // Restore the caller's type env — the seeds are re-applied per instance at drain time.
             for (var i = typeShadows.Count - 1; i >= 0; i--)
             {
-                var (name, prev, prevBits) = typeShadows[i];
+                var (name, prev) = typeShadows[i];
                 if (prev is { } p) { _typeAliases[name] = p; } else { _typeAliases.Remove(name); }
-                SetDeclaredIntBits(name, prevBits);
             }
             for (var i = ptrSizeShadows.Count - 1; i >= 0; i--)
             {
@@ -867,11 +828,6 @@ internal sealed partial class ZigLowering
             {
                 var (name, prev) = anytypeShadows[i];
                 if (prev is { } p) { _anytypeSeeds[name] = p; } else { _anytypeSeeds.Remove(name); }
-            }
-            for (var i = anytypeBitShadows.Count - 1; i >= 0; i--)
-            {
-                var (name, prev) = anytypeBitShadows[i];
-                if (prev is { } pb) { _anytypeSeedBits[name] = pb; } else { _anytypeSeedBits.Remove(name); }
             }
             for (var i = anytypePtrSizeShadows.Count - 1; i >= 0; i--)
             {
@@ -929,9 +885,7 @@ internal sealed partial class ZigLowering
     {
         read.Failure?.Throw();
         var lowered = read.Value ?? throw new System.InvalidOperationException("an argument read ahead has neither a value nor a failure");
-        // An arithmetic argument is its operands' peer type (`f / 25` over a `comptime f: u11` is a `u11`, task #163), which C's
-        // promotion widened to `int` in the lowered expression.
-        var type = (PeerTypeOfValue(argItem) ?? lowered.Type
+        var type = (lowered.Type
             ?? throw new IrUnsupportedException("zig `anytype` argument has no statically known type")).Unqualified;
         // A string literal is `*const [N:0]u8`: its logical length excludes the NUL its stored array carries, so
         // `input.len` in the callee is N (std.hash.XxHash32.hash(0, "hello") had read 6, silently, task #87).
@@ -940,9 +894,10 @@ internal sealed partial class ZigLowering
             : type;
     }
 
-    /// <summary>Each local <c>const</c> initialized by an untyped integer literal: a <c>comptime_int</c> in zig, lowered
-    /// on an <c>int</c> carrier (see <see cref="ComptimeIntAnytypeArg"/>).</summary>
-    private readonly HashSet<Symbol> _comptimeIntLocals = new();
+    /// <summary>Each <c>const</c> whose value is an untyped integer (<c>const n = 5 * 3;</c>): a <c>comptime_int</c> in zig,
+    /// lowered on an <c>int</c> carrier. It takes the type of what it meets (<see cref="IsUntypedInteger"/>), and an
+    /// <c>anytype</c> parameter binds its value (<see cref="ComptimeIntAnytypeArg"/>).</summary>
+    private HashSet<Symbol> _comptimeIntConsts => _shared.ComptimeIntConsts;
 
     /// <summary>The comptime_int VALUE of an <c>anytype</c> argument (a literal, an untyped const, or a
     /// comptime_int-typed expression) at full 128-bit width, or null for any other argument.
@@ -953,7 +908,7 @@ internal sealed partial class ZigLowering
         if (read.Value is not { } lowered) { return null; }
         while (lowered is Paren p) { lowered = p.Inner; }
         var untypedConst = argItem.Content is Zig.Ident { Arg0: var constTok } && _symbols.Resolve(Tok(constTok)) is { } constSym
-                           && _comptimeIntLocals.Contains(constSym);
+                           && _comptimeIntConsts.Contains(constSym);
         if (argItem.Content is not Zig.IntLit && !untypedConst && lowered.Type?.Unqualified is not CType.Prim { IsComptimeInt: true })
         {
             return null;
@@ -1205,8 +1160,7 @@ internal sealed partial class ZigLowering
         {
             CType.Prim { Name: "_Bool" } => "bool",
             CType.Prim { IsComptimeInt: true } => "comptime_int",   // not `i128`, which is another type
-            CType.Prim p when p.IsInteger => (p.Signed ? "i" : "u") + (p.Bytes * 8).ToString(CultureInfo.InvariantCulture),
-            CType.Prim p => "f" + (p.Bytes * 8).ToString(CultureInfo.InvariantCulture),
+            CType.Prim p => (p.IsInteger ? p.Signed ? "i" : "u" : "f") + p.Bits.ToString(CultureInfo.InvariantCulture),
             CType.VoidType => "void",
             CType.Named n => n.Name,
             CType.Enum e => e.Name,
@@ -1217,15 +1171,6 @@ internal sealed partial class ZigLowering
         };
     }
 
-    /// <summary>Mangle a resolved comptime-TYPE argument for the instance key, honouring the DECLARED
-    /// integer width when the source spelled one that the lowered type cannot represent. <see
-    /// cref="MangleType"/> keys an integer by its LOWERED width (<c>Bytes * 8</c>), so <c>u21</c> and
-    /// <c>u32</c> — both lowered to <c>uint</c> — would mangle identically and share one memoized
-    /// instance; whichever instantiated first would then dictate the other's
-    /// <c>@typeInfo(T).int.bits</c>. Keying by the declared width instead makes them distinct
-    /// instances, which is also what zig means (they ARE different types). Every STANDARD spelling
-    /// declares exactly its lowered width, so this is byte-identical to <see cref="MangleType"/>
-    /// there — no existing instance name changes.</summary>
     /// <summary>The mangled-name suffix of a spelled sentinel: <c>_s0</c> for <c>[:0]</c>, <c>_sn1</c> for a negative one,
     /// <c>_sx</c> for one that is not an integer; empty when there is none.</summary>
     private static string SentinelMangle(ZigSentinel? sentinel) => sentinel switch
@@ -1237,6 +1182,8 @@ internal sealed partial class ZigLowering
         _ => "",
     };
 
+    /// <summary>Mangle a resolved comptime-TYPE argument for the instance key: its type (<see cref="MangleType"/>), and what
+    /// its spelling says beyond that.</summary>
     private static string MangleTypeSeed(TypeSeed seed)
     {
         // A many-item or C pointer is a different type from the single-item pointer it lowers alike to (task #150); a
@@ -1250,12 +1197,6 @@ internal sealed partial class ZigLowering
         if (seed.Sentinel is { HasSentinel: true } && seed.Type.Unqualified is not CType.Slice { Sentinel: not null })
         {
             return MangleType(seed.Type) + SentinelMangle(seed.Sentinel);
-        }
-        if (seed.DeclaredBits is { } bits
-            && seed.Type.Unqualified is CType.Prim { Integer: true, Name: not "_Bool" } p
-            && bits != p.Bytes * 8)
-        {
-            return (p.Signed ? "i" : "u") + bits.ToString(CultureInfo.InvariantCulture);
         }
         return MangleType(seed.Type);
     }
@@ -1308,8 +1249,7 @@ internal sealed partial class ZigLowering
             && _symbols.Resolve(Tok(id.Arg0)) is { } sym
             && _typeReturningGenerics.TryGetValue(sym, out var info))
         {
-            type = EvalTypeReturningCall(sym, info, args, out var localBits);
-            RecordTypeCallBits(maybeCall, localBits);
+            type = EvalTypeReturningCall(sym, info, args);
             return true;
         }
         // A type-returning METHOD: named bare inside its container or one it encloses (hash_map's
@@ -1317,8 +1257,7 @@ internal sealed partial class ZigLowering
         if (TypeReturningMethodCallee(calleeItem) is { } methodSym
             && _typeReturningGenerics.TryGetValue(methodSym, out var methodInfo))
         {
-            type = EvalTypeReturningCall(methodSym, methodInfo, args, out var methodBits);
-            RecordTypeCallBits(maybeCall, methodBits);
+            type = EvalTypeReturningCall(methodSym, methodInfo, args);
             return true;
         }
         // A SIBLING in a lazy module that is not declared yet (hash_map.zig's `AutoHashMap` body calls
@@ -1329,8 +1268,7 @@ internal sealed partial class ZigLowering
             && ResolveExportedDecl(Tok(sid.Arg0)) is { Owner: var owner, Sym: var siblingSym }
             && owner._typeReturningGenerics.TryGetValue(siblingSym, out var siblingInfo))
         {
-            type = owner.EvalTypeReturningCall(siblingSym, siblingInfo, args, out var siblingBits, typeArgScope: this);
-            RecordTypeCallBits(maybeCall, siblingBits);
+            type = owner.EvalTypeReturningCall(siblingSym, siblingInfo, args, typeArgScope: this);
             return true;
         }
         // A type-returning method of a container ANOTHER module declares, reached through a type alias or a
@@ -1346,8 +1284,7 @@ internal sealed partial class ZigLowering
                     : foreignOwner.EnsureMethodDeclared(foreignContainer, Tok(foreignField.Arg2))) is { } foreignSym
             && foreignOwner._typeReturningGenerics.TryGetValue(foreignSym, out var foreignInfo))
         {
-            type = foreignOwner.EvalTypeReturningCall(foreignSym, foreignInfo, args, out var foreignBits, typeArgScope: this);
-            RecordTypeCallBits(maybeCall, foreignBits);
+            type = foreignOwner.EvalTypeReturningCall(foreignSym, foreignInfo, args, typeArgScope: this);
             return true;
         }
         // A MODULE-QUALIFIED callee (`array_list.Aligned(u8)`, `std.array_list.Aligned(u8)`) — the
@@ -1360,8 +1297,7 @@ internal sealed partial class ZigLowering
             && ResolveModulePath(fld.Arg0) is { Lowering: { } nav }
             && nav.TryEvalExportedTypeReturningCall(Tok(fld.Arg2), args, caller: this) is { } navResult)
         {
-            type = navResult.Type;
-            RecordTypeCallBits(maybeCall, navResult.Bits);
+            type = navResult;
             return true;
         }
         return false;
@@ -1465,7 +1401,7 @@ internal sealed partial class ZigLowering
     /// fall through to its own handling.
     /// <para>A non-type comptime argument (a <c>comptime n: usize</c> value) is read in the caller's
     /// scope too, so a caller-side named <c>const</c> folds like a literal.</para></summary>
-    internal (CType Type, int? Bits)? TryEvalExportedTypeReturningCall(string name, IReadOnlyList<Item> argItems, ZigLowering caller)
+    internal CType? TryEvalExportedTypeReturningCall(string name, IReadOnlyList<Item> argItems, ZigLowering caller)
     {
         // Through any re-export (`pub const AutoHashMap = hash_map.AutoHashMap;`): the template is
         // evaluated by the module that declares it.
@@ -1474,16 +1410,7 @@ internal sealed partial class ZigLowering
         {
             return null;
         }
-        var type = owner.EvalTypeReturningCall(sym, info, argItems, out var bits, typeArgScope: caller);
-        return (type, bits);
-    }
-
-    /// <summary>Record (or clear) the declared integer width a type-returning call site just resolved to
-    /// — see <see cref="_typeCallBits"/>. A struct result carries none; a delegating one carries its
-    /// returned type's (<c>fn U(comptime n: u16) type { return @Int(.unsigned, n); }</c>).</summary>
-    private void RecordTypeCallBits(Item callSite, int? bits)
-    {
-        if (bits is { } b) { _typeCallBits[callSite] = b; } else { _typeCallBits.Remove(callSite); }
+        return owner.EvalTypeReturningCall(sym, info, argItems, typeArgScope: caller);
     }
 
     /// <summary>Evaluate (or reuse) a type-returning generic at a use site (wall-plan W4): resolve each
@@ -1507,9 +1434,8 @@ internal sealed partial class ZigLowering
     /// (<c>fn Counter(comptime T: type, comptime start: T) type</c>; parameters bind LEFT TO RIGHT, as in
     /// zig).</para></summary>
     private CType EvalTypeReturningCall(Symbol templateSym, TypeReturningGenericInfo info,
-        IReadOnlyList<Item> argItems, out int? declaredBits, ZigLowering? typeArgScope = null)
+        IReadOnlyList<Item> argItems, ZigLowering? typeArgScope = null)
     {
-        declaredBits = null;
         // Whose type environment the comptime TYPE arguments are read in: this module's for an ordinary
         // local call, the CALLER's when the template was reached through the module graph (S4d) — the
         // arguments are spelled at the call site, so they resolve there.
@@ -1546,8 +1472,6 @@ internal sealed partial class ZigLowering
         {
             if (info.Params[i].Kind == ParamKind.ComptimeType)
             {
-                // The declared integer width is read in the CALLER's scope too — the argument is
-                // spelled there, so a caller-side alias for `u21` resolves to 21 the same way.
                 // A type ARGUMENT is a pure type computation (`Log2Int(@Int(.unsigned, 384))`): a wide integer
                 // may appear in it (see IntBuiltinType).
                 argScope._typeArgDepth++;
@@ -1555,7 +1479,7 @@ internal sealed partial class ZigLowering
                 {
                     // A pointer argument's spelled size class rides too (task #150: `Rev([*]const u8)` is `.many` inside).
                     var typeSeedType = argScope.LowerType(argItems[i]).Unqualified;
-                    typeSeeds.Add(new TypeSeed(info.Params[i].Name, typeSeedType, argScope.DeclaredBitsOfTypeArg(argItems[i]),
+                    typeSeeds.Add(new TypeSeed(info.Params[i].Name, typeSeedType,
                                                typeSeedType is CType.Pointer ? argScope.PointerSizeOfTypeArg(argItems[i]) : null,
                                                typeSeedType is CType.Pointer or CType.Slice or CType.Array ? argScope.SentinelOfTypeArg(argItems[i]) : null));
                 }
@@ -1573,14 +1497,11 @@ internal sealed partial class ZigLowering
         // type-alias locals `ProcessTypeReturningBody` binds append to the same shadow list, and the
         // outer `finally` restores the caller's environment however this returns (including the
         // memo hit).
-        var typeShadows = new List<(string name, CType? prev, int? prevBits)>();
-        foreach (var (name, type, bits) in typeSeeds)
+        var typeShadows = new List<(string name, CType? prev)>();
+        foreach (var (name, type) in typeSeeds)
         {
-            typeShadows.Add((name,
-                             _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null,
-                             _declaredIntBits.TryGetValue(name, out var pb) ? pb : (int?)null));
+            typeShadows.Add((name, _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null));
             _typeAliases[name] = type;
-            SetDeclaredIntBits(name, bits);
         }
         // A pointer seed's size class too (task #150); a seed without one clears the name's, as the drain-time seeding does.
         var ptrSizeShadows = new List<(string name, string? prev, ZigSentinel? prevSentinel)>();
@@ -1686,7 +1607,7 @@ internal sealed partial class ZigLowering
                     mangleTokens.Add(vv >= 0 ? vv.ToString(inv)
                         : IsUnsigned64(valueParamType) ? unchecked((ulong)vv).ToString(inv)
                         : "n" + (-(System.Int128)vv).ToString(inv));
-                    valueSeeds.Add(new ValueSeed(p.Name, vv, LowerType(p.TypeAst), DeclaredBitsOfTypeArg(p.TypeAst)));
+                    valueSeeds.Add(new ValueSeed(p.Name, vv, LowerType(p.TypeAst)));
                 }
             }
             // Module-qualified in an imported module: two modules may each declare a `fn Box(comptime T)`.
@@ -1697,11 +1618,7 @@ internal sealed partial class ZigLowering
             // Memoized — also short-circuits a self-referential field / recursive use, since the mapping is
             // installed BELOW before the fields are lowered. A DELEGATING instance (the W4 lift) memoizes
             // the type its body returned instead, under its own name.
-            if (_delegatedTypes.TryGetValue(mangled, out var delegated))
-            {
-                declaredBits = delegated.Bits;
-                return delegated.Type;
-            }
+            if (_delegatedTypes.TryGetValue(mangled, out var delegated)) { return delegated; }
             if (_containerTypes.TryGetValue(mangled, out var existing)) { return existing; }
             if (!_typeBodiesInProgress.Add(mangled))
             {
@@ -1775,13 +1692,12 @@ internal sealed partial class ZigLowering
                 if (bodyResult.Enum is { } reifiedEnum)
                 {
                     var enumType = RegisterReifiedEnum(mangled, reifiedEnum);
-                    _delegatedTypes[mangled] = (enumType, null);
+                    _delegatedTypes[mangled] = enumType;
                     return enumType;
                 }
                 if (!bodyResult.IsStruct && bodyResult.Delegated is { } delegatedType)
                 {
-                    _delegatedTypes[mangled] = (delegatedType, bodyResult.DelegatedBits);
-                    declaredBits = bodyResult.DelegatedBits;
+                    _delegatedTypes[mangled] = delegatedType;
                     return delegatedType;
                 }
                 var (fields, methods, consts, containers) = bodyResult.Fields is { } m
@@ -1805,12 +1721,11 @@ internal sealed partial class ZigLowering
                 // toFloat): its body lowers later (a deferred method, or a generic method's instance through
                 // _reifiedSeeds), so they ride along as extra type seeds.
                 var methodTypeSeeds = new List<TypeSeed>(typeSeeds);
-                foreach (var (localName, _, _) in typeShadows.Skip(paramTypeSeedCount))
+                foreach (var (localName, _) in typeShadows.Skip(paramTypeSeedCount))
                 {
                     if (_typeAliases.TryGetValue(localName, out var localType) && methodTypeSeeds.All(t => t.Name != localName))
                     {
-                        methodTypeSeeds.Add(new TypeSeed(localName, localType,
-                            _declaredIntBits.TryGetValue(localName, out var localBits) ? localBits : null));
+                        methodTypeSeeds.Add(new TypeSeed(localName, localType));
                     }
                 }
                 _reifiedSeeds[mangled] = (methodTypeSeeds, valueSeeds, optionalSeeds);
@@ -1933,9 +1848,8 @@ internal sealed partial class ZigLowering
             // alias `ProcessTypeReturningBody` appended, on every exit path — including the memo hit.
             for (var i = typeShadows.Count - 1; i >= 0; i--)
             {
-                var (name, prev, prevBits) = typeShadows[i];
+                var (name, prev) = typeShadows[i];
                 if (prev is { } p) { _typeAliases[name] = p; } else { _typeAliases.Remove(name); }
-                SetDeclaredIntBits(name, prevBits);
             }
             for (var i = ptrSizeShadows.Count - 1; i >= 0; i--)
             {
