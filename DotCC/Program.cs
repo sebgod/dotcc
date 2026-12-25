@@ -435,7 +435,9 @@ internal static class Program
         {
             try
             {
-                Compiler.Preprocess(inputPaths, Console.Out, includeDirs, defines, dialect);
+                // Not Console.Out, which flushes after every write: two per token took longer than the preprocessing.
+                using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), bufferSize: 64 * 1024);
+                Compiler.Preprocess(inputPaths, stdout, includeDirs, defines, dialect);
             }
             catch (CompileException ex)
             {
