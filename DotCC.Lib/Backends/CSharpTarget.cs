@@ -222,7 +222,8 @@ internal sealed class CSharpTarget : ITarget
     /// <summary>Map a C primitive (keyed on its canonical C name) to the C# type it
     /// lowers to. <c>char</c>→<c>byte</c> so <c>char*</c> arithmetic walks bytes;
     /// <c>_Bool</c>→<c>CBool</c> for C store-normalization; <c>long</c>/<c>long
-    /// long</c> are both 64-bit <c>long</c> (LP64).</summary>
+    /// long</c> are both 64-bit <c>long</c> (LP64). An integer of a width C# has no type of (zig's <c>u21</c>) is carried
+    /// in the C# integer of its size and sign (a <c>uint</c>).</summary>
     private static string RenderPrim(CType.Prim p) => p.Name switch
     {
         "_Bool" => "CBool",
@@ -246,6 +247,8 @@ internal sealed class CSharpTarget : ITarget
         "float" => "float",
         "double" => "double",
         "long double" => "double",
+        _ when p is { Integer: true, Bits: <= 128 } && CType.IntegerOf(p.Bytes * 8, p.Signed) is var carrier && carrier.Name != p.Name
+            => RenderPrim(carrier),
         _ => throw new IrUnsupportedException("C# target has no spelling for primitive " + p.Name),
     };
 

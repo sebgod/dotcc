@@ -108,6 +108,10 @@ public sealed record Assign(BinOp? CompoundOp, CExpr Target, CExpr Value) : CExp
     /// plain operator would, and the result back to the target's type (C11 6.5.16.2p3), so <c>i *= 1.5</c> multiplies in
     /// <c>double</c>. Null when the right operand already has the target's type (zig), which is then the type.</summary>
     public CType? OpType { get; init; }
+
+    /// <summary>The type the value is stored at. A variable's is its symbol's, which can be settled after this store was
+    /// built: several places supply the result temp of a zig block, and a later one may widen it.</summary>
+    public CType StoreType => Target is VarRef { Sym: { Kind: SymKind.Var } variable } ? variable.Type : Target.Type;
 }
 
 /// <summary>A function call by name (a named function or libc builtin).
@@ -134,8 +138,18 @@ public sealed record Call(string Callee, IReadOnlyList<CExpr> Args,
 public sealed record IndirectCall(CExpr Callee, IReadOnlyList<CExpr> Args,
     IReadOnlyList<CType>? ParamTypes = null) : CExpr;
 
-/// <summary>A cast (explicit or inserted by a coercion pass).</summary>
-public sealed record Cast(CType Target, CExpr Operand) : CExpr;
+/// <summary>A cast (explicit or inserted by a coercion pass). To an integer type it converts as C does: the value modulo
+/// 2^N for a type of N bits (<see cref="CType.Prim.Wrap"/>), also where a wider type carries it.</summary>
+public sealed record Cast(CType Target, CExpr Operand) : CExpr
+{
+    /// <summary>Whether the value is known to be one of <see cref="Target"/>'s, so the conversion has nothing to cut off
+    /// (zig's <c>@intCast</c>, or a sum that zig says does not overflow).</summary>
+    public bool InRange { get; init; }
+
+    /// <summary>Whether <see cref="Operand"/> is this very value, in the <c>int</c> that C# promotes a narrow type to: the
+    /// cast only gives it its own type back, and is not needed where C# would promote it again.</summary>
+    public bool UndoesPromotion { get; init; }
+}
 
 /// <summary>Zig <c>@bitCast(x)</c> — reinterpret the bit pattern of <paramref name="Operand"/>
 /// as <paramref name="Target"/> (same byte size; e.g. <c>f32</c>↔<c>u32</c>). Distinct from
