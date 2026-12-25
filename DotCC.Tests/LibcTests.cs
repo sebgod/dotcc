@@ -22,11 +22,11 @@ public sealed unsafe class LibcTests
 
     [Fact]
     public void strlen_counts_bytes_before_nul() =>
-        strlen(L("hello\0"u8)).ShouldBe(5);
+        strlen(L("hello\0"u8)).ShouldBe(5UL);
 
     [Fact]
     public void strlen_returns_zero_on_empty_string() =>
-        strlen(L("\0"u8)).ShouldBe(0);
+        strlen(L("\0"u8)).ShouldBe(0UL);
 
     [Fact]
     public void strcmp_returns_zero_on_equal_strings() =>
@@ -252,7 +252,7 @@ public sealed unsafe class LibcTests
         {
             sprintf(dst, L("hi %s\0"u8)).Arg(L("there\0"u8)).Done();
             // Verify by reading the NUL-terminated result back.
-            strlen(dst).ShouldBe(8); // "hi there"
+            strlen(dst).ShouldBe(8UL); // "hi there"
             strcmp(dst, L("hi there\0"u8)).ShouldBe(0);
         }
         finally { free(dst); }
@@ -304,7 +304,7 @@ public sealed unsafe class LibcTests
         try
         {
             sprintf(dst, L("%p\0"u8)).Arg(p).Done();
-            var got = System.Text.Encoding.ASCII.GetString(dst, strlen(dst));
+            var got = System.Text.Encoding.ASCII.GetString(dst, (int)strlen(dst));
             got.ShouldBe("0x" + ((ulong)p).ToString("x", System.Globalization.CultureInfo.InvariantCulture));
         }
         finally { free(dst); free(p); }
@@ -318,7 +318,7 @@ public sealed unsafe class LibcTests
         try
         {
             sprintf(dst, L("%p\0"u8)).Arg((void*)null).Done();
-            System.Text.Encoding.ASCII.GetString(dst, strlen(dst)).ShouldBe("(nil)");
+            System.Text.Encoding.ASCII.GetString(dst, (int)strlen(dst)).ShouldBe("(nil)");
         }
         finally { free(dst); }
     }

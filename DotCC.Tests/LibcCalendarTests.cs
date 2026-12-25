@@ -17,7 +17,7 @@ namespace DotCC.Tests;
 public sealed unsafe class LibcCalendarTests
 {
     private static string Cstr(byte* p) =>
-        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, strlen(p));
+        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, (int)strlen(p));
 
     [Fact]
     public void gmtime_epoch_zero_is_thursday_jan_1_1970()

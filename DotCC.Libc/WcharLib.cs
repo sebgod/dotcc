@@ -30,8 +30,8 @@ namespace DotCC.Libc;
 /// <see cref="PrintfBuilder"/>, and the scanf family shares <see cref="ScanfReader"/>,
 /// which reads a wide format and source as they stand. NOT provided: the explicit
 /// multibyte&lt;-&gt;wide conversion model (<c>mbrtowc</c> / <c>wcrtomb</c> /
-/// <c>mbstate_t</c>). dotcc maps C <c>size_t</c> to <c>ulong</c>; length-returning
-/// functions narrow to <c>int</c> to match <see cref="Libc.strlen"/>.
+/// <c>mbstate_t</c>). dotcc maps C <c>size_t</c> to <c>ulong</c>, but the wide length-returning
+/// functions still return <c>int</c> (unlike <see cref="Libc.strlen"/>).
 /// </remarks>
 public static unsafe partial class Libc
 {
@@ -510,7 +510,7 @@ public static unsafe partial class Libc
     public static ulong mbstowcs(char* dst, byte* src, ulong n)
     {
         string text;
-        try { text = StrictUtf8.GetString(src, strlen(src)); }
+        try { text = StrictUtf8.GetString(src, (int)strlen(src)); }
         catch (System.Text.DecoderFallbackException) { return ulong.MaxValue; }
         if (dst is null) { return (ulong)text.Length; }
         var stored = (int)Math.Min((ulong)text.Length, n);

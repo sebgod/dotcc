@@ -19,7 +19,7 @@ namespace DotCC.Tests;
 public sealed unsafe class LibcLocaleTests
 {
     private static string Cstr(byte* p) =>
-        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, strlen(p));
+        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, (int)strlen(p));
 
     private static byte* B(string s)
     {

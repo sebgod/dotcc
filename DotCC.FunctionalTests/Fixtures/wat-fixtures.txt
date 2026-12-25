@@ -238,6 +238,7 @@ string-char-escapes
 string-escape-quotes
 string-h-basic
 string-h-extended
+string-h-size-t
 string-high-byte-escapes
 string-init-parenthesized
 string-literal-L-collision

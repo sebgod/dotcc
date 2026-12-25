@@ -105,6 +105,6 @@ public sealed unsafe class LibcAddedSurfaceTests
         byte* buf = stackalloc byte[260];
         var r = tmpnam(buf);
         (r == buf).ShouldBeTrue();
-        strlen(buf).ShouldBeGreaterThan(0);
+        strlen(buf).ShouldBeGreaterThan(0UL);
     }
 }

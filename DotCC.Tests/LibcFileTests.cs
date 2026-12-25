@@ -25,7 +25,7 @@ public sealed unsafe class LibcFileTests
     private static void Free(byte* p) => Marshal.FreeCoTaskMem((nint)p);
 
     private static string Read(byte* p) =>
-        p == null ? "<null>" : System.Text.Encoding.UTF8.GetString(p, strlen(p));
+        p == null ? "<null>" : System.Text.Encoding.UTF8.GetString(p, (int)strlen(p));
 
     [Fact]
     public void fopen_missing_file_for_read_returns_null_and_sets_errno()

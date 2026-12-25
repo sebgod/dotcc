@@ -13,8 +13,8 @@ namespace DotCC.Libc;
 /// allocation, matching how real C code passes strings around.
 /// </summary>
 /// <remarks>
-/// dotcc maps C <c>size_t</c> length arguments to plain <c>int</c> (same as
-/// <see cref="Libc.strlen"/> returning <c>int</c>); portable code should cast.
+/// C <c>size_t</c> is <c>ulong</c> here, in what a function takes and in what it
+/// returns, so <c>strlen(s) - 4</c> wraps as it does in C.
 /// Per dotcc's reentrant-by-default rule (see C-SUPPORT.md), the tokenizer
 /// primitive is <see cref="strtok_r"/> (explicit <c>char**</c> save slot); the
 /// C89 stateful <see cref="strtok"/> is a thin <c>[ThreadStatic]</c> wrapper.
@@ -75,9 +75,9 @@ public static unsafe partial class Libc
     /// written (the classic C99 footgun, faithfully reproduced). Returns
     /// <paramref name="dst"/>.
     /// </summary>
-    public static byte* strncpy(byte* dst, byte* src, int n)
+    public static byte* strncpy(byte* dst, byte* src, ulong n)
     {
-        int i = 0;
+        ulong i = 0;
         for (; i < n && src[i] != 0; i++) { dst[i] = src[i]; }
         for (; i < n; i++) { dst[i] = 0; }
         return dst;
@@ -105,11 +105,11 @@ public static unsafe partial class Libc
     /// <paramref name="src"/> to <paramref name="dst"/>, then always write a
     /// terminating NUL. Returns <paramref name="dst"/>.
     /// </summary>
-    public static byte* strncat(byte* dst, byte* src, int n)
+    public static byte* strncat(byte* dst, byte* src, ulong n)
     {
         byte* p = dst;
         while (*p != 0) { p++; }
-        int i = 0;
+        ulong i = 0;
         for (; i < n && src[i] != 0; i++) { p[i] = src[i]; }
         p[i] = 0;
         return dst;
@@ -177,9 +177,9 @@ public static unsafe partial class Libc
     /// <paramref name="s"/> made up only of bytes that appear in
     /// <paramref name="accept"/>.
     /// </summary>
-    public static int strspn(byte* s, byte* accept)
+    public static ulong strspn(byte* s, byte* accept)
     {
-        int n = 0;
+        ulong n = 0;
         while (s[n] != 0 && InSet(accept, s[n])) { n++; }
         return n;
     }
@@ -189,9 +189,9 @@ public static unsafe partial class Libc
     /// <paramref name="s"/> made up of bytes that do <em>not</em> appear in
     /// <paramref name="reject"/>.
     /// </summary>
-    public static int strcspn(byte* s, byte* reject)
+    public static ulong strcspn(byte* s, byte* reject)
     {
-        int n = 0;
+        ulong n = 0;
         while (s[n] != 0 && !InSet(reject, s[n])) { n++; }
         return n;
     }
@@ -284,11 +284,11 @@ public static unsafe partial class Libc
     /// Returns the signed difference of the first differing pair (as
     /// <c>unsigned char</c>), or 0 if all <paramref name="n"/> bytes match.
     /// </summary>
-    public static int memcmp(void* a, void* b, int n)
+    public static int memcmp(void* a, void* b, ulong n)
     {
         byte* pa = (byte*)a;
         byte* pb = (byte*)b;
-        for (int i = 0; i < n; i++)
+        for (ulong i = 0; i < n; i++)
         {
             if (pa[i] != pb[i]) { return pa[i] - pb[i]; }
         }
@@ -301,7 +301,7 @@ public static unsafe partial class Libc
     /// contract, though our memcpy is backed by the same overlap-safe primitive).
     /// Returns <paramref name="dst"/>.
     /// </summary>
-    public static void* memmove(void* dst, void* src, int n)
+    public static void* memmove(void* dst, void* src, ulong n)
     {
         // Buffer.MemoryCopy handles overlapping regions correctly.
         Buffer.MemoryCopy(src, dst, n, n);
@@ -313,11 +313,11 @@ public static unsafe partial class Libc
     /// <c>(byte)<paramref name="c"/></c> within the first <paramref name="n"/>
     /// bytes of <paramref name="s"/>, or <c>null</c>.
     /// </summary>
-    public static void* memchr(void* s, int c, int n)
+    public static void* memchr(void* s, int c, ulong n)
     {
         byte* p = (byte*)s;
         byte target = (byte)c;
-        for (int i = 0; i < n; i++)
+        for (ulong i = 0; i < n; i++)
         {
             if (p[i] == target) { return p + i; }
         }

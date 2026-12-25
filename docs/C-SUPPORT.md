@@ -278,11 +278,11 @@ Implementations: `malloc`/`free`/`strtod`/`atof` in `Libc.cs`, the rest in `Stdl
 
 ### `string.h`
 
-Synthetic header at `DotCC.Lib/include/string.h` declares the surface, with C's `const` on every operand a function only reads (so a `const` buffer passes without a qualifier warning); implementations live in `DotCC.Libc.Libc` (strlen/strcmp/strcpy + the mem trio in `Libc.cs`; everything else in `StringLib.cs`). Fixtures `string-h-basic/` (the originals) and `string-h-extended/` exercise the surface end-to-end with both oracles; `strtok_r`/`memmove`-overlap/`strncpy`-padding edge cases are unit-tested in `LibcStringExtTests.cs`.
+Synthetic header at `DotCC.Lib/include/string.h` declares the surface, with C's `const` on every operand a function only reads (so a `const` buffer passes without a qualifier warning), and `size_t` wherever C has it: `strlen`, `strspn` and `strcspn` return it, and every count parameter takes it, so `strlen(s) - 4 > 0` wraps as in C (fixture `string-h-size-t/`). Implementations live in `DotCC.Libc.Libc` (strlen/strcmp/strcpy + the mem trio in `Libc.cs`; everything else in `StringLib.cs`). Fixtures `string-h-basic/` (the originals) and `string-h-extended/` exercise the surface end-to-end with both oracles; `strtok_r`/`memmove`-overlap/`strncpy`-padding edge cases are unit-tested in `LibcStringExtTests.cs`.
 
 | Function | Status | Notes |
 |---|---|---|
-| `strlen` | ✅ | Pointer loop; declared in `<string.h>`. Returns `int` (dotcc-specific — real C returns `size_t`; portable code should cast). |
+| `strlen` | ✅ | Pointer loop; declared in `<string.h>`. Returns `size_t`. |
 | `strcmp` | ✅ | Pointer loop; declared in `<string.h>`. |
 | `strncmp` | ✅ | Bounded `strcmp`; stops at a mismatch or shared NUL within `n`. |
 | `strcoll` | ✅ | Locale-aware compare; dotcc runs the "C" locale (byte order), so it's exactly `strcmp`. Used by Lua's `lvm.c` string ordering. |

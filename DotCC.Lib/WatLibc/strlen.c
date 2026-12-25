@@ -1,9 +1,9 @@
 /* strlen: the bytes before the terminating NUL. The wat target's libc (WatLibc), compiled with the program. */
 #include <string.h>
 
-int strlen(char *s)
+size_t strlen(const char *s)
 {
-    char *p = s;
+    const char *p = s;
     while (*p) { p++; }
-    return (int)(p - s);
+    return (size_t)(p - s);
 }

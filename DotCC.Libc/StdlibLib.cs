@@ -267,7 +267,7 @@ public static unsafe partial class Libc
     /// unset. Routes to <see cref="Environment.GetEnvironmentVariable(string)"/>.</summary>
     public static byte* getenv(byte* name)
     {
-        var key = Encoding.UTF8.GetString(name, strlen(name));
+        var key = Encoding.UTF8.GetString(name, (int)strlen(name));
         return StashCString(ViewEnvironmentValue(key, Environment.GetEnvironmentVariable(key)));
     }
 
@@ -280,10 +280,10 @@ public static unsafe partial class Libc
     public static int setenv(byte* name, byte* value, int overwrite)
     {
         if (name == null || *name == 0) { errno = EINVAL; return -1; }
-        var key = Encoding.UTF8.GetString(name, strlen(name));
+        var key = Encoding.UTF8.GetString(name, (int)strlen(name));
         if (key.IndexOf('=') >= 0) { errno = EINVAL; return -1; }
         if (overwrite == 0 && Environment.GetEnvironmentVariable(key) != null) { return 0; }
-        Environment.SetEnvironmentVariable(key, value == null ? string.Empty : Encoding.UTF8.GetString(value, strlen(value)));
+        Environment.SetEnvironmentVariable(key, value == null ? string.Empty : Encoding.UTF8.GetString(value, (int)strlen(value)));
         return 0;
     }
 
@@ -295,7 +295,7 @@ public static unsafe partial class Libc
     public static int unsetenv(byte* name)
     {
         if (name == null || *name == 0) { errno = EINVAL; return -1; }
-        var key = Encoding.UTF8.GetString(name, strlen(name));
+        var key = Encoding.UTF8.GetString(name, (int)strlen(name));
         if (key.IndexOf('=') >= 0) { errno = EINVAL; return -1; }
         Environment.SetEnvironmentVariable(key, null);
         return 0;
@@ -421,7 +421,7 @@ public static unsafe partial class Libc
     {
         // C: system(NULL) probes for a command processor — we always have one.
         if (command == null) { return 1; }
-        var cmd = Encoding.UTF8.GetString(command, strlen(command));
+        var cmd = Encoding.UTF8.GetString(command, (int)strlen(command));
         var psi = new System.Diagnostics.ProcessStartInfo { UseShellExecute = false };
         if (OperatingSystem.IsWindows())
         {
