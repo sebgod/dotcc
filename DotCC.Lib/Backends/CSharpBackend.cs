@@ -1723,6 +1723,9 @@ internal sealed partial class CSharpBackend
     private bool IsCSharpCompound(Assign a, BinOp op)
     {
         var target = a.Target.Type.Unqualified;
+        // C#'s `p += n` counts elements of the C# pointer, which for a pointer to an array are the flat elements, not the
+        // rows (GH #469): written out, the plain `+` scales.
+        if (target is CType.Pointer && Stride(target) != 1) { return false; }
         // A type narrower than the C# one that carries it (zig's u5) wraps at its own width, which C# does not know.
         if (target is CType.Prim { Integer: true, FillsStorage: false }) { return op is not (BinOp.Add or BinOp.Sub or BinOp.Mul or BinOp.Shl); }
         // A pointer steps in both languages, and a complex has the runtime type's operators.
@@ -1737,6 +1740,66 @@ internal sealed partial class CSharpBackend
         return common is CType.Prim { Integer: true, Signed: var signed }
             && (op is not (BinOp.Div or BinOp.Mod)
                 || FoldConst(a.Value, out var k) && k > 0 && ConstFitsTarget(k, to) && (signed || target is CType.Prim { Signed: false }));
+    }
+
+    /// <summary>How many elements of the C# pointer one step of a pointer of type <paramref name="t"/> covers. A pointer to
+    /// an array (and a matrix's own name) is a pointer to its flat elements, so a step is a whole row; any other is 1
+    /// (GH #469).</summary>
+    private static int Stride(CType t) => t.Unqualified switch
+    {
+        CType.Pointer p => FlatCount(p.Pointee),
+        CType.Array a => FlatCount(a.Element),
+        _ => 1,
+    };
+
+    /// <summary>The <c>+</c> or <c>-</c> of a pointer that steps by rows, or null for any other: the count is scaled by the
+    /// row, and the difference of two such pointers is divided by it. This is the one place a row is scaled (GH #469), but
+    /// for a subscript (<see cref="RenderNode"/>'s <c>Index</c> case).</summary>
+    private (string, int)? RowArithmetic(Binary b)
+    {
+        var leftPointer = b.Left.Type.Unqualified is CType.Pointer or CType.Array;
+        var rightPointer = b.Right.Type.Unqualified is CType.Pointer or CType.Array;
+        if (!leftPointer && !rightPointer) { return null; }
+        var stride = Stride(leftPointer ? b.Left.Type : b.Right.Type);
+        if (stride == 1) { return null; }
+        if (leftPointer && rightPointer)
+        {
+            // A row of no elements (GNU's `[0]`) has no distance to count.
+            return stride == 0 ? null : ($"({Sub(b.Left, PAdd)} - {Sub(b.Right, PAdd + 1)}) / {stride}", PMul);
+        }
+        var p = Prec(b.Op);
+        var left = leftPointer ? Sub(b.Left, p) : $"{Sub(b.Left, PMul)} * {stride}";
+        var right = rightPointer ? Sub(b.Right, p + 1) : $"{Sub(b.Right, PMul)} * {stride}";
+        return ($"{left} {BinSym(b.Op)} {right}", p);
+    }
+
+    /// <summary>Whether <c>++</c>/<c>--</c> of <paramref name="operand"/> is written as an assignment: a pointer to an
+    /// array, which C#'s operator would step by one flat element (GH #469), or a pointer stored as <c>nint</c>, whose
+    /// read is a cast and so no variable to step. A volatile or atomic one has its own forms.</summary>
+    private bool StepsByAssignment(CExpr operand)
+        => !operand.Type.IsVolatile && !operand.Type.IsAtomic && operand.Type.Unqualified is CType.Pointer
+           && (Stride(operand.Type) != 1 || StoredAsNint(operand));
+
+    /// <summary>The <c>++</c>/<c>--</c> <paramref name="step"/> as the assignment it stands for, the lvalue evaluated
+    /// once.</summary>
+    private Assign SteppingAssign(Unary step)
+    {
+        var op = step.Op is UnOp.PreInc or UnOp.PostInc ? BinOp.Add : BinOp.Sub;
+        var one = new LitInt("1", 1) { Type = CType.Int };
+        return WrittenOut(new Assign(op, step.Operand, one) { Type = step.Operand.Type, Pos = step.Pos }, op);
+    }
+
+    /// <summary>The value of a <c>++</c>/<c>--</c> written as an assignment (<see cref="StepsByAssignment"/>): the stored
+    /// pointer for a prefix one, and that stepped back for a postfix one. A statement takes the assignment alone
+    /// (<see cref="Effect"/>).</summary>
+    private (string, int) SteppedValue(Unary step)
+    {
+        var (text, prec) = RenderNode(SteppingAssign(step));
+        // The value of an assignment to an `nint` slot is the `nint`: cast back before it is stepped or read.
+        if (StoredAsNint(step.Operand)) { (text, prec) = ($"({Cs(step.Operand.Type.Unqualified)})({text})", PUnary); }
+        if (step.Op is UnOp.PreInc or UnOp.PreDec) { return (text, prec); }
+        var back = step.Op == UnOp.PostInc ? "-" : "+";
+        return ($"{(prec < PAdd ? $"({text})" : text)} {back} {Stride(step.Operand.Type)}", PAdd);
     }
 
     /// <summary>The compound assignment <c>x op= y</c> as the plain <c>x = (T)(x op y)</c> it stands for, with <c>x</c>
@@ -2417,6 +2480,8 @@ internal sealed partial class CSharpBackend
     {
         CommaSeq cs => string.Join(", ", cs.Items.Select(Effect)),
         var store when CutByStore(store) is not null => RenderNode(store).Text,
+        Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } step when StepsByAssignment(step.Operand)
+            => RenderNode(SteppingAssign(step)).Text,
         var other => Sub(other, PAssign),
     };
 
@@ -3061,6 +3126,10 @@ internal sealed partial class CSharpBackend
             var one = new LitInt("1", 1) { Type = CType.Int };
             return RenderNode(new Assign(u.Op is UnOp.PreInc or UnOp.PostInc ? BinOp.Add : BinOp.Sub, u.Operand, one) { Type = u.Operand.Type, Pos = u.Pos });
         }
+        if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && StepsByAssignment(u.Operand))
+        {
+            return SteppedValue(u);
+        }
         switch (u.Op)
         {
             // C's unary arithmetic treats an enum as its underlying int — decay it
@@ -3078,24 +3147,17 @@ internal sealed partial class CSharpBackend
             // &fn where fn is a function already decays to `&fn` in the VarRef
             // case — don't emit a second `&`.
             case UnOp.AddrOf when u.Operand is VarRef { Sym.Kind: SymKind.Func }: return Render(u.Operand);
-            // The address of a ROW of a multi-dimensional array (`for (rows) |*r|` over a `[][3]u8`, task #152): a pointer to
-            // an array is the array's own flat element pointer, which the row subscript (`base + i * N`) already is.
-            case UnOp.AddrOf when u.Operand is Index { Type.Unqualified: CType.Array }: return Render(u.Operand);
             // The address of a flexible or zero-length array member is its element pointer (GH #246).
-            case UnOp.AddrOf when u.Operand is Member { Type.Unqualified: CType.Array za } fm && FlatCount(za) == 0:
+            case UnOp.AddrOf when Unparen(u.Operand) is Member { Type.Unqualified: CType.Array za } fm && FlatCount(za) == 0:
                 return ($"({Cs(u.Type)}){FlexibleMemberAddress(fm, za)}", PUnary);
-            // The address of an array member is its element pointer, which is what the member itself already renders as.
-            case UnOp.AddrOf when u.Operand is Member { Type.Unqualified: CType.Array }: return Render(u.Operand);
+            // The address of an array, whichever array it is (a local, a global, a row, a member, a literal, `*p`), is what
+            // the array itself renders as: a pointer to an array is its flat element pointer (GH #468).
+            case UnOp.AddrOf when Unparen(u.Operand) is { Type.Unqualified: CType.Array } array: return ArrayAddress(u.Type, array);
             // &global — a file-scope global / static local lowers to a C# static
             // field, which is a MOVEABLE variable (`&field` is CS0212). Take its
             // address via Unsafe.AsPointer: dotcc's globals are unmanaged value
             // types in non-moving static storage, so the pointer is stable. (Lua
             // leans on this: &absentkey, &dummynode_.)
-            // &arrayGlobal — an array global is stored as its element pointer (a pinned backing store), so its address
-            // IS that pointer (zig's `&small` in std.fmt.float.render's table pointers); `Unsafe.AsPointer<T*>` would not
-            // compile (CS0306).
-            case UnOp.AddrOf when u.Operand is VarRef { Sym.IsGlobal: true } arrGlobal && arrGlobal.Type.Unqualified is CType.Array:
-                return ($"({Cs(u.Type)}){Render(arrGlobal).Text}", PUnary);
             // &global.ptrField — Unsafe.AsPointer cannot take a pointer type argument (CS0306), so the
             // address is the field's through a pointer to the struct that holds it.
             case UnOp.AddrOf when RootsAtGlobal(u.Operand) && IsPointerType(u.Operand.Type) && Unparen(u.Operand) is Member { Arrow: false } pm:
@@ -3121,6 +3183,15 @@ internal sealed partial class CSharpBackend
             case UnOp.LogNot: return ($"({TruthSub(u.Operand, PCond + 1)} ? 0 : 1)", PPrimary);
             default: throw new IrUnsupportedException("unary " + u.Op);
         }
+    }
+
+    /// <summary>The address of <paramref name="array"/> as a <paramref name="pointer"/>: the array's own rendering, which
+    /// is its element pointer. It is read without the qualifiers of the array, since taking an address reads nothing (no
+    /// <c>Volatile.Read</c>), and is cast only where the pointer's spelling differs.</summary>
+    private (string, int) ArrayAddress(CType pointer, CExpr array)
+    {
+        var bare = array.Type.Quals == TypeQual.None ? array : array with { Type = array.Type.Unqualified };
+        return Cs(pointer) == Cs(bare.Type) ? Render(bare) : ($"({Cs(pointer)}){Sub(bare, PUnary)}", PUnary);
     }
 
     // C relational / equality yields int 0/1, NOT bool — `int x = a < b;` is legal
@@ -3158,6 +3229,7 @@ internal sealed partial class CSharpBackend
                     // Left-associative: right operand at p+1 so same-precedence
                     // right children (`a - (b - c)`) keep their grouping.
                     var p = Prec(b.Op);
+                    if (b.Op is BinOp.Add or BinOp.Sub && RowArithmetic(b) is { } rows) { return rows; }
                     var (l, r) = ReconcileOperands(b.Left, b.Right, p, p + 1);
                     // Unsigned arithmetic wraps (C11 6.2.5p9), but C# folds a constant operation in
                     // checked mode and rejects the overflow (CS0220): longobject.c's

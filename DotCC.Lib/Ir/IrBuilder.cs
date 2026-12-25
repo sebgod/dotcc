@@ -2867,6 +2867,8 @@ internal sealed partial class IrBuilder
             CType.Array a => a.Element,
             _ => CType.Int,
         };
+        // Only the constant 0 reaches an element of a pointer to an array without stepping over one.
+        if (ConstEval(idx) != 0) { ReportUnknownRowStep(base_, SrcPos.From(s.Arg0)); }
         return new Index(base_, idx) { Type = elem, IsLValue = true };
     }
 
@@ -3009,6 +3011,11 @@ internal sealed partial class IrBuilder
     {
         var le = Module.Promoted(BuildExpr(l));
         var re = Module.Promoted(BuildExpr(r));
+        if (op is BinOp.Add or BinOp.Sub)
+        {
+            // Either operand may be the pointer; the other, an integer, has no pointed-to type.
+            ReportUnknownRowStep(PointeeOf(le.Type) is null ? re : le, SrcPos.From(l));
+        }
         // A shift promotes its operands independently (C11 6.5.7p3).
         return new Binary(op, le, re) { Type = BinaryType(op, le.Type, re.Type), UsualConversions = op is not (BinOp.Shl or BinOp.Shr) };
     }
@@ -3078,7 +3085,19 @@ internal sealed partial class IrBuilder
             return new Assign(null, le, re) { Type = le.Type, IsLValue = false };
         }
         re = Module.Promoted(re);
+        if (o is BinOp.Add or BinOp.Sub) { ReportUnknownRowStep(le, SrcPos.From(l)); }
         return new Assign(op, le, re) { Type = le.Type, IsLValue = false, OpType = BinaryType(o, Module.PromotedBitField(le) ?? le.Type, re.Type) };
+    }
+
+    /// <summary>Diagnose arithmetic on a pointer to an array of unknown extent (<c>int (*p)[]</c>, <c>&amp;vla</c>): the
+    /// pointed-to type has no size, so a step would move nothing (GH #469; gcc rejects <c>p++</c> there too).</summary>
+    private void ReportUnknownRowStep(CExpr pointer, SrcPos pos)
+    {
+        if (pos.IsSystemHeader || PointeeOf(pointer.Type) is not { } row || !UnknownExtent(row)) { return; }
+        Diagnostics.Add(new Diagnostic(Severity.Error,
+            "arithmetic on a pointer to an array of unknown extent", pos, _file));
+
+        static bool UnknownExtent(CType t) => t.Unqualified is CType.Array a && (a.Count is null || UnknownExtent(a.Element));
     }
 
     /// <summary>Diagnose a write through a <c>const</c>-qualified lvalue (assignment
@@ -3172,6 +3191,14 @@ internal sealed partial class IrBuilder
         {
             ReportConstWrite(oe, SrcPos.From(operand),
                 op is UnOp.PreInc or UnOp.PostInc ? "increment of" : "decrement of");
+            ReportUnknownRowStep(oe, SrcPos.From(operand));
+        }
+        // `&vla` is the address of the array, which the symbol (typed as a pointer to the elements) already holds: a
+        // pointer to an array of unknown extent with that value, not the address of the variable that holds it (GH #468).
+        if (op == UnOp.AddrOf && Unparen(oe) is VarRef { Sym: { IsVla: true, Type: CType.Pointer vlaPointer } } vla)
+        {
+            var whole = new CType.Pointer(new CType.Array(vlaPointer.Pointee, null));
+            return new Cast(whole, vla) { Type = whole };
         }
         // Record the target-neutral C fact that an object's address is taken (&x), for
         // any var or param. Each backend decides what it implies: the C# backend stores

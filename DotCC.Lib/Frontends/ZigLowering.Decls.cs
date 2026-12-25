@@ -2386,12 +2386,9 @@ internal sealed partial class ZigLowering
             default:
                 throw new IrUnsupportedException($"cannot slice a {baseExpr.Type.Describe()} (need a slice, pointer, or array)");
         }
-        // A slice of ARRAYS (`grid[1..3]` of a `[4][3]u8`, task #152) views rows of one flat run: `lo` rows are
-        // `lo * N` elements past the base (N the row's flat element count); the length still counts rows.
-        var loOffset = element.Unqualified is CType.Array rowArray
-            ? new Binary(BinOp.Mul, lo, new LitInt(FlatElementCount(rowArray).ToString(CultureInfo.InvariantCulture), FlatElementCount(rowArray)) { Type = CType.Int }) { Type = lo.Type }
-            : lo;
-        var ptr = new Binary(BinOp.Add, basePtr, loOffset) { Type = new CType.Pointer(element) };
+        // A slice of ARRAYS (`grid[1..3]` of a `[4][3]u8`, task #152) views rows of one flat run: `lo` counts rows, which the
+        // back end scales, as it does all arithmetic on a pointer to a row (GH #469); the length counts rows too.
+        var ptr = new Binary(BinOp.Add, basePtr, lo) { Type = new CType.Pointer(element) };
         CExpr len;
         if (hi is not null)
         {

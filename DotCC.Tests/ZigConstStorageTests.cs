@@ -247,7 +247,7 @@ public sealed class ZigConstStorageTests
             pub fn main() u8 { return @intCast(t.a[0] + t.row[1]); }
             """);
         cs.ShouldContain("(xs + 1L, 2UL);");
-        cs.ShouldContain("__o->row = grid + 2L;");
+        cs.ShouldContain("__o->row = grid + 1L * 2;");
         cs.ShouldNotContain("comptime__anon");
     }
 

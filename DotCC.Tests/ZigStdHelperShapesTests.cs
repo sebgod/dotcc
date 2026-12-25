@@ -608,7 +608,7 @@ public sealed class ZigStdHelperShapesTests
         // std.fmt.float.render's `DT` (task #77): `DT == u64` holds (it had silently taken `else`), `&small` of an array
         // global is its storage pointer, and `.len` reads through a pointer to an array.
         cs.ShouldContain("byte k = 1;");
-        cs.ShouldContain("byte* tables = (byte*)small;");
+        cs.ShouldContain("byte* tables = small;");
         cs.ShouldContain("(byte)(byte)3UL");
     }
 
@@ -3855,7 +3855,7 @@ public sealed class ZigStdHelperShapesTests
         // length is `bytes.len / @sizeOf(T)`, and a slice built in place gives its own parts. zig returns 49.
         cs.ShouldContain("Slice<ushort> words = new Slice<ushort>((ushort*)raw, 8UL / ((ulong)(sizeof(ushort))));");
         cs.ShouldContain("Slice<uint> view = new Slice<uint>((uint*)(raw + 0), (8UL - (ulong)0) / ((ulong)(sizeof(uint))));");
-        cs.ShouldContain("ConstSlice<ushort> s = new ConstSlice<ushort>((ushort*)(byte*)root__anon0, 6UL / ((ulong)(sizeof(ushort))));");
+        cs.ShouldContain("ConstSlice<ushort> s = new ConstSlice<ushort>((ushort*)root__anon0, 6UL / ((ulong)(sizeof(ushort))));");
     }
 
     [Fact]

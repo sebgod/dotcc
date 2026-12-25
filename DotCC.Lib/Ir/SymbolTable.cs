@@ -97,6 +97,11 @@ public sealed class Symbol
     /// gives any address-taken local/param a linear-memory frame slot.</summary>
     public bool AddressTaken { get; set; }
 
+    /// <summary>True for a variable-length array, whose symbol is typed as the pointer to its elements
+    /// (<see cref="IrBuilder"/> declares it so) and so cannot be told from a pointer by its type: <c>&amp;</c> of it is the
+    /// array's own pointer, not the address of a variable that holds it.</summary>
+    public bool IsVla { get; init; }
+
     /// <summary>True when the function is declared to never return to its caller —
     /// the C11 <c>_Noreturn</c> specifier, its C23 <c>noreturn</c> spelling, or the
     /// C23 <c>[[noreturn]]</c> attribute (any declaration marks the shared symbol).
