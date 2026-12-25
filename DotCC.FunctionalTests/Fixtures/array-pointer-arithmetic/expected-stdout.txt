@@ -1,0 +1,25 @@
+plus 4
+minus 7
+index 8
+postinc 4
+preinc 4
+postdec 4
+predec 4
+addassign 7
+subassign 4
+diff 3
+value of q++ 1
+after 4
+rows 4
+rows 4
+comma 10
+text cd
+stored 90 4
+1 1
+stride 6 2
+102 12
+3 3 6 4
+2 1 6
+global 0 1
+global 3
+plain 8 8

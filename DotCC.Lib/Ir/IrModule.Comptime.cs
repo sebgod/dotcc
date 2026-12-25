@@ -565,10 +565,28 @@ internal sealed partial class IrModule
             _ => new VarRef(StaticOf(backing)) { Type = type },
         };
         // The storage of a nested array is flat, so a row is as many elements on as it holds.
-        for (var row = backing.Element.Unqualified; row is CType.Array { Count: { } count } nested; row = nested.Element.Unqualified) { index *= count; }
-        return index == 0
-            ? start
-            : new Binary(BinOp.Add, start, new LitInt(index.ToString(CultureInfo.InvariantCulture), index) { Type = CType.Long }) { Type = type };
+        var flat = backing.Element.Unqualified;
+        while (flat is CType.Array { Count: { } count } nested)
+        {
+            index *= count;
+            flat = nested.Element.Unqualified;
+        }
+        if (index == 0) { return start; }
+        // An offset in the IR counts elements of the pointer's own pointee, which the back end scales (GH #469): the
+        // start may point at rows, as the backing array does, or at something flatter.
+        long stride = 1;
+        for (var pointee = start.Type.Unqualified switch { CType.Pointer p => p.Pointee, CType.Array a => a.Element, _ => flat };
+             pointee.Unqualified is CType.Array { Count: { } n } row; pointee = row.Element)
+        {
+            stride *= n;
+        }
+        if (stride != 0 && index % stride == 0) { return Offset(start, index / stride, type); }
+        // Not a whole number of the pointer's rows: step over the flat elements, then take the result as the pointer.
+        var cells = new CType.Pointer(flat);
+        return new Cast(type, Offset(new Cast(cells, start) { Type = cells }, index, cells)) { Type = type };
+
+        static CExpr Offset(CExpr from, long by, CType.Pointer result)
+            => new Binary(BinOp.Add, from, new LitInt(by.ToString(CultureInfo.InvariantCulture), by) { Type = CType.Long }) { Type = result };
     }
 
     /// <summary>The string literal whose bytes (its NUL last) <paramref name="bytes"/> holds.</summary>

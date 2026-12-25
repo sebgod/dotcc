@@ -10,6 +10,7 @@ anon-struct-decl
 anon-struct-member
 anon-union-decl
 anon-union-member
+array-address
 array-as-pointer
 array-compound-literal
 array-compound-literal-expr
@@ -17,7 +18,9 @@ array-designators
 array-init
 array-member-cast-dim
 array-member-constexpr
+array-of-array-pointers
 array-param-decay
+array-pointer-arithmetic
 array-sum
 array-typedef
 assert-basic

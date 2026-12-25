@@ -3957,6 +3957,9 @@ internal sealed partial class WatBackend
             case VarRef when IsErrno(lv):
                 EmitErrnoAddr();
                 break;
+            case LitStr:
+                EmitExpr(lv);   // `&"abc"`: the literal is an array, whose value is its address
+                break;
             case VarRef { Sym.Kind: SymKind.Func } fn:
                 Line($"i32.const {TableIndex(fn.Sym)}");
                 break;

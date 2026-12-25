@@ -498,7 +498,7 @@ internal sealed partial class IrBuilder
             {
                 throw new IrUnsupportedException("multi-dimensional array with a non-constant dimension");
             }
-            var vsym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = new CType.Pointer(arr.Element), Storage = Storage.Auto });
+            var vsym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = new CType.Pointer(arr.Element), Storage = Storage.Auto, IsVla = true });
             return new ArrayDecl(vsym, arr.Element, extents[0], null);
         }
         var a = ResolveArrayObject(d, arr);

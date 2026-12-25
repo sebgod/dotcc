@@ -64,6 +64,18 @@ public sealed class ZigOracleTests
         new object[] { "if_capture_expr",
             "fn pick(opt: ?u8) u8 { return if (opt) |x| x + 1 else 0; }\n" +
             "pub fn main() u8 { return pick(41) + pick(null); }\n", 42, "" },
+        // A slice of rows starts `lo` rows in, comptime and run time alike (GH #469): c is rows 1 and 2, so c[0][0] = 4 and
+        // c[1][2] = 9; tail is rows 2 and 3, so tail[0][1] = 8 and tail[1][2] = 1. 4 + 9 + 8 + 1 = 22.
+        new object[] { "slice_of_rows",
+            "const cg = [_][3]u8{ .{ 1, 2, 3 }, .{ 4, 5, 6 }, .{ 7, 8, 9 }, .{ 0, 0, 1 } };\n" +
+            "pub fn main() u8 {\n" +
+            "    var g = cg;\n" +
+            "    var lo: usize = 0;\n" +
+            "    lo += 2;\n" +
+            "    const tail = g[lo..];\n" +
+            "    const c = comptime cg[1..3];\n" +
+            "    return c[0][0] + c[1][2] + tail[0][1] + tail[1][2];\n" +
+            "}\n", 22, "" },
         new object[] { "while_sum",
             "pub fn main() u8 { var i: u8 = 0; var sum: u8 = 0; while (i < 5) { sum = sum + i; i = i + 1; } return sum; }\n", 10, "" },
         new object[] { "bitnot",
