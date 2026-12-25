@@ -443,6 +443,7 @@ internal sealed partial class ZigLowering
             && TryDeclaredErrorSet(rt.retType, rt.errUnion, out var esName, out var esMembers)
                 ? (esName, esMembers)
                 : null;
+        _lowerings.Clear();              // per-function: what this body's expressions lowered to
         _symbols.BeginFunction();
         // A std body may call a root unit's function (std.PriorityDequeue's `compareFn` bound to the user's `order`, task
         // #190), whose name is unmangled; a std local of that name (`const order = compareFn(…);`) would shadow it for the
@@ -1317,7 +1318,7 @@ internal sealed partial class ZigLowering
         foreach (var fiItem in fieldInitItems)
         {
             var fi = (Zig.FieldInit)fiItem.Content!;
-            var type = InferArgType(fi.Arg3);
+            var type = InferArgType(fi.Arg3, ReadAhead(fi.Arg3));
             // An enum literal with no enum to resolve against has no runtime type, so the literal still needs a result
             // type, as before (a caller that probes speculatively handles the refusal).
             if (type is CType.EnumLiteral)

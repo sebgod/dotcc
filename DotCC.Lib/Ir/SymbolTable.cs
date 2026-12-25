@@ -212,6 +212,9 @@ public sealed class SymbolTable
     /// local's program-unique backing field) rather than through <see cref="Declare"/>.</summary>
     public string Escape(string rawName) => _names.Escape(rawName);
 
+    /// <summary>The scope that is open now, the innermost: another one after any <see cref="EnterScope"/>.</summary>
+    internal Scope Innermost => _scopes[^1];
+
     public void EnterScope() => _scopes.Add(new Scope());
     public void ExitScope() { if (_scopes.Count > 1) { CloseInnermost(); } }
 
