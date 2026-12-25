@@ -531,10 +531,9 @@ public static unsafe partial class Libc
     // FileLib.cs); `stdin`/`stdout`/`stderr` and `fopen` all hand back a
     // `FILE*`. `fprintf` is the underlying primitive; `printf` is
     // `fprintf(stdout, ...)`. `puts` is `fputs(s, stdout)` plus a newline.
-    // The formatted-I/O builders bind a TextWriter/TextReader, which the FILE
-    // supplies (WriterFor/ReaderFor) — so PrintfBuilder/ScanfReader are
-    // FILE-agnostic. This mirrors how the actual C standard library factors
-    // them. (stdin/stdout/stderr live in FileLib.cs alongside the FILE type.)
+    // PrintfBuilder binds a TextWriter, which the FILE supplies (WriterFor), so
+    // it is FILE-agnostic. ScanfReader reads the FILE itself, byte by byte as
+    // fgetc does, so the end-of-file indicator and the position stay right. (stdin/stdout/stderr live in FileLib.cs alongside the FILE type.)
     // ---------------------------------------------------------------------
 
     /// <summary>
@@ -635,7 +634,7 @@ public static unsafe partial class Libc
     /// returns the number of assignments, or <c>EOF</c>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ScanfReader fscanf(FILE* stream, byte* fmt) => new(ReaderFor(stream), fmt);
+    public static ScanfReader fscanf(FILE* stream, byte* fmt) => new(stream, fmt);
 
     /// <summary><c>scanf(fmt)</c> ≡ <c>fscanf(stdin, fmt)</c>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

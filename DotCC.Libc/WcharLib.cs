@@ -491,7 +491,7 @@ public static unsafe partial class Libc
     public static ScanfReader wscanf(char* fmt) => fwscanf(stdin, fmt);
 
     /// <summary><c>fwscanf(stream, fmt, …)</c> — wide formatted input from a stream.</summary>
-    public static ScanfReader fwscanf(FILE* stream, char* fmt) => new ScanfReader(ReaderFor(stream), fmt);
+    public static ScanfReader fwscanf(FILE* stream, char* fmt) => new ScanfReader(stream, fmt);
 
     /// <summary><c>swscanf(src, fmt, …)</c>: wide formatted input from the wide
     /// string <paramref name="src"/>, kept as a pointer and read in <see cref="ScanfReader.Done"/>,

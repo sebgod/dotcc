@@ -197,6 +197,7 @@ runtime-owned-structs
 runtime-type-name-clash
 scanf-arg-order
 scanf-format
+scanf-stream
 setjmp-arrays
 setjmp-capture-if
 setjmp-cleanup
