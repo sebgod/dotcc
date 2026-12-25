@@ -758,7 +758,7 @@ public sealed partial class CompilerTests
     [InlineData("return a->d;", "return (int)(a->d);")]
     [InlineData("return a->lo;", ".lo;")]
     [InlineData("const char *s = a->u ? \"text\" : 0; return s != 0;", "? Libc.L(\"text\\0\"u8) : null")]
-    [InlineData("return sizeof(a->u ? \"text\" : \"other\");", "return 8;")]
+    [InlineData("return sizeof(a->u ? \"text\" : \"other\");", "return unchecked((int)(((ulong)(sizeof(byte*)))));")]
     public void Array_used_as_a_value_is_a_pointer_to_its_element(string statement, string expected)
     {
         // C11 6.3.2.1p3. The field of an array's `->` had been typed int, and one of an anonymous member not found.
