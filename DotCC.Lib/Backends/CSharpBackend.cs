@@ -3029,6 +3029,15 @@ internal sealed partial class CSharpBackend
         }
     }
 
+    /// <summary><paramref name="operand"/> behind a unary <paramref name="sign"/>. An operand that starts with the same
+    /// sign is parenthesized: <c>-(-5)</c> must not render <c>--5</c>, a decrement, nor <c>+ +x</c> the increment
+    /// <c>++x</c>.</summary>
+    private string Signed(char sign, CExpr operand)
+    {
+        var text = Sub(DecayEnum(operand), PUnary);
+        return text.StartsWith(sign) ? $"{sign}({text})" : $"{sign}{text}";
+    }
+
     private (string, int) RenderUnary(Unary u)
     {
         // ++/-- of an atomic lvalue is a seq-cst step: prefix yields the NEW value
@@ -3055,7 +3064,7 @@ internal sealed partial class CSharpBackend
         {
             // C's unary arithmetic treats an enum as its underlying int — decay it
             // (`-EnumName.Member` is invalid C#).
-            case UnOp.Plus: return ($"+{Sub(DecayEnum(u.Operand), PUnary)}", PUnary);
+            case UnOp.Plus: return (Signed('+', u.Operand), PUnary);
             // Unary minus on an UNSIGNED operand is modular in C (2^N − x); C#
             // rejects -ulong (CS0023) and silently widens -uint to long. Spell
             // the modular subtraction out.
@@ -3063,12 +3072,7 @@ internal sealed partial class CSharpBackend
                 return ($"unchecked(0UL - {Sub(DecayEnum(u.Operand), PUnary)})", PPrimary);
             case UnOp.Neg when Cs(u.Operand.Type.Unqualified) is "uint":
                 return ($"unchecked(0u - {Sub(DecayEnum(u.Operand), PUnary)})", PPrimary);
-            case UnOp.Neg:
-            {
-                // `-(-5)` must not render `--5`, a decrement.
-                var negated = Sub(DecayEnum(u.Operand), PUnary);
-                return (negated.StartsWith('-') ? $"-({negated})" : $"-{negated}", PUnary);
-            }
+            case UnOp.Neg: return (Signed('-', u.Operand), PUnary);
             case UnOp.BitNot: return ($"~{Sub(DecayEnum(u.Operand), PUnary)}", PUnary);
             // &fn where fn is a function already decays to `&fn` in the VarRef
             // case — don't emit a second `&`.
