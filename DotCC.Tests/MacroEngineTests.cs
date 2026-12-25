@@ -1,8 +1,13 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
+using LALR.CC;
+using LALR.CC.LexicalGrammar;
 using Shouldly;
 using Xunit;
 
@@ -234,5 +239,34 @@ public sealed class MacroEngineTests
     public void An_empty_argument_list_passes_no_arguments_to_a_parameterless_macro()
     {
         Flat("#define P() int\n#define Q(x) [x]\nP() Q()\n").ShouldBe(Squeeze("int []"));
+    }
+
+    /// <summary>The parser writes its state on each token it gets, so a token a body repeats has to be another object each
+    /// time, however deep the expansions nest.</summary>
+    [Theory]
+    [InlineData("#define D(x) x x\nD(D(-)) D(D(D(a b)))", 20)]
+    [InlineData("#define P(x) x ## x x x\n#define Q P(a b)\nP(Q)", 15)]
+    [InlineData("#define V(...) __VA_ARGS__ __VA_OPT__(__VA_ARGS__)\nV(V(a, b))", 12)]
+    public void A_token_a_macro_repeats_is_a_token_each_time(string source, int count)
+    {
+        var lexerTable = C.BuildLexer();
+        var pre = new CPreprocessor(lexerTable, Compiler.BuildIncludeResolver(null), []);
+        using var lexer = Compiler.LexC(Encoding.UTF8.GetBytes(source), lexerTable);
+        using var expander = new MacroExpander(pre.WrapPreprocessor(lexer), pre);
+        var tokens = new List<Item>();
+        while (expander.MoveNext()) { tokens.Add(expander.Current); }
+        tokens.Count.ShouldBe(count);
+        tokens.Distinct(ReferenceEqualityComparer.Instance).Count().ShouldBe(count);
+    }
+
+    /// <summary>The first of these minus signs is binary and the others are unary: two states of the parser, which never
+    /// came to an end while the first and the third were one object.</summary>
+    [Fact]
+    public void An_operator_doubled_twice_is_binary_once_and_unary_after()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dotcc-mac-{Guid.NewGuid():N}.c");
+        File.WriteAllText(path, "#define D(x) x x\nint f(int a, int b) { return a D(D(-)) b; }\nint main(void) { return f(1, 1); }\n");
+        try { Compiler.EmitCSharp([path], emit: EmitMode.Translation).ShouldContain("return a - -(-(-b));"); }
+        finally { File.Delete(path); }
     }
 }
