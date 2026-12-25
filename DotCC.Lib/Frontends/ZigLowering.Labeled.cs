@@ -83,6 +83,7 @@ internal sealed partial class ZigLowering
                 $"labeled block ':{label}' must yield a value via `break :{label} <value>;`");
         temp.Type = resultType;
         if (target.IsUntyped) { _untypedTemps.Add(temp); }
+        if (target.IsStringLiteral) { _stringLiteralSyms.Add(temp); }
         var stmts = new List<CStmt>
         {
             // `T __blkN = default;` — default-initialized so C# definite-assignment is satisfied even
@@ -151,6 +152,7 @@ internal sealed partial class ZigLowering
         var value = target.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
         if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
         target.Meet(value.Type, IsUntypedNumber(valueItem, value));
+        target.SupplyLiteral(StringLiteralLength(value));
         var resultType = target.ResultType ?? value.Type;
         var tref = new VarRef(target.Temp) { Type = resultType, IsLValue = true };
         // A `Block` (not a brace-less `Seq`): this pair is a single statement, and as an `if`/`while`

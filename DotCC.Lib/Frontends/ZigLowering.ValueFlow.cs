@@ -102,6 +102,7 @@ internal sealed partial class ZigLowering
             ?? throw new IrUnsupportedException("a value-position `if`/`switch` must yield a value in every branch");
         temp.Type = resultType;
         if (rt.IsUntyped) { _untypedTemps.Add(temp); }
+        if (rt.IsStringLiteral) { _stringLiteralSyms.Add(temp); }
         return new Seq(new List<CStmt>
         {
             // Default-initialized so C# definite-assignment is satisfied even though every real path
@@ -200,6 +201,7 @@ internal sealed partial class ZigLowering
             var breakType = target.ResultType
                 ?? throw new IrUnsupportedException("a value-position loop whose `else` never completes must yield its value with `break v`");
             temp.Type = breakType;
+            if (target.IsStringLiteral) { _stringLiteralSyms.Add(temp); }
             return new Seq(new List<CStmt>
             {
                 new DeclStmt(new List<LocalDecl> { new(temp, new DefaultLit { Type = breakType }) }),
@@ -214,8 +216,13 @@ internal sealed partial class ZigLowering
         // skipping this. A `break` may have fixed the type that a literal here takes.
         var elseVal = target.Hint is { } sk ? LowerExprSink(elseItem, sk) : LowerExpr(elseItem);
         // An `else unreachable` supplies no type: the `break`s do.
-        if (!IsUnreachableCallExpr(elseVal)) { target.Meet(elseVal.Type, IsUntypedNumber(elseItem, elseVal)); }
+        if (!IsUnreachableCallExpr(elseVal))
+        {
+            target.Meet(elseVal.Type, IsUntypedNumber(elseItem, elseVal));
+            target.SupplyLiteral(StringLiteralLength(elseVal));
+        }
         if (target.IsUntyped) { _untypedTemps.Add(temp); }
+        if (target.IsStringLiteral) { _stringLiteralSyms.Add(temp); }
         var resultType = target.ResultType ?? elseVal.Type;
         temp.Type = resultType;
 
@@ -249,6 +256,7 @@ internal sealed partial class ZigLowering
         var value = target.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
         if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
         target.Meet(value.Type, IsUntypedNumber(valueItem, value));
+        target.SupplyLiteral(StringLiteralLength(value));
         target.BreakUsed = true;
         return new Block(new List<CStmt>
         {
@@ -269,6 +277,7 @@ internal sealed partial class ZigLowering
             return LowerLoopValue(valueItem, rt.Hint, loopTemp =>
             {
                 rt.Meet(loopTemp.Type, _untypedTemps.Contains(loopTemp));
+                rt.SupplyLiteral(StringLiteralLength(new VarRef(loopTemp) { Type = loopTemp.Type }));
                 return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(loopTemp) { Type = loopTemp.Type }) { Type = rt.ResultType ?? loopTemp.Type });
             });
         }
@@ -277,13 +286,18 @@ internal sealed partial class ZigLowering
             return LowerLabeledValue(valueItem, rt.Hint, blkTemp =>
             {
                 rt.Meet(blkTemp.Type, _untypedTemps.Contains(blkTemp));
+                rt.SupplyLiteral(StringLiteralLength(new VarRef(blkTemp) { Type = blkTemp.Type }));
                 return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(blkTemp) { Type = blkTemp.Type }) { Type = rt.ResultType ?? blkTemp.Type });
             });
         }
         var value = rt.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
         // An `unreachable` prong (`error.CodepointTooLarge => unreachable` in std.unicode's utf16LeToUtf8Impl, task #188)
         // supplies no type, and no value to store (assigned, its `void` call was CS0029).
-        if (!IsUnreachableCallExpr(value)) { rt.Meet(value.Type, IsUntypedNumber(valueItem, value)); }
+        if (!IsUnreachableCallExpr(value))
+        {
+            rt.Meet(value.Type, IsUntypedNumber(valueItem, value));
+            rt.SupplyLiteral(StringLiteralLength(value));
+        }
         return FillFromArm(RtRef(rt), value, rt.ResultType ?? value.Type);
     }
     /// <summary>An lvalue reference to a value-control-flow result temp at its (now-resolved) type.

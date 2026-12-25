@@ -308,6 +308,7 @@ internal sealed partial class ZigLowering
             return LowerLabeledValue(initExpr, declared, temp =>
             {
                 var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = temp.Type });
+                if (declared is null && _stringLiteralSyms.Contains(temp)) { _stringLiteralSyms.Add(sym); }
                 return new DeclStmt(new List<LocalDecl> { new(sym, new VarRef(temp) { Type = temp.Type }) });
             });
         }
@@ -321,6 +322,7 @@ internal sealed partial class ZigLowering
             return LowerValueControlFlowStmt(initExpr, declared, temp =>
             {
                 var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = temp.Type });
+                if (declared is null && _stringLiteralSyms.Contains(temp)) { _stringLiteralSyms.Add(sym); }
                 return new DeclStmt(new List<LocalDecl> { new(sym, new VarRef(temp) { Type = temp.Type }) });
             });
         }
@@ -525,8 +527,10 @@ internal sealed partial class ZigLowering
             type = CType.ComptimeInt;
         }
         // `var b = a;` of an array local: zig arrays are VALUES, so `b` is a copy, not a second name for `a`'s
-        // storage (the C# rep of an array local is its element pointer, which a plain decl would share).
-        if (declared is null && type.Unqualified is CType.Array { Count: { } untypedCount } untypedArr && IsArrayLvalue(init))
+        // storage (the C# rep of an array local is its element pointer, which a plain decl would share). A string literal is
+        // a pointer (`*const [N:0]u8`), so binding one, however it was chosen, copies nothing.
+        if (declared is null && type.Unqualified is CType.Array { Count: { } untypedCount } untypedArr && IsArrayLvalue(init)
+            && !IsStringLiteralValue(init))
         {
             var usym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = untypedArr });
             return ArrayValueCopyDecl(usym, untypedArr, untypedCount, init);
@@ -542,7 +546,7 @@ internal sealed partial class ZigLowering
             Name = Tok(nameTok), Kind = SymKind.Var, Type = type,
             IsConstexpr = folded is not null, ConstValue = folded ?? 0,
         });
-        if (declared is null && init is LitStr) { _stringLiteralSyms.Add(sym2); }
+        if (declared is null && IsStringLiteralValue(init)) { _stringLiteralSyms.Add(sym2); }
         NoteComptimeFloatConst(sym2, isConst, declared, init);
         if (isConst && declared is null && init is LitStr && AsByteString(TryEvalComptime(initExpr, ComptimeTier.Lowering)) is { } constText) { _constStringLocals[sym2] = constText; }
         // `const value = 42;` is a comptime_int in zig (the lowered local is an `int` carrier): an `anytype` it is

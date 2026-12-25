@@ -2086,7 +2086,7 @@ internal sealed partial class ZigLowering
             IsConstexpr = folded is not null,
             ConstValue = folded ?? 0,
         });
-        if (declared is null && init is LitStr) { _stringLiteralSyms.Add(sym); }
+        if (declared is null && IsStringLiteralValue(init)) { _stringLiteralSyms.Add(sym); }
         if (declared is null && folded is not null && IsUntypedItem(rhsItem)) { _comptimeIntConsts.Add(sym); }
         NoteComptimeFloatConst(sym, isConst, declared, init);
         // Every thread starts at the initial value: a non-zero one is set per thread.

@@ -134,6 +134,32 @@ public static class ZigOrElseOptionalPrograms
                 return r + a + b + calls + 6;
             }
             """),
+        ("orelse_optional_chain_const_slice", """
+            fn m(b: []u8, x: u8) ?[]u8 {
+                return if (x == 0) null else b;
+            }
+            fn q(x: u8) ?[]const u8 {
+                if (x == 0) return null;
+                return "wxyz";
+            }
+            pub fn main() u8 {
+                var b = [_]u8{ 1, 2, 3 };
+                var k: u8 = 1;
+                _ = &k;
+                const s = m(&b, 0) orelse q(1);
+                const t = m(&b, 0) orelse q(1) orelse unreachable;
+                const u = m(&b, 1) orelse q(1);
+                const v = q(0) orelse m(&b, 1);
+                const w = if (k == 1) m(&b, 1) else q(1);
+                var r: u8 = 0;
+                if (s) |x| r += @intCast(x.len);
+                r += @intCast(t.len);
+                if (u) |x| r += @intCast(x.len);
+                if (v) |x| r += @intCast(x.len);
+                if (w) |x| r += @intCast(x.len);
+                return r + 25;
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows.</summary>
