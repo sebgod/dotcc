@@ -1,6 +1,8 @@
 #nullable enable
 
+using System;
 using System.IO;
+using System.Text;
 using DotCC;
 using Shouldly;
 using Xunit;
@@ -28,31 +30,33 @@ public sealed class LineContinuationTests
 
     // ---- the splice transform itself -------------------------------------
 
+    private static string Splice(string source) =>
+        Encoding.UTF8.GetString(Compiler.SpliceLineContinuations(Encoding.UTF8.GetBytes(source)).Span);
+
     [Fact]
     public void splices_backslash_lf() =>
-        Compiler.SpliceLineContinuations("a\\\nb").ShouldBe("ab");
+        Splice("a\\\nb").ShouldBe("ab");
 
     [Fact]
     public void splices_backslash_crlf() =>
-        Compiler.SpliceLineContinuations("a\\\r\nb").ShouldBe("ab");
+        Splice("a\\\r\nb").ShouldBe("ab");
 
     [Fact]
     public void escaped_backslash_at_eol_leaves_one_backslash() =>
-        // `\\` then newline: sequential, non-overlapping replace removes the
-        // (backslash,newline) pair starting at the SECOND backslash, leaving one.
-        Compiler.SpliceLineContinuations("a\\\\\nb").ShouldBe("a\\b");
+        // `\\` then newline: the second backslash goes with the newline, leaving one.
+        Splice("a\\\\\nb").ShouldBe("a\\b");
 
     [Fact]
     public void leaves_a_non_continuation_backslash_untouched() =>
         // A `\` not before a newline (e.g. a stray, or `\` followed by a letter)
         // is preserved — it is the lexer's problem, not phase 2's.
-        Compiler.SpliceLineContinuations("a \\ b").ShouldBe("a \\ b");
+        Splice("a \\ b").ShouldBe("a \\ b");
 
     [Fact]
     public void no_backslash_returns_input_unchanged()
     {
-        const string s = "int main(void) { return 0; }\n";
-        Compiler.SpliceLineContinuations(s).ShouldBeSameAs(s); // fast path: same reference
+        ReadOnlyMemory<byte> s = "int main(void) { return 0; }\n"u8.ToArray();
+        Compiler.SpliceLineContinuations(s).Equals(s).ShouldBeTrue(); // fast path: the same memory
     }
 
     // ---- end to end ------------------------------------------------------

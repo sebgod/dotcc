@@ -3,6 +3,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using LALR.CC;
+using LALR.CC.LexicalGrammar;
 
 namespace DotCC;
 
@@ -15,11 +17,12 @@ public static partial class Compiler
     /// Build the <c>#include</c> resolver for one compile over
     /// <paramref name="includeDirs"/> (the <c>-I</c> directories, in command-line
     /// order) and the embedded system headers. One resolver serves every
-    /// translation unit of the compile, so a header read once is cached.
+    /// translation unit of the compile, so a header read once is cached, and with
+    /// <paramref name="severalUnits"/> its tokens are too.
     /// </summary>
     internal static IncludeResolver BuildIncludeResolver(
-        IReadOnlyList<string>? includeDirs, Func<string, string?>? libraryHeader = null)
-        => new(includeDirs ?? Array.Empty<string>(), SystemHeaders, libraryHeader);
+        IReadOnlyList<string>? includeDirs, Func<string, ReadOnlyMemory<byte>?>? libraryHeader = null, bool severalUnits = false)
+        => new(includeDirs ?? Array.Empty<string>(), SystemHeaders, libraryHeader, severalUnits);
 
     /// <summary>One file an <c>#include</c> resolved to.</summary>
     /// <param name="Key">Identity for <c>#pragma once</c> and the header-guard
@@ -64,10 +67,15 @@ public static partial class Compiler
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
         private readonly string[] _dirs;
-        private readonly IReadOnlyDictionary<string, string> _builtins;
-        private readonly Func<string, string?>? _libraryHeader;
+        private readonly IReadOnlyDictionary<string, ReadOnlyMemory<byte>> _builtins;
+        private readonly Func<string, ReadOnlyMemory<byte>?>? _libraryHeader;
+
+        // What is known about the files, by full path (the embedded ones by IncludeFile.Key). None of it depends on the
+        // directories searched, so the resolvers of a compile share it (Over).
         private readonly Dictionary<string, bool> _exists = new(PathComparer);
-        private readonly Dictionary<string, string> _content = new(PathComparer);
+        private readonly Dictionary<string, ReadOnlyMemory<byte>> _content = new(PathComparer);
+        private readonly Dictionary<string, string?> _guards = new(PathComparer);
+        private readonly Dictionary<string, Item[]>? _tokens;
 
         /// <summary>The embedded headers this compile has included, by name: the runtime
         /// splices a header's optional C# piece (the <c>&lt;Python.h&gt;</c> shim) only
@@ -77,12 +85,15 @@ public static partial class Compiler
         /// <summary>Resolve against <paramref name="includeDirs"/> (command-line
         /// order, duplicates dropped) and then <paramref name="builtins"/> (embedded
         /// header name to content); a library unit's includes against
-        /// <paramref name="libraryHeader"/> and then <paramref name="builtins"/>.</summary>
+        /// <paramref name="libraryHeader"/> and then <paramref name="builtins"/>.
+        /// <paramref name="keepTokens"/>: units that include the same headers follow
+        /// each other, so what a header lexes to is worth its memory.</summary>
         internal IncludeResolver(
-            IReadOnlyList<string> includeDirs, IReadOnlyDictionary<string, string> builtins,
-            Func<string, string?>? libraryHeader = null)
+            IReadOnlyList<string> includeDirs, IReadOnlyDictionary<string, ReadOnlyMemory<byte>> builtins,
+            Func<string, ReadOnlyMemory<byte>?>? libraryHeader = null, bool keepTokens = false)
         {
             _libraryHeader = libraryHeader;
+            _tokens = keepTokens ? new Dictionary<string, Item[]>(PathComparer) : null;
             var dirs = new List<string>();
             var seen = new HashSet<string>(PathComparer);
             foreach (var dir in includeDirs)
@@ -92,6 +103,17 @@ public static partial class Compiler
             }
             _dirs = dirs.ToArray();
             _builtins = builtins;
+        }
+
+        /// <summary>The resolver for a unit of the same compile that searches <paramref name="includeDirs"/> instead. It
+        /// shares what is known about the files, so a header is read once whichever unit includes it.</summary>
+        internal IncludeResolver Over(IReadOnlyList<string> includeDirs) => new(includeDirs, this);
+
+        private IncludeResolver(IReadOnlyList<string> includeDirs, IncludeResolver other)
+            : this(includeDirs, other._builtins, other._libraryHeader)
+        {
+            (_exists, _content, _guards, _tokens) = (other._exists, other._content, other._guards, other._tokens);
+            IncludedBuiltins = other.IncludedBuiltins;
         }
 
         /// <summary>Find <paramref name="name"/> as <c>#include</c> spells it:
@@ -126,40 +148,82 @@ public static partial class Compiler
         }
 
         /// <summary>The text of <paramref name="file"/> (<paramref name="name"/> is
-        /// the spelling that found it), with line continuations spliced. False when
-        /// a disk file cannot be read after all; <paramref name="error"/> says why.</summary>
-        public bool TryRead(IncludeFile file, string name, out string content, out string? error)
+        /// the spelling that found it) as UTF-8, with line continuations spliced. False
+        /// when a disk file cannot be read after all; <paramref name="error"/> says why.</summary>
+        public bool TryRead(IncludeFile file, string name, out ReadOnlyMemory<byte> content, out string? error)
         {
             error = null;
             if (file.Path is not { } path)
             {
-                if (file.Key.StartsWith(LibraryDir + "/", StringComparison.Ordinal))
-                {
-                    return _libraryHeader?.Invoke(name) is { } text ? Found(text, out content) : Fail(out content);
-                }
-                return _builtins.TryGetValue(name, out content!) || Fail(out content);
+                if (!file.Key.StartsWith(LibraryDir + "/", StringComparison.Ordinal)) { return _builtins.TryGetValue(name, out content); }
+                var header = _libraryHeader?.Invoke(name);
+                content = header.GetValueOrDefault();
+                return header is not null;
             }
-            if (_content.TryGetValue(path, out content!)) { return true; }
-            try
-            {
-                content = SpliceLineContinuations(File.ReadAllText(path));
-            }
-            catch (IOException ex) { error = ex.Message; return Fail(out content); }
-            catch (UnauthorizedAccessException ex) { error = ex.Message; return Fail(out content); }
+            if (_content.TryGetValue(path, out content)) { return true; }
+            try { content = ReadSource(path); }
+            catch (IOException ex) { error = ex.Message; return false; }
+            catch (UnauthorizedAccessException ex) { error = ex.Message; return false; }
             _content[path] = content;
             return true;
+        }
 
-            static bool Fail(out string content)
+        /// <summary>The macro that guards <paramref name="file"/>, whose text is <paramref name="content"/>, against a second
+        /// inclusion (<see cref="CPreprocessor.DetectControllingMacro"/>), or null. The text is scanned once.</summary>
+        public string? GuardOf(IncludeFile file, ReadOnlyMemory<byte> content)
+        {
+            if (!_guards.TryGetValue(file.Key, out var guard))
             {
-                content = "";
-                return false;
+                guard = CPreprocessor.DetectControllingMacro(content.Span);
+                _guards[file.Key] = guard;
             }
+            return guard;
+        }
 
-            static bool Found(string text, out string content)
+        /// <summary>Whether <see cref="Lex"/> gives a file's tokens out more than once.</summary>
+        public bool SharesTokens => _tokens is not null;
+
+        /// <summary>The preprocessing tokens of <paramref name="file"/>, whose text is <paramref name="content"/>. What a file
+        /// lexes to depends on nothing but the file, so a compile of several units lexes each header once. Its units share
+        /// the tokens and must not change them: the parser, which writes its state on its tokens, gets copies
+        /// (<see cref="MacroExpander"/>).</summary>
+        public ISyncIterator<Item> Lex(IncludeFile file, ReadOnlyMemory<byte> content, Dictionary<string, LexRule[]> lexerTable)
+        {
+            // A system header is lexed in a reserved line band, so every prototype it declares lands at a line from
+            // SyntheticLineBase on, which marks it as provided by the runtime (never an `-l` import candidate). A user's
+            // -I header of the same name is found first and starts at line 1, as every user header does.
+            var initialLine = file.IsSynthetic ? Ir.SrcPos.SyntheticLineBase : 1;
+            if (_tokens is null) { return LexC(content, lexerTable, initialLine); }
+            if (!_tokens.TryGetValue(file.Key, out var tokens))
             {
-                content = text;
+                using var lexer = LexC(content, lexerTable, initialLine);
+                var all = new List<Item>();
+                while (lexer.MoveNext()) { all.Add(lexer.Current); }
+                tokens = all.ToArray();
+                _tokens[file.Key] = tokens;
+            }
+            return new TokenArray(tokens);
+        }
+
+        /// <summary>Tokens at hand, as the stream a lexer gives.</summary>
+        private sealed class TokenArray(Item[] tokens) : ISyncIterator<Item>
+        {
+            private int _taken;
+
+            public Item Current => tokens[_taken - 1];
+
+            public bool MoveNext()
+            {
+                if (_taken == tokens.Length) { return false; }
+                _taken++;
                 return true;
             }
+
+            public void Reset() => _taken = 0;
+
+            public bool SupportsResetting => true;
+
+            public void Dispose() { }
         }
 
         /// <summary>The file at <paramref name="candidate"/>, when one exists

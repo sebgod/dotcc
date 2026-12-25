@@ -33,6 +33,26 @@ internal sealed record MacroDef(
     bool IsVariadic = false)
 {
     public bool IsFunctionLike => Params is not null;
+
+    private HideSet? _ownHide;
+    private bool _analyzed;
+    private int[]? _slots;
+
+    /// <summary>The hide set of this macro alone: what a replacement made straight from the source gives its tokens.</summary>
+    public HideSet OwnHide => _ownHide ??= HideSet.Empty.With(Name);
+
+    /// <summary>For each token of <see cref="Body"/> the number of the argument that takes its place, or -1 (the variable
+    /// arguments count after the named ones). Null for a body with an operator (<c>#</c>, <c>##</c>, <c>__VA_OPT__</c>),
+    /// whose replacement is more than its tokens. Worked out by <paramref name="analyze"/> on first use.</summary>
+    public int[]? Slots(System.Func<MacroDef, int[]?> analyze)
+    {
+        if (!_analyzed)
+        {
+            _slots = analyze(this);
+            _analyzed = true;
+        }
+        return _slots;
+    }
 }
 
 internal sealed class CPreprocessor : C.IPreprocessor
@@ -47,8 +67,8 @@ internal sealed class CPreprocessor : C.IPreprocessor
     // `_currentKey` its identity (what `#pragma once` records) and `_currentDir`
     // its directory (where a quoted `#include` inside it looks first; null for
     // an embedded header). The top-level values are set by `SetActiveFile`
-    // before processing; OnInclude saves and restores them around its
-    // recursive sub-preprocess so nested includes work correctly.
+    // before processing; EnterInclude and LeaveInclude save and restore them
+    // around an included file.
     private string? _currentlyIncluding;
     private string? _currentKey;
     private string? _currentDir;
@@ -57,8 +77,8 @@ internal sealed class CPreprocessor : C.IPreprocessor
     // reports `phys + _lineDelta`. `#line N "file"` also overrides __FILE__ via
     // _fileOverride — kept SEPARATE from the current file's identity, which
     // #pragma once and -MD dependency tracking key on (its real path). Both
-    // are per-file: OnInclude saves/resets/restores them around a recursive
-    // #include so an includer's remap can't bleed into the included file (and
+    // are per-file: EnterInclude and LeaveInclude save, reset and restore them,
+    // so an includer's remap can't bleed into the included file (and
     // vice versa). CHEAP IMPLEMENTATION — these feed only the user-observable
     // __LINE__/__FILE__ macros; downstream diagnostics (parse errors,
     // DialectGate, CompileException) still report PHYSICAL positions. Making
@@ -67,10 +87,11 @@ internal sealed class CPreprocessor : C.IPreprocessor
     private int _lineDelta;
     private string? _fileOverride;
     private readonly HashSet<string> _pragmaOnceFiles = new(StringComparer.Ordinal);
-    // Multiple-include optimization. After processing a file for the first
-    // time we scan its raw text for the standard header-guard wrapping
+    // Multiple-include optimization. The first time a compile processes a file
+    // its raw text is scanned for the standard header-guard wrapping
     // pattern (`#ifndef X / #define X / ... / #endif` with nothing
-    // meaningful outside the guard) and cache `filename → X`. On the next
+    // meaningful outside the guard; IncludeResolver.GuardOf caches the answer),
+    // and this maps the files this unit has seen to X. On the next
     // `#include` of the same name, if `X` is still defined we short-circuit
     // without opening + lexing the file again. Same optimization gcc and
     // clang document as "controlling macro" detection — it's what lets
@@ -106,6 +127,8 @@ internal sealed class CPreprocessor : C.IPreprocessor
     // per directive, carrying the content-hash key into _embeds (no lexer rule —
     // the terminal is produced here, never scanned). See c.lalr.yaml's EMBED.
     private readonly int _embedSymbolId;
+    // The `#include` terminal, which marks an included file's place in the stream.
+    private readonly int _includeSymbolId;
     // The `#pragma` terminal, reused as the carrier of a `#pragma pack` directive
     // (a PackPragma content) that PragmaPackRewriter consumes before the parser.
     private readonly int _pragmaSymbolId;
@@ -153,6 +176,7 @@ internal sealed class CPreprocessor : C.IPreprocessor
         _idSymbolId = symMap["ID"];
         _embedSymbolId = symMap["EMBED"];
         _pragmaSymbolId = symMap["#pragma"];
+        _includeSymbolId = symMap["#include"];
         Macros = new MacroEngine(this);
         foreach (var d in predefines)
         {
@@ -184,7 +208,7 @@ internal sealed class CPreprocessor : C.IPreprocessor
     /// </summary>
     private Item[] LexMacroValue(string text)
     {
-        using var lex = Compiler.LexC(text, _lexerTable);
+        using var lex = Compiler.LexC(System.Text.Encoding.UTF8.GetBytes(text), _lexerTable);
         var list = new List<Item>();
         while (lex.MoveNext()) { list.Add(lex.Current); }
         return list.ToArray();
@@ -226,10 +250,10 @@ internal sealed class CPreprocessor : C.IPreprocessor
 
     /// <summary>
     /// <c>#include "name"</c> / <c>#include &lt;name&gt;</c>: resolve the file
-    /// (<see cref="Compiler.IncludeResolver"/>), then preprocess and macro-expand
-    /// it in place. A name that resolves to no file is a fatal error, as in every
-    /// C compiler: carrying on would only surface later as an unexpanded macro or
-    /// an undeclared name far from the cause.
+    /// (<see cref="Compiler.IncludeResolver"/>) and put it in the directive's place,
+    /// where the <see cref="MacroExpander"/> reads it. A name that resolves to no
+    /// file is a fatal error, as in every C compiler: carrying on would only surface
+    /// later as an unexpanded macro or an undeclared name far from the cause.
     /// </summary>
     public IEnumerable<Item> OnInclude(IReadOnlyList<Item> args)
     {
@@ -270,77 +294,48 @@ internal sealed class CPreprocessor : C.IPreprocessor
             IncludeOptimizationHits++;
             return Array.Empty<Item>();
         }
+        if (_includers.Count == MaxIncludeDepth)
+        {
+            throw new CompileException(
+                $"{_currentlyIncluding}:{line}: fatal error: #include of '{name}' is nested {MaxIncludeDepth} files deep");
+        }
         if (!_resolver.TryRead(file, name, out var source, out var readError))
         {
             throw new CompileException(
                 $"{_currentlyIncluding}:{line}: fatal error: '{name}' could not be read: {readError}");
         }
-        // First-time include of this file: scan the source text for a
-        // controlling header guard. Cache the result (or null) so the
-        // detection cost is paid at most once per file.
-        if (!_fileGuards.ContainsKey(file.Key))
-        {
-            _fileGuards[file.Key] = DetectControllingMacro(source);
-        }
-        var saved = _currentlyIncluding;
-        var savedKey = _currentKey;
-        var savedDir = _currentDir;
-        // A #line remap is per-file: the included file starts fresh (physical
-        // line 1, its own presumed name), so reset on entry and restore the
-        // includer's remap on exit.
-        var savedLineDelta = _lineDelta;
-        var savedFileOverride = _fileOverride;
-        _currentlyIncluding = name;
-        _currentKey = file.Key;
-        _currentDir = file.Directory;
+        _fileGuards[file.Key] = _resolver.GuardOf(file, source);
+        return [new IncludedFile(_includeSymbolId, args[0].Position, name, file, source)];
+    }
+
+    /// <summary>How deep files may include each other, as gcc has it. Only a header that includes itself without a guard
+    /// comes near.</summary>
+    private const int MaxIncludeDepth = 200;
+
+    /// <summary>The files that are being read around the current one, as they were left: see <see cref="_currentlyIncluding"/>
+    /// and <see cref="_lineDelta"/>.</summary>
+    private readonly Stack<(string? Name, string? Key, string? Dir, int LineDelta, string? FileOverride)> _includers = new();
+
+    /// <summary>Whether the units of this compile share the tokens of the headers they include.</summary>
+    internal bool SharesHeaderTokens => _resolver.SharesTokens;
+
+    /// <summary>Begin reading <paramref name="included"/>, an <c>#include</c> the <see cref="MacroExpander"/> has come to:
+    /// its tokens, directives run as they are reached. Everything until <see cref="LeaveInclude"/> belongs to it.</summary>
+    internal PreprocessorTokenStream EnterInclude(IncludedFile included)
+    {
+        _includers.Push((_currentlyIncluding, _currentKey, _currentDir, _lineDelta, _fileOverride));
+        _currentlyIncluding = included.Name;
+        _currentKey = included.File.Key;
+        _currentDir = included.File.Directory;
+        // A #line remap is per file: the included one starts fresh (physical line 1, its own presumed name).
         _lineDelta = 0;
         _fileOverride = null;
-        try
-        {
-            // Lex a synthetic system header in a reserved line band so every
-            // prototype it declares lands at Line >= SyntheticLineBase, flagging
-            // it FromSystemHeader (runtime-provided — never an `-l` import
-            // candidate). A user `-I` header that shares a synthetic name is
-            // found first and stays at line 1, like every user header and `.c`
-            // splice.
-            var initialLine = file.IsSynthetic
-                ? Ir.SrcPos.SyntheticLineBase
-                : 1;
-            using var subLexer = Compiler.LexC(source, _lexerTable, initialLine);
-            using var subPreproc = WrapPreprocessor(subLexer);
-            // Expand function-like macros WITHIN the include, mirroring the
-            // top-level pipeline (where MacroExpander sits above the preprocessor).
-            // Without this, a macro the included file both DEFINES and #undefs —
-            // chibi's param.c is `#define _I(x) … / use(s) / #undef _I` — is
-            // removed from the table by its own trailing #undef while this
-            // OnInclude is still draining the body, so the single downstream
-            // MacroExpander (which only sees the already-drained include) finds
-            // `_I` undefined and leaves `_I(…)` raw → CS0103 in the emit. Expanding
-            // here, while the definition is still live, matches how the top-level
-            // #define→use→#undef token stream lazily expands each use before the
-            // #undef is reached. (A file that defines without undefining — e.g.
-            // opcodes.c's `_I` — worked either way; this fixes the undef case.)
-            // Each token leaves as an ExpandedItem so the includer's expander
-            // (which sees them only after the whole file, #defines and all, has
-            // been processed) does not expand them a second time.
-            using var subMacro = new MacroExpander(subPreproc, this);
-            var tokens = new List<Item>();
-            while (subMacro.MoveNext())
-            {
-                var t = subMacro.Current;
-                tokens.Add(t as ExpandedItem ?? new ExpandedItem(t));
-            }
-            return tokens;
-        }
-        finally
-        {
-            _currentlyIncluding = saved;
-            _currentKey = savedKey;
-            _currentDir = savedDir;
-            _lineDelta = savedLineDelta;
-            _fileOverride = savedFileOverride;
-        }
+        return WrapPreprocessor(_resolver.Lex(included.File, included.Source, _lexerTable));
     }
+
+    /// <summary>The file <see cref="EnterInclude"/> began has ended: back to the one that includes it.</summary>
+    internal void LeaveInclude() =>
+        (_currentlyIncluding, _currentKey, _currentDir, _lineDelta, _fileOverride) = _includers.Pop();
 
     /// <summary>
     /// C23 <c>#embed "file"</c> / <c>#embed &lt;file&gt;</c>. Reads the named
@@ -542,10 +537,9 @@ internal sealed class CPreprocessor : C.IPreprocessor
     /// <remarks>
     /// Operates on the raw source text rather than the lexer's tokens
     /// because (a) directives need a different tokenisation than C
-    /// statements and (b) we want this to run BEFORE the recursive
-    /// preprocess, so it can decide whether to even enter that recursion.
+    /// statements and (b) the answer is wanted before the file is lexed.
     /// </remarks>
-    internal static string? DetectControllingMacro(string source)
+    internal static string? DetectControllingMacro(ReadOnlySpan<byte> source)
     {
         var i = SkipWhitespaceAndComments(source, 0);
         if (!MatchDirective(source, ref i, "ifndef")) { return null; }
@@ -612,7 +606,7 @@ internal sealed class CPreprocessor : C.IPreprocessor
         return guardName;
     }
 
-    private static int SkipWhitespaceAndComments(string s, int i)
+    private static int SkipWhitespaceAndComments(ReadOnlySpan<byte> s, int i)
     {
         while (i < s.Length)
         {
@@ -642,13 +636,13 @@ internal sealed class CPreprocessor : C.IPreprocessor
         return i;
     }
 
-    private static int SkipHSpace(string s, int i)
+    private static int SkipHSpace(ReadOnlySpan<byte> s, int i)
     {
         while (i < s.Length && (s[i] == ' ' || s[i] == '\t')) { i++; }
         return i;
     }
 
-    private static int SkipToEndOfLine(string s, int i)
+    private static int SkipToEndOfLine(ReadOnlySpan<byte> s, int i)
     {
         while (i < s.Length && s[i] != '\n') { i++; }
         if (i < s.Length) { i++; }
@@ -660,7 +654,7 @@ internal sealed class CPreprocessor : C.IPreprocessor
     /// at position <paramref name="i"/>. Advances <paramref name="i"/>
     /// past the directive keyword on success.
     /// </summary>
-    private static bool MatchDirective(string s, ref int i, string keyword)
+    private static bool MatchDirective(ReadOnlySpan<byte> s, ref int i, string keyword)
     {
         var start = i;
         if (i >= s.Length || s[i] != '#') { return false; }
@@ -673,7 +667,7 @@ internal sealed class CPreprocessor : C.IPreprocessor
         }
         var after = i + keyword.Length;
         // Reject identifier continuation: `#ifndefined` is not `#ifndef`.
-        if (after < s.Length && (char.IsLetterOrDigit(s[after]) || s[after] == '_'))
+        if (after < s.Length && IsNameByte(s[after]))
         {
             i = start;
             return false;
@@ -682,11 +676,14 @@ internal sealed class CPreprocessor : C.IPreprocessor
         return true;
     }
 
-    private static bool ReadIdent(string s, ref int i, out string name)
+    /// <summary>Whether <paramref name="b"/> can be part of an identifier; any byte of a non-ASCII letter counts.</summary>
+    private static bool IsNameByte(byte b) => b >= 0x80 || b == (byte)'_' || char.IsAsciiLetterOrDigit((char)b);
+
+    private static bool ReadIdent(ReadOnlySpan<byte> s, ref int i, out string name)
     {
         var start = i;
-        while (i < s.Length && (char.IsLetterOrDigit(s[i]) || s[i] == '_')) { i++; }
-        name = s[start..i];
+        while (i < s.Length && IsNameByte(s[i])) { i++; }
+        name = System.Text.Encoding.UTF8.GetString(s[start..i]);
         return name.Length > 0;
     }
 
@@ -818,6 +815,9 @@ internal sealed class CPreprocessor : C.IPreprocessor
     /// <summary>The name of the file being processed, for diagnostics.</summary>
     internal string DiagnosticFile => _fileOverride ?? _currentlyIncluding ?? "<input>";
 
+    /// <summary>The handlers of the directives, by symbol: the same for the unit and every file it includes.</summary>
+    private IReadOnlyDictionary<int, Func<IReadOnlyList<Item>, IEnumerable<Item>>>? _directives;
+
     /// <summary>
     /// Wrap <paramref name="lexer"/> in the directive / conditional stage: the
     /// directives dispatch here, ordinary text passes through untouched (a
@@ -825,7 +825,7 @@ internal sealed class CPreprocessor : C.IPreprocessor
     /// <c>#elif</c> conditions are evaluated by <see cref="EvaluateCondition"/>.
     /// </summary>
     internal PreprocessorTokenStream WrapPreprocessor(ISyncIterator<Item> lexer)
-        => new(lexer, C.BuildPreprocessor(this), rewrite: null, C.BuildConditionals(this))
+        => new(lexer, _directives ??= C.BuildPreprocessor(this), rewrite: null, C.BuildConditionals(this))
         {
             EvaluateCondition = EvaluateCondition,
         };

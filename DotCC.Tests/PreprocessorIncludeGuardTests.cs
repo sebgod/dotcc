@@ -26,37 +26,37 @@ public sealed class PreprocessorIncludeGuardTests
     [Fact]
     public void detects_minimal_guard() =>
         CPreprocessor.DetectControllingMacro(
-            "#ifndef _FOO_H\n#define _FOO_H\n#endif\n")
+            "#ifndef _FOO_H\n#define _FOO_H\n#endif\n"u8)
             .ShouldBe("_FOO_H");
 
     [Fact]
     public void detects_guard_with_body() =>
         CPreprocessor.DetectControllingMacro(
-            "#ifndef _FOO_H\n#define _FOO_H\nint foo(int x);\n#endif\n")
+            "#ifndef _FOO_H\n#define _FOO_H\nint foo(int x);\n#endif\n"u8)
             .ShouldBe("_FOO_H");
 
     [Fact]
     public void detects_guard_with_leading_blank_lines() =>
         CPreprocessor.DetectControllingMacro(
-            "\n\n#ifndef _FOO_H\n#define _FOO_H\n#endif\n")
+            "\n\n#ifndef _FOO_H\n#define _FOO_H\n#endif\n"u8)
             .ShouldBe("_FOO_H");
 
     [Fact]
     public void detects_guard_with_leading_block_comment() =>
         CPreprocessor.DetectControllingMacro(
-            "/* (c) 2026 */\n#ifndef _FOO_H\n#define _FOO_H\n#endif\n")
+            "/* (c) 2026 */\n#ifndef _FOO_H\n#define _FOO_H\n#endif\n"u8)
             .ShouldBe("_FOO_H");
 
     [Fact]
     public void detects_guard_with_leading_line_comment() =>
         CPreprocessor.DetectControllingMacro(
-            "// header for foo\n#ifndef _FOO_H\n#define _FOO_H\n#endif\n")
+            "// header for foo\n#ifndef _FOO_H\n#define _FOO_H\n#endif\n"u8)
             .ShouldBe("_FOO_H");
 
     [Fact]
     public void detects_guard_with_trailing_blank_lines_and_comments() =>
         CPreprocessor.DetectControllingMacro(
-            "#ifndef _FOO_H\n#define _FOO_H\n#endif\n\n/* end */\n")
+            "#ifndef _FOO_H\n#define _FOO_H\n#endif\n\n/* end */\n"u8)
             .ShouldBe("_FOO_H");
 
     [Fact]
@@ -65,14 +65,14 @@ public sealed class PreprocessorIncludeGuardTests
         // depth counter — only the outermost #endif closes the controlling
         // guard.
         CPreprocessor.DetectControllingMacro(
-            "#ifndef _FOO_H\n#define _FOO_H\n#if 1\nint x;\n#endif\n#endif\n")
+            "#ifndef _FOO_H\n#define _FOO_H\n#if 1\nint x;\n#endif\n#endif\n"u8)
             .ShouldBe("_FOO_H");
 
     [Fact]
     public void detects_guard_with_inner_else() =>
         // #else doesn't change nesting depth.
         CPreprocessor.DetectControllingMacro(
-            "#ifndef _FOO_H\n#define _FOO_H\n#if 1\n#else\n#endif\n#endif\n")
+            "#ifndef _FOO_H\n#define _FOO_H\n#if 1\n#else\n#endif\n#endif\n"u8)
             .ShouldBe("_FOO_H");
 
     [Fact]
@@ -80,7 +80,7 @@ public sealed class PreprocessorIncludeGuardTests
         // Real-world headers often have `#   ifndef` or `# define` with
         // extra horizontal whitespace between the `#` and the keyword.
         CPreprocessor.DetectControllingMacro(
-            "#  ifndef _FOO_H\n#   define _FOO_H\n#endif\n")
+            "#  ifndef _FOO_H\n#   define _FOO_H\n#endif\n"u8)
             .ShouldBe("_FOO_H");
 
     // -----------------------------------------------------------------
@@ -89,11 +89,11 @@ public sealed class PreprocessorIncludeGuardTests
 
     [Fact]
     public void rejects_empty_file() =>
-        CPreprocessor.DetectControllingMacro("").ShouldBeNull();
+        CPreprocessor.DetectControllingMacro(""u8).ShouldBeNull();
 
     [Fact]
     public void rejects_file_with_no_directives() =>
-        CPreprocessor.DetectControllingMacro("int foo(int x);\n").ShouldBeNull();
+        CPreprocessor.DetectControllingMacro("int foo(int x);\n"u8).ShouldBeNull();
 
     [Fact]
     public void rejects_mismatched_ifndef_define_names() =>
@@ -101,7 +101,7 @@ public sealed class PreprocessorIncludeGuardTests
         // proper guard — the macro that gets defined isn't the one being
         // tested, so re-including would re-process everything.
         CPreprocessor.DetectControllingMacro(
-            "#ifndef _FOO_H\n#define _BAR_H\n#endif\n")
+            "#ifndef _FOO_H\n#define _BAR_H\n#endif\n"u8)
             .ShouldBeNull();
 
     [Fact]
@@ -109,7 +109,7 @@ public sealed class PreprocessorIncludeGuardTests
     {
         // Real C code before the `#ifndef` means the file isn't a
         // pure guard wrapping — re-including would re-emit that code.
-        var source = "int x;\n#ifndef _FOO_H\n#define _FOO_H\n#endif\n";
+        var source = "int x;\n#ifndef _FOO_H\n#define _FOO_H\n#endif\n"u8;
         CPreprocessor.DetectControllingMacro(source).ShouldBeNull();
     }
 
@@ -118,28 +118,28 @@ public sealed class PreprocessorIncludeGuardTests
     {
         // Anything past the closing #endif (other than whitespace and
         // comments) means re-including would still emit it.
-        var source = "#ifndef _FOO_H\n#define _FOO_H\n#endif\nint y;\n";
+        var source = "#ifndef _FOO_H\n#define _FOO_H\n#endif\nint y;\n"u8;
         CPreprocessor.DetectControllingMacro(source).ShouldBeNull();
     }
 
     [Fact]
     public void rejects_file_with_only_ifndef_no_define() =>
         CPreprocessor.DetectControllingMacro(
-            "#ifndef _FOO_H\nint x;\n#endif\n")
+            "#ifndef _FOO_H\nint x;\n#endif\n"u8)
             .ShouldBeNull();
 
     [Fact]
     public void rejects_file_without_endif() =>
         // Malformed file (missing endif) — better safe than wrong.
         CPreprocessor.DetectControllingMacro(
-            "#ifndef _FOO_H\n#define _FOO_H\nint x;\n")
+            "#ifndef _FOO_H\n#define _FOO_H\nint x;\n"u8)
             .ShouldBeNull();
 
     [Fact]
     public void rejects_ifdef_instead_of_ifndef() =>
         // `#ifdef` is the opposite test — same shape but not a guard.
         CPreprocessor.DetectControllingMacro(
-            "#ifdef _FOO_H\n#define _FOO_H\n#endif\n")
+            "#ifdef _FOO_H\n#define _FOO_H\n#endif\n"u8)
             .ShouldBeNull();
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class PreprocessorIncludeGuardTests
         // should not claim files that only use pragma-once as their
         // include-guard mechanism.
         => CPreprocessor.DetectControllingMacro(
-            "#pragma once\nint foo(int);\n")
+            "#pragma once\nint foo(int);\n"u8)
             .ShouldBeNull();
 
     // -----------------------------------------------------------------
@@ -182,8 +182,8 @@ public sealed class PreprocessorIncludeGuardTests
             var pre = new CPreprocessor(lexerTable, Compiler.BuildIncludeResolver(null), System.Array.Empty<string>());
             pre.SetActiveFile(srcPath);
             using var lex = LALR.CC.LexicalGrammar.BytesLexer.FromString(File.ReadAllText(srcPath), lexerTable);
-            using var wrap = pre.WrapPreprocessor(lex);
-            while (wrap.MoveNext()) { /* drain */ }
+            using var expanded = new MacroExpander(pre.WrapPreprocessor(lex), pre);
+            while (expanded.MoveNext()) { /* drain */ }
 
             pre.IncludeOptimizationHits.ShouldBe(1);
         }
@@ -211,8 +211,8 @@ public sealed class PreprocessorIncludeGuardTests
             var pre = new CPreprocessor(lexerTable, Compiler.BuildIncludeResolver(null), System.Array.Empty<string>());
             pre.SetActiveFile(srcPath);
             using var lex = LALR.CC.LexicalGrammar.BytesLexer.FromString(File.ReadAllText(srcPath), lexerTable);
-            using var wrap = pre.WrapPreprocessor(lex);
-            while (wrap.MoveNext()) { /* drain */ }
+            using var expanded = new MacroExpander(pre.WrapPreprocessor(lex), pre);
+            while (expanded.MoveNext()) { /* drain */ }
 
             pre.IncludeOptimizationHits.ShouldBe(0);
         }
