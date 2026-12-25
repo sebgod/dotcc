@@ -16,7 +16,7 @@ namespace DotCC.Tests;
 public sealed unsafe class LibcScanfTests
 {
     private static string Str(byte* p) => System.Text.Encoding.UTF8.GetString(p, (int)strlen(p));
-    private static string Wstr(char* p) => new(p, 0, wcslen(p));
+    private static string Wstr(char* p) => new(p, 0, (int)wcslen(p));
 
     // ---- directives -------------------------------------------------------
 

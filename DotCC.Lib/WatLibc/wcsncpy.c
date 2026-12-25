@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-wchar_t *wcsncpy(wchar_t *dst, wchar_t *src, size_t n)
+wchar_t *wcsncpy(wchar_t *restrict dst, const wchar_t *restrict src, size_t n)
 {
     size_t i = 0;
     for (; i < n && src[i]; i++) { dst[i] = src[i]; }

@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stddef.h>
 
-char *asctime_r(struct tm *t, char *buf)
+char *asctime_r(const struct tm *restrict t, char *restrict buf)
 {
     if (t == NULL || buf == NULL) { return NULL; }
     sprintf(buf, "%.3s %.3s%3d %.2d:%.2d:%.2d %d\n",

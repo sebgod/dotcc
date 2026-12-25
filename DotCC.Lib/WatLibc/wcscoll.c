@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-int wcscoll(wchar_t *a, wchar_t *b)
+int wcscoll(const wchar_t *a, const wchar_t *b)
 {
     return wcscmp(a, b);
 }

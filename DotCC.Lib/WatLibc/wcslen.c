@@ -3,9 +3,9 @@
 #include <string.h>
 #include <stdlib.h>
 
-int wcslen(wchar_t *s)
+size_t wcslen(const wchar_t *s)
 {
-    int n = 0;
+    size_t n = 0;
     while (s[n]) { n++; }
     return n;
 }

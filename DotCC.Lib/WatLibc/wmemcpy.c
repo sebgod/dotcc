@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-wchar_t *wmemcpy(wchar_t *dst, wchar_t *src, size_t n)
+wchar_t *wmemcpy(wchar_t *restrict dst, const wchar_t *restrict src, size_t n)
 {
     memcpy(dst, src, n * sizeof(wchar_t));
     return dst;

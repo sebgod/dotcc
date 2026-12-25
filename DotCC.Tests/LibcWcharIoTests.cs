@@ -22,7 +22,7 @@ namespace DotCC.Tests;
 [Collection("Console")]
 public sealed unsafe class LibcWcharIoTests
 {
-    private static string Wstr(char* p) => p == null ? "<null>" : new string(p, 0, wcslen(p));
+    private static string Wstr(char* p) => p == null ? "<null>" : new string(p, 0, (int)wcslen(p));
 
     private static FILE* Fopen(string path, string mode)
     {
@@ -39,6 +39,17 @@ public sealed unsafe class LibcWcharIoTests
         Path.Combine(Path.GetTempPath(), $"dotcc-wio-{Guid.NewGuid():N}.txt");
 
     // ---- swprintf (wide formatted output into a buffer) ------------------
+
+    /// <summary>A bound past <c>int.MaxValue</c> is clamped, not narrowed to a negative one.</summary>
+    [Fact]
+    public void swprintf_takes_a_bound_past_int_MaxValue()
+    {
+        char* buf = stackalloc char[16];
+        swprintf(buf, (ulong)int.MaxValue + 5, L16("v=%d\0")).Arg(7).Done().ShouldBe(3);
+        Wstr(buf).ShouldBe("v=7");
+        swprintf(buf, ulong.MaxValue, L16("v=%d\0")).Arg(8).Done().ShouldBe(3);
+        Wstr(buf).ShouldBe("v=8");
+    }
 
     [Fact]
     public void swprintf_formats_into_wide_buffer()

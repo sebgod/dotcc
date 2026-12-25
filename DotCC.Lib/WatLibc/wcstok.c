@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-wchar_t *wcstok(wchar_t *str, wchar_t *delim, wchar_t **saveptr)
+wchar_t *wcstok(wchar_t *restrict str, const wchar_t *restrict delim, wchar_t **restrict saveptr)
 {
     wchar_t *s = str ? str : *saveptr;
     if (s == NULL) { return NULL; }

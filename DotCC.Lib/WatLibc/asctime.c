@@ -2,7 +2,7 @@
    compiled with the program. */
 #include <time.h>
 
-char *asctime(struct tm *t)
+char *asctime(const struct tm *t)
 {
     static char buf[64];
     return asctime_r(t, buf);

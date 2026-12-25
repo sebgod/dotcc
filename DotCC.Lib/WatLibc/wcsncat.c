@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-wchar_t *wcsncat(wchar_t *dst, wchar_t *src, size_t n)
+wchar_t *wcsncat(wchar_t *restrict dst, const wchar_t *restrict src, size_t n)
 {
     wchar_t *p = dst + wcslen(dst);
     size_t i = 0;

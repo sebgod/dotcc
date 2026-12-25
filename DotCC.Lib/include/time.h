@@ -20,6 +20,9 @@
 #define NULL ((void *)0)
 #endif
 
+/* size_t (C11 7.27.1), the same typedef as <stddef.h>'s (C11 6.7p3 allows the repeat). */
+typedef unsigned long size_t;
+
 typedef long time_t;
 typedef long clock_t;
 
@@ -76,19 +79,19 @@ int nanosleep(const struct timespec* req, struct timespec* rem);
 
 /* Calendar conversions. gmtime/localtime/asctime/ctime return a pointer
    into a reused static buffer (overwritten by the next call). */
-struct tm* gmtime(time_t* timer);
-struct tm* localtime(time_t* timer);
+struct tm* gmtime(const time_t* timer);
+struct tm* localtime(const time_t* timer);
 time_t mktime(struct tm* t);
-char* asctime(struct tm* t);
-char* ctime(time_t* timer);
-int strftime(char* s, int max, char* fmt, struct tm* t);
+char* asctime(const struct tm* t);
+char* ctime(const time_t* timer);
+size_t strftime(char* restrict s, size_t max, const char* restrict fmt, const struct tm* restrict t);
 
 /* Reentrant variants (POSIX): the caller owns the output buffer. These are
    the primitives; the plain forms above wrap them with a thread-local buffer.
    asctime_r/ctime_r require buf to hold at least 26 bytes. */
-struct tm* gmtime_r(time_t* timer, struct tm* result);
-struct tm* localtime_r(time_t* timer, struct tm* result);
-char* asctime_r(struct tm* t, char* buf);
-char* ctime_r(time_t* timer, char* buf);
+struct tm* gmtime_r(const time_t* restrict timer, struct tm* restrict result);
+struct tm* localtime_r(const time_t* restrict timer, struct tm* restrict result);
+char* asctime_r(const struct tm* restrict t, char* restrict buf);
+char* ctime_r(const time_t* timer, char* buf);
 
 #endif

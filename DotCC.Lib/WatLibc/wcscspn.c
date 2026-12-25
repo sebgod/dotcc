@@ -3,9 +3,9 @@
 #include <string.h>
 #include <stdlib.h>
 
-int wcscspn(wchar_t *s, wchar_t *reject)
+size_t wcscspn(const wchar_t *s, const wchar_t *reject)
 {
-    int n = 0;
+    size_t n = 0;
     while (s[n] && !wcschr(reject, s[n])) { n++; }
     return n;
 }

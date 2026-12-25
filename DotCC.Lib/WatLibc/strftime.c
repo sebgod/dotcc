@@ -8,16 +8,16 @@
 #include <string.h>
 #include <stddef.h>
 
-int strftime(char *s, int max, char *fmt, struct tm *t)
+size_t strftime(char *restrict s, size_t max, const char *restrict fmt, const struct tm *restrict t)
 {
-    if (s == NULL || fmt == NULL || t == NULL || max <= 0) { return 0; }
+    if (s == NULL || fmt == NULL || t == NULL || max == 0) { return 0; }
     int wd = (t->tm_wday % 7 + 7) % 7;
     int mo = (t->tm_mon % 12 + 12) % 12;
     int year = 1900 + t->tm_year;
-    int n = 0;
+    size_t n = 0;
     char num[32];
     int stop = 0;
-    for (char *p = fmt; *p && !stop; p++)
+    for (const char *p = fmt; *p && !stop; p++)
     {
         const char *piece = num;
         char one[3] = { 0, 0, 0 };

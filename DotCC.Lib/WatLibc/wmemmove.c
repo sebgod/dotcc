@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-wchar_t *wmemmove(wchar_t *dst, wchar_t *src, size_t n)
+wchar_t *wmemmove(wchar_t *dst, const wchar_t *src, size_t n)
 {
     memmove(dst, src, n * sizeof(wchar_t));
     return dst;

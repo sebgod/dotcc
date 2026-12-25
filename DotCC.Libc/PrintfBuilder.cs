@@ -653,7 +653,7 @@ public unsafe ref struct PrintfBuilder
     /// read their format through it at <c>Done</c>, as the narrow forms read theirs.</summary>
     internal static byte[] RentUtf8(char* w, out int len)
     {
-        var units = new ReadOnlySpan<char>(w, Libc.wcslen(w));
+        var units = new ReadOnlySpan<char>(w, (int)Libc.wcslen(w));
         var buf = System.Buffers.ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(units.Length) + 1);
         len = Encoding.UTF8.GetBytes(units, buf);
         buf[len] = 0;

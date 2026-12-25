@@ -2,7 +2,7 @@
    compiled with the program. */
 #include <time.h>
 
-struct tm *gmtime(time_t *timer)
+struct tm *gmtime(const time_t *timer)
 {
     static struct tm buf;
     return gmtime_r(timer, &buf);
