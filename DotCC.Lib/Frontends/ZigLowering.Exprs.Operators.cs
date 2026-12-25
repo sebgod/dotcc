@@ -54,8 +54,8 @@ internal sealed partial class ZigLowering
             case Zig.SubSat a:  return SatBin("SatSub", a.Arg0, a.Arg2);
             case Zig.MulSat a:  return SatBin("SatMul", a.Arg0, a.Arg2);
             case Zig.ShlSat a:  return SatShl(a.Arg0, a.Arg2);
-            case Zig.DivOp a:   return RejectRuntimeSignedDivision(Bin(BinOp.Div, a.Arg0, a.Arg2), PeerZigType(a.Arg0, a.Arg2));
-            case Zig.ModOp a:   return RejectRuntimeSignedDivision(Bin(BinOp.Mod, a.Arg0, a.Arg2), PeerZigType(a.Arg0, a.Arg2));
+            case Zig.DivOp a:   return Bin(BinOp.Div, a.Arg0, a.Arg2);
+            case Zig.ModOp a:   return Bin(BinOp.Mod, a.Arg0, a.Arg2);
             // comparison (non-associative in the grammar)
             case Zig.CmpEq a:   return Bin(BinOp.Eq, a.Arg0, a.Arg2);
             case Zig.CmpNe a:   return Bin(BinOp.Ne, a.Arg0, a.Arg2);
@@ -75,13 +75,13 @@ internal sealed partial class ZigLowering
             case Zig.Shr a:     return Bin(BinOp.Shr, a.Arg0, a.Arg2);
             // value prefix
             case Zig.PreNeg p:    return Pre(UnOp.Neg, p.Arg1);
-            // `-%x`: `0 -% x` at the operand's type, wrapping as the infix form does (C#'s unchecked arithmetic, narrowed back).
+            // `-%x`: `0 -% x` at the operand's type, wrapping as the infix form does.
             case Zig.PreNegWrap p:
             {
                 var operand = LowerExpr(p.Arg1);
-                var t = operand.Type.Unqualified;
-                var negated = new Binary(BinOp.Sub, new LitInt("0", 0) { Type = CType.Int }, operand) { Type = t };
-                return new Cast(t, negated) { Type = t };
+                return IntegerTypeOf(operand.Type) is { } t
+                    ? IntegerOp(BinOp.Sub, IntLit(0), operand, t, wraps: true)
+                    : throw new IrUnsupportedException($"zig: `-%` expects an integer, got {operand.Type.Describe()}");
             }
             case Zig.PreBitNot p: return Pre(UnOp.BitNot, p.Arg1);
             case Zig.PreNot p:    return Pre(UnOp.LogNot, p.Arg1);

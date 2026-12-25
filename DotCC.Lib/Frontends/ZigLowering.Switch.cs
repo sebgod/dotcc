@@ -706,6 +706,7 @@ internal sealed partial class ZigLowering
         var subjectImpure = _hoistImpureSeen;
         var subject = LowerExpr(subjectItem);
         var arms = new List<SwitchExprArm>();
+        var armValues = new List<(Item, CExpr)>();
         // What each arm hoisted: an arm runs only when selected, so its statements stay with it (task #203).
         var armHoists = new List<List<CStmt>>();
         foreach (var prongItem in Flatten(prongsItem))
@@ -719,6 +720,7 @@ internal sealed partial class ZigLowering
             }
             var (value, hoisted) = LowerArmIsolated(() => LowerExprSink(peValue, sink));
             armHoists.Add(hoisted);
+            armValues.Add((peValue, value));
             // `else` → the `_` default arm; otherwise the prong's case values become the arm's
             // labels (a multi-value prong → several, rendered `a or b`), reusing LowerCaseVals so an
             // inclusive range `lo...hi` lowers to a relational-pattern label exactly as in a
@@ -741,19 +743,11 @@ internal sealed partial class ZigLowering
         {
             arms[^1] = arms[^1] with { Labels = null };
         }
-        // The result type is the sink, else inferred from the first value-yielding arm.
-        var resultType = sink
-            ?? arms.Select(a => a.Value.Type).FirstOrDefault(t => t is not null)
-            ?? CType.Int;
-        if (armHoists.Any(h => h.Count > 0))
-        {
-            return HoistedValueSwitch(subject, subjectImpure, arms, armHoists,
-                HoistedResultType(sink, resultType, arms.Select(a => a.Value)));
-        }
-        return new SwitchExpr(subject, arms)
-        {
-            Type = sink is null ? arms.Aggregate(resultType, (type, a) => PeerSentinel(type, a.Value.Type)) : resultType,
-        };
+        // The result type is the sink, else what the arms meet at.
+        var resultType = sink ?? PeerOfArms(armValues);
+        return armHoists.Any(h => h.Count > 0)
+            ? HoistedValueSwitch(subject, subjectImpure, arms, armHoists, HoistedResultType(sink, resultType, armValues))
+            : new SwitchExpr(subject, arms) { Type = resultType };
     }
     /// <summary>A switch EXPRESSION over a compile-time-known integer whose prongs a runtime C# switch
     /// expression cannot carry (a <c>|x|</c> capture): std.math.IntFittingRange's

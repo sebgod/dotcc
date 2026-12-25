@@ -123,7 +123,7 @@ internal sealed partial class ZigLowering
             {
                 var bytes = DotCC.EmitHelpers.StringByteValues(csv.Segments).ToList();
                 return UnrollInlineFor(bytes.Count, capture, CType.UChar, body,
-                    k => new LitInt(((int)bytes[(int)k]).ToString(System.Globalization.CultureInfo.InvariantCulture), bytes[(int)k]) { Type = CType.Int });   // an int constant narrows to the u8 capture
+                    k => IntegerLiteral(bytes[(int)k], CType.UChar));   // an int constant narrows to the u8 capture
             }
 
             // `inline for (arr) |x|` — over a fixed array of comptime-known length. The operand must be
@@ -333,6 +333,7 @@ internal sealed partial class ZigLowering
                 Name = captureName, Kind = SymKind.Var, Type = captureType,
                 IsConstexpr = folded is not null, ConstValue = folded ?? 0,
             });
+            _runtimeNames[sym] = IsRuntimeValue(init);
             // A copy is analysed with its index comptime-known, so its constant conditions settle as zig's do.
             _inlineUnrollDepth++;
             CStmt body;
@@ -363,6 +364,7 @@ internal sealed partial class ZigLowering
         {
             var tmp = _symbols.Declare(new Symbol { Name = "__tup", Kind = SymKind.Var, Type = tupleExpr.Type });
             pre.Add(new DeclStmt(new List<LocalDecl> { new(tmp, tupleExpr) }));
+            _runtimeNames[tmp] = IsRuntimeValue(tupleExpr);
             tupleRef = new VarRef(tmp) { Type = tupleExpr.Type, IsLValue = true };
         }
         var unroll = new InlineUnroll(_blockLabelCounter++);
@@ -374,6 +376,7 @@ internal sealed partial class ZigLowering
             {
                 var elemType = tuple.Elements[k];
                 var elemSym = _symbols.Declare(new Symbol { Name = elemName, Kind = SymKind.Var, Type = elemType });
+                _runtimeNames[elemSym] = IsRuntimeValue(tupleRef);
                 copy.Add(new DeclStmt(new List<LocalDecl> { new(elemSym, new TupleIndex(tupleRef, k, elemType) { Type = elemType }) }));
             }
             if (index is { name: var indexName, start: var start } && indexName != "_")
@@ -385,7 +388,6 @@ internal sealed partial class ZigLowering
                     Name = indexName, Kind = SymKind.Var, Type = CType.ULong,
                     IsConstexpr = _ir.ConstEval(at) is not null, ConstValue = _ir.ConstEval(at) ?? 0,
                 });
-                RecordValueBits(indexSym, 64, null);
                 copy.Add(new DeclStmt(new List<LocalDecl> { new(indexSym, at) }));
             }
             _inlineUnrollDepth++;
@@ -801,7 +803,7 @@ internal sealed partial class ZigLowering
         Item? elseItem = null)
     {
         var pre = new List<CStmt>();
-        var walks = new List<(CExpr? Slice, CType.Slice? Type, int? ElemBits, CExpr? Start, bool IsArrayValue)>(objects.Count);
+        var walks = new List<(CExpr? Slice, CType.Slice? Type, CExpr? Start, bool IsArrayValue)>(objects.Count);
         // The arrays the loop reads by value. Whether each is bound in place or as a copy is known once the body is lowered.
         var arrayReads = new List<(List<CStmt> Into, CExpr Array, CType.Array Type, Func<CExpr, CStmt> Bind)>();
         Seq ReadArray(CExpr array, CType.Array type, Func<CExpr, CStmt> bind)
@@ -842,7 +844,7 @@ internal sealed partial class ZigLowering
                     }
                     len ??= new Binary(BinOp.Sub, end, start) { Type = CType.ULong };
                 }
-                walks.Add((null, null, null, start, false));
+                walks.Add((null, null, start, false));
                 continue;
             }
             var value = LowerExpr(obj.Expr);
@@ -850,13 +852,12 @@ internal sealed partial class ZigLowering
             {
                 return LowerTupleFor(value, tuple, captures[k].Name, captures[k].ByRef, tupleIndex, bodyItem, elseItem);
             }
-            var elemBits = captures[k].ByRef ? null : DeclaredElemBitsOfValue(obj.Expr);
             if (value.Type.Unqualified is CType.Array arrayType && !captures[k].ByRef)
             {
                 var sliceType = new CType.Slice(arrayType.Element);
                 var walk = _symbols.Declare(new Symbol { Name = "__s", Kind = SymKind.Var, Type = sliceType });
                 pre.Add(ReadArray(value, arrayType, array => new DeclStmt(new List<LocalDecl> { new(walk, CoerceToSlice(array, sliceType)) })));
-                walks.Add((new VarRef(walk) { Type = sliceType, IsLValue = true }, sliceType, elemBits, null, true));
+                walks.Add((new VarRef(walk) { Type = sliceType, IsLValue = true }, sliceType, null, true));
                 continue;
             }
             // `for (&arr, 0..) |*e, i|` (std.simd.iota): the address of an array is walked as a slice over it, so a
@@ -873,7 +874,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     $"zig `for`: each object must be a slice, an array or a range; got {value.Type.Describe()}");
             }
-            walks.Add((Once(value, "__s"), slc, elemBits, null, false));
+            walks.Add((Once(value, "__s"), slc, null, false));
         }
         // The first slice's length wins over a bounded range's: it is the object zig checks the others against.
         if (walks.FirstOrDefault(w => w.Slice is not null) is { Slice: { } firstSlice })
@@ -887,7 +888,6 @@ internal sealed partial class ZigLowering
         // One range: its capture is the counter, from the start to the end. Else a counter of its own, from zero.
         var countsCapture = rangeEnd is not null && captures[0].Name != "_";
         var iSym = _symbols.Declare(new Symbol { Name = countsCapture ? captures[0].Name : "__i", Kind = SymKind.Var, Type = CType.ULong });
-        RecordValueBits(iSym, 64, null);   // a usize (task #132: real std's `{d}` asks its width)
         var iRef = new VarRef(iSym) { Type = CType.ULong, IsLValue = true };
         var init = new DeclStmt(new List<LocalDecl>
         {
@@ -905,7 +905,7 @@ internal sealed partial class ZigLowering
         for (var k = 0; k < walks.Count; k++)
         {
             if (captures[k].Name == "_" || countsCapture) { continue; }
-            var (sref, st, elemBits, start, isArrayValue) = walks[k];
+            var (sref, st, start, isArrayValue) = walks[k];
             CType capType;
             CExpr capInit;
             if (start is not null)
@@ -927,7 +927,6 @@ internal sealed partial class ZigLowering
             }
             var sym = _symbols.Declare(new Symbol { Name = captures[k].Name, Kind = SymKind.Var, Type = capType });
             _zigConstBindings.Add(sym);
-            RecordValueBits(sym, start is not null ? 64 : elemBits, null);
             CStmt Capture(CExpr element) => new DeclStmt(new List<LocalDecl> { new(sym, element) });
             // A row of a slice of arrays is a value as well; one of an array the loop walks by value cannot change.
             bodyStmts.Add(capType.Unqualified is CType.Array row && !isArrayValue ? ReadArray(capInit, row, Capture) : Capture(capInit));

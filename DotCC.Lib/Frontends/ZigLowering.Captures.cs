@@ -33,18 +33,6 @@ internal sealed partial class ZigLowering
             if (!copt.HasValue) { return elseItem is { } el ? LowerStmt(el) : new Seq(new List<CStmt>()); }
             using var symbolScope = EnterSymbolScope();
             BindFoldedCapture(capName, copt.Value, copt.Inner);
-            // The payload's declared width rides the capture (`if (comptime std.math.cast(usize, v)) |x|`: 64 bits),
-            // so an `anytype` it is passed to can answer `@typeInfo(@TypeOf(x)).int.bits`.
-            // A `field_attrs` entry's `defaultValue(T)` (task #162) is a `T`: its receiver has no runtime value to lower.
-            if (capName != "_" && _symbols.Resolve(capName) is { } foldedCap
-                && (DefaultValueCall(condItem) is var (_, defaultType) ? DeclaredBitsOfTypeArg(defaultType)
-                    // A `@typeInfo` payload's `sentinel()` (task #213) is comptime only: there is no value to lower.
-                    : IsTypeInfoSentinelCall(condItem) ? null
-                    : DeclaredBitsOfArgument(condItem))
-                   is { } capBits)
-            {
-                RecordValueBits(foldedCap, capBits, null);
-            }
             var folded = LowerStmt(thenItem);
             symbolScope.Dispose();
             return folded;
@@ -163,8 +151,6 @@ internal sealed partial class ZigLowering
             if (capName != "_")
             {
                 var capSym = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
-                // The payload's declared width (`if (std.math.cast(isize, v)) |x|`: 64), for an `anytype` it reaches.
-                if (DeclaredBitsOfLowered(cond) is { } runtimeCapBits) { RecordValueBits(capSym, runtimeCapBits, null); }
                 thenStmts.Add(new DeclStmt(new List<LocalDecl> { new(capSym, payloadInit) }));
             }
             thenStmts.Add(LowerStmt(thenItem));
@@ -284,19 +270,12 @@ internal sealed partial class ZigLowering
             && _comptimeOptionalVars.TryGetValue(sym, out info);
     }
     /// <summary>Bind a folded captured-<c>if</c> payload <paramref name="capName"/> to its comptime
-    /// literal for the taken then-branch (road-to-zig-std S4b). A narrow UNSIGNED inner type
-    /// (<c>u8</c>/<c>u16</c>) is bound as <c>int</c> so the folded literal renders as a bare <c>N</c>
-    /// (the value always fits) rather than <c>Nu</c> — a <c>uint</c> literal would not implicitly assign
-    /// to a <c>byte</c>/<c>ushort</c> sink (CS0266). Wider / signed inners keep their type. <c>_</c>
+    /// literal for the taken then-branch (road-to-zig-std S4b). <c>_</c>
     /// binds nothing. The caller wraps this in a fresh scope.</summary>
     private void BindFoldedCapture(string capName, long value, CType inner)
     {
         if (capName == "_") { return; }
-        var bindType = inner.Unqualified is CType.Prim { Integer: true, Signed: false, Bytes: <= 2 }
-            ? CType.Int
-            : inner;
-        var capSym = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = bindType });
-        _comptimeVars[capSym] = (value, bindType);
+        _comptimeVars[_symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = inner })] = (value, inner);
     }
     /// <summary>A value-position <c>if (x) |v| a else [|e|] b</c> (<c>ifExprCapture</c>): its payloads read, then
     /// <see cref="LowerIfCaptureExpr"/>. A by-reference capture there is a loud cut.</summary>
@@ -408,7 +387,7 @@ internal sealed partial class ZigLowering
         }
         var elseVal = LowerCaptureBranch(elseItem, sink, elseStmts);
         elseScope.Dispose();
-        var resultType = sink ?? PeerSentinel(thenVal.Type, elseVal.Type);
+        var resultType = sink ?? PeerOfArms((thenItem, thenVal), (elseItem, elseVal));
 
         // A result temp (declared before the statement), assigned by each branch of a real `if`.
         var resSym = _symbols.Declare(new Symbol { Name = "__ifcap" + _anfTempCounter++, Kind = SymKind.Var, Type = resultType });

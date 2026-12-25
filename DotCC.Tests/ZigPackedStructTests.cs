@@ -79,7 +79,7 @@ public sealed class ZigPackedStructTests
     public void A_comparison_against_u0_folds_away()
     {
         var cs = EmitZig(Program);
-        cs.ShouldMatch(@"ulong Mask__16_count\(Mask__16 self\)\s*\{\s*;\s*return \(ulong\)\(ZigMath\.PopCount\(self\.bits\)\);");
+        cs.ShouldMatch(@"ulong Mask__16_count\(Mask__16 self\)\s*\{\s*;\s*return \(byte\)ZigMath\.PopCount\(self\.bits\);");
     }
 
     [Fact]

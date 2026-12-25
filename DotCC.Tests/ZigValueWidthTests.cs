@@ -57,9 +57,9 @@ public sealed class ZigValueWidthTests
                 return @intCast(total - 154);
             }
             """);
-        cs.ShouldContain("bitsOf__u32w21(");   // u21 lowers to uint, but keys its own instance
+        cs.ShouldContain("bitsOf__u21(");   // u21 lowers to uint, but keys its own instance
         cs.ShouldContain("bitsOf__u32(");
-        cs.ShouldMatch(@"ushort bitsOf__u32w21\(uint x\)\s*\{\s*return 21;");
+        cs.ShouldMatch(@"ushort bitsOf__u21\(uint x\)\s*\{\s*return 21;");
         cs.ShouldMatch(@"ushort bitsOf__u64\(ulong x\)\s*\{\s*return 64;");
     }
 

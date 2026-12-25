@@ -15,15 +15,9 @@ namespace DotCC.Frontends;
 /// <c>TypeVal</c>), the W1/W4 lowering-tier tradition the whole wall was built on.
 ///
 /// <para><b>The fidelity rule.</b> A field is answered only when it is EXACTLY recoverable.
-/// <c>signedness</c>, <c>child</c>, <c>is_const</c> and <c>len</c> are read straight off the
-/// <see cref="CType"/> and are always right. <c>bits</c> is NOT: dotcc widens an arbitrary-width
-/// <c>uN</c>/<c>iN</c> to the smallest standard width (<c>u21</c> → a 32-bit <c>uint</c>), so the
-/// lowered type no longer knows it was declared with 21. It is therefore answered from the SOURCE
-/// SPELLING — the same rule <c>@typeName</c> already follows — which S5b then made travel WITH a
-/// type binding (see <see cref="_declaredIntBits"/>), so a <c>comptime T: type</c> param answers it
-/// too. Only an <c>anytype</c> param / <c>@TypeOf(expr)</c>, where the type is inferred from a
-/// VALUE and no spelling survives, is still refused. A silently-32 answer where zig says 21 is the
-/// one outcome worth refusing.</para>
+/// <c>signedness</c>, <c>bits</c>, <c>child</c>, <c>is_const</c> and <c>len</c> are read straight off the
+/// <see cref="CType"/>, whichever way the type was come by: a spelling, a <c>comptime T: type</c>
+/// parameter, or <c>@TypeOf(x)</c>.</para>
 ///
 /// <para>This file covers the scalar kinds and the tag of every kind, so a <c>switch</c> over
 /// <c>@typeInfo(T)</c> dispatches on ANY type. The aggregate kinds' member LISTS
@@ -40,15 +34,13 @@ internal sealed partial class ZigLowering
 {
     /// <summary>A folded <c>@typeInfo(T)</c> value: the active <c>std.builtin.Type</c> union TAG
     /// (<c>int</c>, <c>pointer</c>, <c>@"struct"</c> — the quoted tags arrive here already folded to
-    /// their inner text by <see cref="NormalizeIdent"/>), the type it describes, and the declared bit
-    /// width when the source spelling was available at the <c>@typeInfo</c> site (see the fidelity
-    /// rule on the class). One record serves both the whole union value and the payload of its active
+    /// their inner text by <see cref="NormalizeIdent"/>) and the type it describes.
+    /// One record serves both the whole union value and the payload of its active
     /// field — <c>@typeInfo(T)</c>, <c>@typeInfo(T).int</c> and the <c>|i|</c> captured by
     /// <c>.int =&gt; |i|</c> are the same folded thing, which is what lets one map bind all three.</summary>
-    /// <remarks>A pointer's spelled size class (<see cref="PointerSizeOfTypeArg"/>) rides in <c>PointerSize</c> the
-    /// same way, for <c>.pointer.size</c>.</remarks>
-    private sealed record ZigTypeInfo(string Tag, CType Type, int? DeclaredBits, string? PointerSize = null,
-        ZigSentinel? Sentinel = null);
+    /// <remarks>A pointer's spelled size class (<see cref="PointerSizeOfTypeArg"/>) rides in <c>PointerSize</c>, for
+    /// <c>.pointer.size</c>.</remarks>
+    private sealed record ZigTypeInfo(string Tag, CType Type, string? PointerSize = null, ZigSentinel? Sentinel = null);
 
     /// <summary>Each name bound to a folded <c>@typeInfo</c> value — a <c>const i = @typeInfo(T);</c>
     /// or <c>const i = @typeInfo(T).int;</c> (no runtime decl is emitted: the value is comptime-only),
@@ -66,392 +58,32 @@ internal sealed partial class ZigLowering
     /// shadow pattern applied to the reflection bindings.</summary>
     private readonly List<(string Name, ZigTypeInfo? Prev)> _typeInfoShadows = new();
 
-    /// <summary>Each type-binding name → the DECLARED bit width of the zig integer bound to it, when
-    /// that width is not recoverable from the lowered type. dotcc widens an arbitrary-width
-    /// <c>uN</c>/<c>iN</c> to the smallest standard width (<c>u21</c> → a 32-bit <c>uint</c>), so the
-    /// `CType` alone cannot answer <c>@typeInfo(T).int.bits</c>; this rides ALONGSIDE
-    /// <see cref="_typeAliases"/> — seeded, shadowed and restored in lockstep with it — so a
-    /// <c>comptime T: type</c> param, an alias, and a reified generic all carry the width the source
-    /// spelled. Deliberately NOT a property of <see cref="CType"/>: `Prim` has value equality, so a
-    /// width-carrying `u21` would stop comparing equal to `u32` and change coercion, peer typing and
-    /// every memoization key in the front end — a far larger blast radius than this one question
-    /// warrants.</summary>
-    private readonly ZigNameFacts<int> _declaredIntBits;
-
-    /// <summary>Set or clear a name's declared integer width — the write half of
-    /// <see cref="_declaredIntBits"/>, used both to seed a binding and to restore a shadowed one, so
-    /// "no recorded width" and "width W" round-trip through the same call.</summary>
-    private void SetDeclaredIntBits(string name, int? bits)
-    {
-        if (bits is { } b) { _declaredIntBits[name] = b; } else { _declaredIntBits.Remove(name); }
-    }
-
-    /// <summary>The declared bit width of a type ARGUMENT's AST — its own spelling
-    /// (<see cref="DeclaredBitsFromSpelling"/>) when it is a primitive keyword, else the width already
-    /// recorded for the name it references, so a width survives a chain of bindings
-    /// (<c>const I = u21; f(I)</c> keys and answers exactly as <c>f(u21)</c> does).</summary>
-    private int? DeclaredBitsOfTypeArg(Item typeAst)
-    {
-        typeAst = StripVolatile(typeAst);   // a `[]volatile u21` element is still 21 bits wide
-        if (DeclaredBitsFromSpelling(typeAst) is { } spelled) { return spelled; }
-        var cur = typeAst;
-        while (cur.Content is Zig.Grouped g) { cur = g.Arg1; }
-        // A CONSTRUCTED `@Int(.unsigned, 21)` (road-to-zig-std S7) knows its width just as exactly as
-        // the spelling `u21` does — it was built from it — so the constructor's own argument is the
-        // answer. Read from the site's recorded width rather than re-evaluated (see _reifiedIntBits).
-        if (cur.Content is Zig.BuiltinCall { Arg2: not null, } bc && Tok(bc.Arg0) == "@Int"
-            && _reifiedIntBits.TryGetValue(bc.Arg2, out var reified))
-        {
-            return reified;
-        }
-        // A call to a type-returning generic (the W4 lift) — the width its body's returned type carried
-        // (`fn U(comptime n: u16) type { return @Int(.unsigned, n); }` → `U(21)` is 21 bits).
-        if (cur.Content is Zig.CallArgs && _typeCallBits.TryGetValue(cur, out var called))
-        {
-            return called;
-        }
-        // A switch over a TYPE (std.math.inf's `const RuntimeType = switch (Type) { else => Type, comptime_float => f128 };`):
-        // the selected arm's width, so `@typeInfo(RuntimeType).float.bits` still answers.
-        if (cur.Content is Zig.SwitchExpr)
-        {
-            var (switchSubject, switchProngs) = cur.Content is Zig.SwitchExpr se ? (se.Arg2, se.Arg5) : throw new System.InvalidOperationException();
-            // Or over a comptime tag (std.math.log2's `switch (int_info.signedness) { .signed => @Int(…), .unsigned => T }`,
-            // task #163).
-            var typeProng = TrySelectTypeProng(switchSubject, switchProngs) ?? SelectComptimeProng(switchSubject, switchProngs, out _);
-            return typeProng is { Expr: { } typeArm, CaptureName: null } ? DeclaredBitsOfTypeArg(typeArm) : null;
-        }
-        // A comptime `if` choosing a type (`const DT = if (@bitSizeOf(T) <= 64) u64 else u128;`): the taken arm's width.
-        if (cur.Content is Zig.IfElseExpr { Arg4: null, Arg7: null } typeIf && TryFoldTypeIfCondition(typeIf.Arg2) is { } typeIfTaken)
-        {
-            return DeclaredBitsOfTypeArg(typeIfTaken ? typeIf.Arg5 : typeIf.Arg8);
-        }
-        // An untyped enum's inferred `@typeInfo(E).@"enum".tag_type`: zig's width (`u2` for four members).
-        if (cur.Content is Zig.Field { Arg2: var tagTok } tagField && Tok(tagTok) == "tag_type" && TryEvalTypeInfo(tagField.Arg0, out var tagInfo)
-            && tagInfo.Type.Unqualified is CType.Enum tagEnum && !_enumsWithSpelledTag.Contains(tagEnum.Name))
-        {
-            return InferredTagBits(tagEnum);
-        }
-        // A vector's width is its LANE's (`@Vector(16, u32)`), so `@typeInfo(V).vector.child` passes it on to
-        // `@typeInfo(C).int.bits` (std.math.rotr over a vector in std.crypto.blake3, task #148).
-        if (cur.Content is Zig.BuiltinCall { Arg2: not null, } vec && Tok(vec.Arg0) == "@Vector" && Flatten(vec.Arg2) is [_, var laneType])
-        {
-            return DeclaredBitsOfTypeArg(laneType);
-        }
-        if (cur.Content is Zig.Field { Arg2: var childTok } childField && Tok(childTok) == "child"
-            && TryEvalTypeInfo(childField.Arg0, out var childInfo) && childInfo.Tag == "vector")
-        {
-            return childInfo.DeclaredBits;
-        }
-        // An error union's width is its payload's (`fn charToDigit(…) (error{InvalidCharacter}!u8)`).
-        if (cur.Content is Zig.ErrUnion eu) { return DeclaredBitsOfTypeArg(eu.Arg2); }
-        // So is an optional's (`fn cast(comptime T: type, x: anytype) ?T`), so an unwrapped payload keeps it.
-        if (cur.Content is Zig.TyOptional opt) { return DeclaredBitsOfTypeArg(opt.Arg1); }
-        // `@TypeOf(x)`: the width the VALUE `x` carries (road-to-zig-std G3 — an `anytype` parameter's, a
-        // typed local's, a `.len`'s), so `maxInt(@TypeOf(x))` in std.math.cast / sqrt has its answer.
-        if (cur.Content is Zig.BuiltinCall { Arg2: not null, } tof && Tok(tof.Arg0) == "@TypeOf" && Flatten(tof.Arg2) is { Count: 1 } tofArgs)
-        {
-            if (tofArgs[0].Content is Zig.Ident aid && _anytypeSeedBits.TryGetValue(Tok(aid.Arg0), out var seeded)) { return seeded; }
-            return DeclaredBitsOfValue(tofArgs[0]);
-        }
-        // A module-qualified alias (`std.fmt.ArgSetType`, `pub const ArgSetType = u32;`): the owning
-        // module recorded the width its alias spelled (Writer.print asks `@typeInfo(…).int.bits` of it).
-        if (cur.Content is Zig.Field qf && ResolveModulePath(qf.Arg0)?.Lowering is { } owner)
-        {
-            return owner.ExportedDeclaredBits(Tok(qf.Arg2));
-        }
-        // A container's type const named qualified (`Metadata.FingerPrint`): the width it spelled.
-        if (cur.Content is Zig.Field cf && MemberBaseType(cf.Arg0)?.Unqualified is CType.Named { Name: var baseContainer })
-        {
-            TryContainerTypeConst(baseContainer, Tok(cf.Arg2));   // evaluated (and its width recorded) on first use
-            return _typeConstBits.TryGetValue((baseContainer, Tok(cf.Arg2)), out var qualifiedBits) ? qualifiedBits : null;
-        }
-        if (cur.Content is Zig.Ident id)
-        {
-            if (_declaredIntBits.TryGetValue(Tok(id.Arg0), out var bound)) { return bound; }
-            // A container TYPE const (`pub const Hash = u64;` in hash_map) carries the width it spelled.
-            return ContainerTypeConstBits(Tok(id.Arg0));
-        }
-        return null;
-    }
-
-    /// <summary>The declared integer width each VALUE symbol's type carries where the source spelled it (a
-    /// typed local, a parameter, a capture over a spelled element type), the value-level counterpart of
-    /// <see cref="_declaredIntBits"/>, so <c>@typeInfo(@TypeOf(x)).int.bits</c> is answered exactly rather
-    /// than refused. Reference-keyed by symbol; a symbol with no entry has no known spelling.</summary>
-    private readonly Dictionary<Symbol, int> _valueBits = new();
-
-    /// <summary>The declared width of the ELEMENT type of each slice / array / many-pointer VALUE symbol
-    /// (<c>buf: []const Character</c>), so an index, a slice of it, or a <c>for</c> capture over it carries one.</summary>
-    private readonly Dictionary<Symbol, int> _valueElemBits = new();
-
-    /// <summary>Each generic `anytype` parameter's declared width while its instance's SIGNATURE lowers
-    /// (the <see cref="_anytypeSeeds"/> counterpart; shadow-restored with it).</summary>
-    private readonly Dictionary<string, int> _anytypeSeedBits = new(System.StringComparer.Ordinal);
-
-    /// <summary>Each function's parameter list with raw type ASTs, so its body can give every parameter
-    /// symbol the width its type spelled (<see cref="RecordParamBits"/>).</summary>
+    /// <summary>Each function's parameter list with raw type ASTs, so its body can give every pointer parameter
+    /// symbol the size class its type spelled (<see cref="RecordParamPtrSizes"/>).</summary>
     private readonly Dictionary<Symbol, IReadOnlyList<ParamInfo>> _fnParamInfos = new();
 
-    /// <summary>Each generic instance's `anytype` parameter widths, read from the call site's arguments.</summary>
-    private readonly Dictionary<Symbol, Dictionary<string, int>> _instanceAnytypeBits = new();
-
-    /// <summary>Each instance's tuple-literal `anytype` arguments' per-element declared widths (see
-    /// <see cref="TupleLiteralElemBits"/>), by parameter name, recorded on the parameter as <see cref="_valueTupleElemBits"/>.</summary>
-    private readonly Dictionary<Symbol, Dictionary<string, int?[]>> _instanceAnytypeTupleBits = new();
-
-    /// <summary>A tuple-valued symbol's per-element declared widths, read through <c>t[i]</c> / <c>@field(t, "i")</c>.</summary>
-    private readonly Dictionary<Symbol, int?[]> _valueTupleElemBits = new();
-
-    /// <summary>The declared width of each element of a positional tuple literal (<c>.{ 42, @as(u21, 5) }</c>): an
-    /// element's own width, or for an untyped integer literal the width dotcc infers it at (<c>int</c>, 32 bits),
-    /// which is exact by construction. Null when the argument is not such a literal.</summary>
-    private int?[]? TupleLiteralElemBits(Item arg)
-    {
-        // A tuple VALUE passed on (`w.print(fmt, args)` inside std.fmt.bufPrint) forwards what its symbol recorded.
-        if (arg.Content is Zig.Ident { Arg0: var tupleTok } && _symbols.Resolve(Tok(tupleTok)) is { } tupleSym)
-        {
-            return _valueTupleElemBits.GetValueOrDefault(tupleSym);
-        }
-        if (arg.Content is not Zig.AnonStructInit init) { return null; }
-        var elems = Flatten(init.Arg2);
-        if (elems.Count == 0 || elems.Any(e => e.Content is not Zig.FieldInitPositional)) { return null; }
-        var bits = new int?[elems.Count];
-        for (var k = 0; k < elems.Count; k++)
-        {
-            var value = ((Zig.FieldInitPositional)elems[k].Content).Arg0;
-            if (value.Content is Zig.IntLit)
-            {
-                CExpr lit;
-                using (EnterThrowawayHoist()) { lit = LowerExpr(value); }
-                bits[k] = lit.Type?.Unqualified is CType.Prim { Integer: true, Bytes: var bytes } ? bytes * 8 : null;
-            }
-            else
-            {
-                bits[k] = DeclaredBitsOfArgument(value);
-            }
-        }
-        return bits;
-    }
-
-    /// <summary>The declared width a VALUE expression's type carries, or null when no spelling is known:
-    /// a symbol's recorded width, a slice / array <c>.len</c> (<c>usize</c>), an element of a value whose
-    /// element width is known, <c>@as(T, e)</c> / <c>@intCast</c>-free spellings.</summary>
-    private int? DeclaredBitsOfValue(Item e) => e.Content switch
-    {
-        Zig.Grouped g => DeclaredBitsOfValue(g.Arg1),
-        Zig.Ident id => _symbols.Resolve(Tok(id.Arg0)) is { } s && _valueBits.TryGetValue(s, out var b) ? b : null,
-        Zig.Field f when Tok(f.Arg2) == "len" => 64,
-        Zig.Index ix => DeclaredElemBitsOfValue(ix.Arg0),
-        Zig.BuiltinCall { Arg2: not null } bc when Tok(bc.Arg0) == "@as" && Flatten(bc.Arg2) is { Count: 2 } asArgs => DeclaredBitsOfTypeArg(asArgs[0]),
-        Zig.BuiltinCall { Arg2: not null } fb when Tok(fb.Arg0) == "@intFromBool" => 1,   // a `u1`
-        // `@clz` / `@ctz` / `@popCount` of an N-bit integer is a `std.math.Log2IntCeil(uN)`: the bits that hold N itself
-        // (a `u3`'s count is a `u2`, a `u64`'s a `u7`), so `@clz(x) * 100` over a `u3` overflows as zig says (task #102).
-        Zig.BuiltinCall { Arg2: not null } cb when Tok(cb.Arg0) is "@clz" or "@ctz" or "@popCount" && Flatten(cb.Arg2) is [var countArg]
-                                && DeclaredBitsOfValue(countArg) is { } countBits and > 0
-            => 64 - System.Numerics.BitOperations.LeadingZeroCount((ulong)countBits),
-        // Arithmetic and bitwise operators take their operands' peer type (task #132, `{d}` of `x + 1` / `i * i`): equal
-        // declared widths, or one operand an integer literal adopting the other's. Operands of different widths stay
-        // unknown (zig widens to the larger only when the signedness allows it, which this does not track), so the
-        // question stays loud rather than guessed. A shift keeps its left operand's type.
-        Zig.Add a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.Sub a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.Mul a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.AddWrap a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.SubWrap a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.MulWrap a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.AddSat a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.SubSat a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.MulSat a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.DivOp a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.ModOp a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.BitAnd a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.BitXor a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.BitOr a => PeerDeclaredBits(a.Arg0, a.Arg2),
-        Zig.Shl s => DeclaredBitsOfValue(s.Arg0),
-        Zig.Shr s => DeclaredBitsOfValue(s.Arg0),
-        Zig.ShlSat s => DeclaredBitsOfValue(s.Arg0),
-        // Negation / complement / `try` keep their operand's type (zig has no C integer promotion).
-        Zig.PreNeg n => DeclaredBitsOfValue(n.Arg1),
-        Zig.PreBitNot n => DeclaredBitsOfValue(n.Arg1),
-        Zig.PreTry t => DeclaredBitsOfValue(t.Arg1),
-        _ => null,
-    };
-
-    /// <summary>The declared width of a binary arithmetic result from its operands' (see the operator cases of
-    /// <see cref="DeclaredBitsOfValue"/>): equal widths, or one operand an integer literal adopting the other's; else null.</summary>
-    private int? PeerDeclaredBits(Item lhs, Item rhs)
-    {
-        var l = DeclaredBitsOfValue(lhs);
-        var r = DeclaredBitsOfValue(rhs);
-        if (l is { } lb && r is { } rb) { return lb == rb ? lb : null; }
-        if (l is { } onlyL && IsIntegerLiteral(rhs)) { return onlyL; }
-        if (r is { } onlyR && IsIntegerLiteral(lhs)) { return onlyR; }
-        return null;
-    }
-
-    /// <summary>zig's integer type of an ARITHMETIC value, read off the source as <see cref="DeclaredBitsOfValue"/> reads its
-    /// width: the operands' peer type (`f / 25` over a <c>comptime f: u11</c> is a <c>u11</c>, task #163), where the lowered
-    /// expression carries C's promoted <c>int</c>. An integer literal adopts its peer's type, a shift keeps its left
-    /// operand's, and operands of one type keep it; a named value is its symbol's type. Null for anything else, including
-    /// operands of two different types, so the lowered type stands.</summary>
-    private CType? PeerTypeOfValue(Item e)
-    {
-        return e.Content switch
-        {
-            Zig.Grouped g => PeerTypeOfValue(g.Arg1),
-            // A comptime seed's read folds to an `int` literal, though `comptime n: u5` is a `u5`.
-            Zig.Ident => Operand(e),
-            Zig.Shl s => Operand(s.Arg0),
-            Zig.Shr s => Operand(s.Arg0),
-            Zig.ShlSat s => Operand(s.Arg0),
-            Zig.Add a => Peer(a.Arg0, a.Arg2),
-            Zig.Sub a => Peer(a.Arg0, a.Arg2),
-            Zig.Mul a => Peer(a.Arg0, a.Arg2),
-            Zig.AddWrap a => Peer(a.Arg0, a.Arg2),
-            Zig.SubWrap a => Peer(a.Arg0, a.Arg2),
-            Zig.MulWrap a => Peer(a.Arg0, a.Arg2),
-            Zig.AddSat a => Peer(a.Arg0, a.Arg2),
-            Zig.SubSat a => Peer(a.Arg0, a.Arg2),
-            Zig.MulSat a => Peer(a.Arg0, a.Arg2),
-            Zig.DivOp a => Peer(a.Arg0, a.Arg2),
-            Zig.ModOp a => Peer(a.Arg0, a.Arg2),
-            Zig.BitAnd a => Peer(a.Arg0, a.Arg2),
-            Zig.BitXor a => Peer(a.Arg0, a.Arg2),
-            Zig.BitOr a => Peer(a.Arg0, a.Arg2),
-            _ => null,
-        };
-
-        CType? Operand(Item o) => (o.Content is Zig.Ident ? null : PeerTypeOfValue(o))
-            ?? (o.Content is Zig.Ident id && _symbols.Resolve(Tok(id.Arg0)) is { Type.Unqualified: CType.Prim { Integer: true } t } ? t : null);
-
-        CType? Peer(Item l, Item r)
-        {
-            if (IsIntegerLiteral(r)) { return Operand(l); }
-            if (IsIntegerLiteral(l)) { return Operand(r); }
-            return Operand(l) is { } lt && Operand(r) is { } rt && lt.Equals(rt) ? lt : null;
-        }
-    }
-
-    /// <summary>Is <paramref name="e"/> an integer literal (a <c>comptime_int</c> that adopts its peer's type)?</summary>
-    private static bool IsIntegerLiteral(Item e) => e.Content switch
-    {
-        Zig.Grouped g => IsIntegerLiteral(g.Arg1),
-        Zig.IntLit => true,
-        _ => false,
-    };
-
-    /// <summary>The declared width a LOWERED expression carries, for what the AST alone cannot resolve: a
-    /// call's callee (its declared return width, <see cref="_fnReturnBits"/>: <c>iterator.length()</c>,
-    /// <c>try charToDigit(…)</c>), a variable, a slice length, through <c>try</c> and parentheses.</summary>
-    private int? DeclaredBitsOfLowered(CExpr e) => e switch
-    {
-        Paren p => DeclaredBitsOfLowered(p.Inner),
-        ZigTry t => DeclaredBitsOfLowered(t.Inner),
-        VarRef v => _valueBits.TryGetValue(v.Sym, out var b) ? b : null,
-        Call { CalleeSym: { } s } => _fnReturnBits.TryGetValue(s, out var rb) ? rb : null,
-        ComptimeFold f => DeclaredBitsOfLowered(f.Inner),
-        TupleIndex { Tuple: VarRef tv, Index: var ti } when _valueTupleElemBits.TryGetValue(tv.Sym, out var tbits) && ti < tbits.Length
-            => tbits[ti],
-        Member { Field: "Len" } => 64,
-        // A struct field read (`@field(value, f_name)` in std.Io.Writer.printValue's struct arm, task #121): its declared width.
-        Member { Base.Type: var objType, Field: var field }
-            when (objType?.Unqualified is CType.Pointer { Pointee: var pointee } ? pointee.Unqualified : objType?.Unqualified) is CType.Named owner
-                 && _structFieldBits.TryGetValue((owner.Name, field), out var fieldBits) => fieldBits,
-        Unary { Op: UnOp.Neg or UnOp.BitNot } u => DeclaredBitsOfLowered(u.Operand),
-        _ => null,
-    };
-
-    /// <summary>The width a value argument's type carries (<see cref="DeclaredBitsOfValue"/>, then, if the
-    /// AST alone does not say, the LOWERED argument's; lowered into a throwaway hoist, since this is a
-    /// question about its type and the call lowers the argument itself).</summary>
-    private int? DeclaredBitsOfArgument(Item arg)
-    {
-        if (DeclaredBitsOfValue(arg) is { } bits) { return bits; }
-        using var hoist = EnterThrowawayHoist();
-        return DeclaredBitsOfLowered(LowerExpr(arg));
-    }
-
-    /// <summary><see cref="DeclaredBitsOfArgument(Item)"/> for an argument lowered ahead of its call.</summary>
-    private int? DeclaredBitsOfArgument(Item arg, ReadArgument read) =>
-        DeclaredBitsOfValue(arg) ?? (read.Value is { } value ? DeclaredBitsOfLowered(value) : null);
-
-    /// <summary>Each function's declared RETURN width, where its return type spelled one (read per instance
-    /// with its seeds live), so a call's result carries it (<see cref="DeclaredBitsOfLowered"/>).</summary>
-    private Dictionary<Symbol, int> _fnReturnBits => _shared.FnReturnBits;
-
-    /// <summary>Each struct field's declared width (<see cref="ZigModuleGraph"/>'s shared table), so a field read carries it.</summary>
-    private Dictionary<(string Struct, string Field), int> _structFieldBits => _shared.StructFieldBits;
-
-    /// <summary>The declared width of a slice / array VALUE's ELEMENT type, or null (see
-    /// <see cref="_valueElemBits"/>): a symbol's record, carried through <c>&amp;x</c>, slicing and a value
-    /// <c>if</c> whose arms agree.</summary>
-    private int? DeclaredElemBitsOfValue(Item e) => e.Content switch
-    {
-        Zig.Grouped g => DeclaredElemBitsOfValue(g.Arg1),
-        Zig.Ident id => _symbols.Resolve(Tok(id.Arg0)) is { } s && _valueElemBits.TryGetValue(s, out var b) ? b : null,
-        Zig.PreAddrOf a => DeclaredElemBitsOfValue(a.Arg1),
-        Zig.SliceRange sr => DeclaredElemBitsOfValue(sr.Arg0),
-        Zig.SliceOpen so => DeclaredElemBitsOfValue(so.Arg0),
-        Zig.SliceRangeSentinel srs => DeclaredElemBitsOfValue(srs.Arg0),
-        Zig.SliceOpenSentinel sos => DeclaredElemBitsOfValue(sos.Arg0),
-        Zig.IfElseExpr { Arg4: null, Arg7: null } ie when DeclaredElemBitsOfValue(ie.Arg5) is { } t && DeclaredElemBitsOfValue(ie.Arg8) == t => t,
-        _ => null,
-    };
-
-    /// <summary>The declared width of the ELEMENT of a slice / array / many-pointer TYPE spelling, or null.</summary>
-    private int? ElemBitsOfTypeAst(Item typeAst) => typeAst.Content switch
-    {
-        Zig.TySlice s => DeclaredBitsOfTypeArg(s.Arg2),
-        Zig.TySliceConst s => DeclaredBitsOfTypeArg(s.Arg3),
-        Zig.TyArray a => DeclaredBitsOfTypeArg(a.Arg3),
-        Zig.TyManyPtr p => DeclaredBitsOfTypeArg(p.Arg1),
-        Zig.TyManyPtrConst p => DeclaredBitsOfTypeArg(p.Arg2),
-        _ => null,
-    };
-
-    /// <summary>Record a value symbol's declared width and element width (see <see cref="_valueBits"/>).</summary>
-    private void RecordValueBits(Symbol sym, int? bits, int? elemBits)
-    {
-        if (bits is { } b) { _valueBits[sym] = b; }
-        if (elemBits is { } eb) { _valueElemBits[sym] = eb; }
-    }
-
-    /// <summary>Give each parameter symbol of <paramref name="fn"/>'s body the width its type spelled (read
-    /// with the body's comptime seeds live, so <c>x: T</c> is <c>T</c>'s width), or, for an `anytype`
-    /// parameter of an instance, the width its call-site argument carried.</summary>
-    private void RecordParamBits(Symbol fn, IReadOnlyList<Symbol> paramSyms)
+    /// <summary>Give each pointer parameter symbol of <paramref name="fn"/>'s body the size class its type spelled (read
+    /// with the body's comptime seeds live, so <c>x: T</c> is <c>T</c>'s), or, for an `anytype`
+    /// parameter of an instance, the one its call-site argument carried.</summary>
+    private void RecordParamPtrSizes(Symbol fn, IReadOnlyList<Symbol> paramSyms)
     {
         if (!_fnParamInfos.TryGetValue(fn, out var infos)) { return; }
-        _instanceAnytypeBits.TryGetValue(fn, out var anyBits);
         foreach (var ps in paramSyms)
         {
-            var at = -1;
-            for (var i = 0; i < infos.Count; i++) { if (infos[i].Name == ps.Name) { at = i; break; } }
-            if (at < 0) { continue; }
-            var info = infos[at];
+            if (infos.FirstOrDefault(i => i.Name == ps.Name) is not { Name: not null } info) { continue; }
             if (info.Kind == ParamKind.AnyType)
             {
-                if (anyBits is not null && anyBits.TryGetValue(ps.Name, out var ab)) { _valueBits[ps] = ab; }
                 if (_instanceAnytypePtrSize.TryGetValue(fn, out var anySizes) && anySizes.TryGetValue(ps.Name, out var anySize))
                 {
                     _valuePtrSize[ps] = anySize;
                 }
-                if (_instanceAnytypeTupleBits.TryGetValue(fn, out var tupleBits) && tupleBits.TryGetValue(ps.Name, out var tb))
-                {
-                    _valueTupleElemBits[ps] = tb;
-                }
-                continue;
             }
-            if (info.Kind != ParamKind.Runtime) { continue; }
-            RecordValueBits(ps, DeclaredBitsOfTypeArg(info.TypeAst), ElemBitsOfTypeAst(info.TypeAst));
-            if (ps.Type?.Unqualified is CType.Pointer) { RecordValuePtrSize(ps, PointerSizeOfTypeArg(info.TypeAst)); }
+            else if (info.Kind == ParamKind.Runtime && ps.Type?.Unqualified is CType.Pointer)
+            {
+                RecordValuePtrSize(ps, PointerSizeOfTypeArg(info.TypeAst));
+            }
         }
     }
-
-    /// <summary>The declared integer width of this module's top-level type alias
-    /// <paramref name="name"/> (see <see cref="_declaredIntBits"/>), for an importer naming it through a
-    /// module path; null when it recorded none.</summary>
-    internal int? ExportedDeclaredBits(string name) => _declaredIntBits.TryGetValue(name, out var b) ? b : null;
 
     /// <summary>The <c>std.builtin.Type</c> union tag for a resolved type — what a
     /// <c>switch (@typeInfo(T))</c> prong matches. Tags are spelled as
@@ -489,32 +121,6 @@ internal sealed partial class ZigLowering
             $"zig `@typeInfo`: no `std.builtin.Type` tag is modeled for {type.Describe()} (road-to-zig-std S5)"),
     };
 
-    /// <summary>The DECLARED bit width read off a type's SOURCE spelling, or null when the operand is
-    /// not a bare primitive keyword (an alias, a comptime type param, <c>@TypeOf(x)</c>, a composite).
-    /// This is the only width that is safe to report as <c>@typeInfo(T).int.bits</c> — see the
-    /// fidelity rule on the class. The <c>uN</c>/<c>iN</c> rule matches
-    /// <see cref="TryArbitraryWidthInt"/>'s (that is where the widening this guards against happens);
-    /// the fixed names are dotcc's LP64 target widths, which agree with zig's for this target.</summary>
-    private static int? DeclaredBitsFromSpelling(Item typeAst)
-    {
-        if (typeAst.Content is Zig.Grouped g) { return DeclaredBitsFromSpelling(g.Arg1); }
-        if (typeAst.Content is not Zig.Ident id) { return null; }
-        var name = Tok(id.Arg0);
-        switch (name)
-        {
-            case "usize" or "isize" or "c_long" or "c_ulong" or "c_longlong" or "c_ulonglong" or "f64": return 64;
-            case "c_int" or "c_uint" or "f32": return 32;
-            case "c_short" or "c_ushort": return 16;
-            case "c_char": return 8;
-        }
-        // `uN` / `iN` — the declared width verbatim, which is exactly what the lowered type loses.
-        if (name.Length < 2 || (name[0] != 'u' && name[0] != 'i')) { return null; }
-        var digits = name.AsSpan(1);
-        if (digits.Length > 1 && digits[0] == '0') { return null; }
-        foreach (var ch in digits) { if (ch is < '0' or > '9') { return null; } }
-        return int.TryParse(digits, out var bits) && bits >= 1 && bits <= 128 ? bits : null;
-    }
-
     /// <summary>Evaluate an expression to a folded <c>@typeInfo</c> value. Four forms, all comptime:
     /// the <c>@typeInfo(T)</c> builtin itself, a parenthesized one, a name bound to one
     /// (<see cref="_typeInfoBindings"/> — a <c>const</c> or a folded prong capture), and a payload
@@ -546,7 +152,7 @@ internal sealed partial class ZigLowering
                     throw new IrUnsupportedException($"zig `@typeInfo` expects (type); got {args.Count} argument(s)");
                 }
                 var t = LowerType(args[0]);
-                info = new ZigTypeInfo(TypeInfoTag(t), t, DeclaredBitsOfTypeArg(args[0]),
+                info = new ZigTypeInfo(TypeInfoTag(t), t,
                                        t.Unqualified is CType.Pointer ? PointerSizeOfTypeArg(args[0]) : null,
                                        t.Unqualified is CType.Pointer or CType.Slice or CType.Array ? SentinelOfTypeArg(args[0]) : null);
                 return true;
@@ -633,23 +239,8 @@ internal sealed partial class ZigLowering
         switch (info.Tag, field)
         {
             case ("int", "bits") or ("float", "bits"):
-                // A float's width is its lowered type's (std.math.isInf over an `anytype` f64, task #189): f32, f64 and f128
-                // lower at their own width (C# `float` / `double`, the runtime's `Float128`, task #214), so no float is
-                // widened the way `u21` is, and nothing is lost.
-                var floatBits = info.Tag == "float" && info.Type.Unqualified is CType.Prim { Integer: false, Bytes: 4 or 8 } fp
-                    ? fp.Bytes * 8
-                    : info.Type.Unqualified is CType.Float128Type ? 128 : (int?)null;
-                if ((info.DeclaredBits ?? floatBits) is not { } bits)
-                {
-                    throw new IrUnsupportedException(
-                        $"zig `@typeInfo({info.Type.Describe()}).{info.Tag}.bits`: the declared width is not known here"
-                        + (_currentFnName.Length > 0 ? $" (in '{_currentFnName}')" : "") + ". "
-                        + "It rides a type SPELLING — `@typeInfo(u21)` directly, or a `comptime T: type` / alias bound to "
-                        + "one — but an `anytype` param or `@TypeOf(expr)` yields only the lowered type, and dotcc widens "
-                        + "`uN`/`iN` to the smallest standard width (`u21` → a 32-bit `uint`), so reporting that width "
-                        + "would disagree with zig. Spell the type, or pass it as a `comptime T: type`");
-                }
-                value = new LitInt(bits.ToString(System.Globalization.CultureInfo.InvariantCulture), bits) { Type = CType.Int };
+                var bits = info.Type.Unqualified is CType.Prim number ? number.Bits : 128;   // `f128`, the runtime's Float128 (task #214)
+                value = IntegerLiteral(bits, CType.UShort);
                 return true;
 
             // `info.is_tuple` (std.Io.Writer.printValue's struct arm, task #121): a tuple is a struct whose fields are positions.
@@ -1101,14 +692,14 @@ internal sealed partial class ZigLowering
         _comptimeUnionPayload = null;
         _typeSwitchSubject = null;
         // A switch over a TYPE (std.Io.Writer.printInt's `switch (@TypeOf(value)) { isize, usize => {}, comptime_int =>
-        // …, else => … }`): prongs are types, matched by type equality (declared width included).
+        // …, else => … }`): prongs are types, matched by type equality.
         if (TrySelectTypeProng(subjectItem, prongsItem) is { } typeProng)
         {
             payload = null;
             // A captured prong (`else => |U| U`) binds the subject type; EnterComptimeProng reads it.
             if (typeProng.CaptureName is { } && TryTypeAliasRhs(subjectItem, out var capturedType))
             {
-                _typeSwitchSubject = (capturedType, DeclaredBitsOfTypeArg(subjectItem));
+                _typeSwitchSubject = capturedType;
             }
             return typeProng;
         }
@@ -1210,15 +801,13 @@ internal sealed partial class ZigLowering
         // not this prong actually captures.
         _typeInfoShadows.Add(("", null));
         _unionCaptureShadows.Add(("", null));
-        _typeCaptureShadows.Add(("", null, null));
+        _typeCaptureShadows.Add(("", null));
         if (prong.CaptureName is not { } name || name == "_") { return; }
         // `else => |U| U` over a TYPE subject (task #86): the capture is the subject type, bound as an alias for the arm.
         if (payload is null && _typeSwitchSubject is { } subjectType)
         {
-            _typeCaptureShadows[^1] = (name, _typeAliases.TryGetValue(name, out var prevType) ? prevType : null,
-                                       _declaredIntBits.TryGetValue(name, out var prevBits) ? prevBits : null);
-            _typeAliases[name] = subjectType.Type;
-            SetDeclaredIntBits(name, subjectType.Bits);
+            _typeCaptureShadows[^1] = (name, _typeAliases.TryGetValue(name, out var prevType) ? prevType : null);
+            _typeAliases[name] = subjectType;
             return;
         }
         // A comptime union's variant payload (TryEvalComptimeUnion): the capture is that literal.
@@ -1239,20 +828,19 @@ internal sealed partial class ZigLowering
 
     /// <summary>The subject type of the type switch <see cref="SelectComptimeProng"/> last selected a captured prong of, for
     /// <see cref="EnterComptimeProng"/> to bind the capture to; null otherwise.</summary>
-    private (CType Type, int? Bits)? _typeSwitchSubject;
+    private CType? _typeSwitchSubject;
 
     /// <summary>Type aliases a type switch's prong capture shadowed, restored by <see cref="ExitComptimeProng"/>.</summary>
-    private readonly List<(string Name, CType? Prev, int? PrevBits)> _typeCaptureShadows = new();
+    private readonly List<(string Name, CType? Prev)> _typeCaptureShadows = new();
 
     /// <summary>Restore what <see cref="EnterComptimeProng"/> shadowed.</summary>
     private void ExitComptimeProng()
     {
-        var (typeName, typePrev, typePrevBits) = _typeCaptureShadows[^1];
+        var (typeName, typePrev) = _typeCaptureShadows[^1];
         _typeCaptureShadows.RemoveAt(_typeCaptureShadows.Count - 1);
         if (typeName.Length > 0)
         {
             if (typePrev is { } tp) { _typeAliases[typeName] = tp; } else { _typeAliases.Remove(typeName); }
-            SetDeclaredIntBits(typeName, typePrevBits);
         }
         var (unionName, unionPrev) = _unionCaptureShadows[^1];
         _unionCaptureShadows.RemoveAt(_unionCaptureShadows.Count - 1);

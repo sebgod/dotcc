@@ -34,17 +34,15 @@ internal sealed partial class ZigLowering
 {
     /// <summary>What walking a type-returning body produced: either a <c>return struct {…}</c> to reify
     /// (<see cref="IsStruct"/>, with its <c>FieldDecls</c> item, null for <c>struct {}</c>) or an
-    /// already-resolved type the body delegated to (<see cref="Delegated"/>) together with the declared
-    /// integer width it carries (<see cref="DelegatedBits"/> — so <c>fn U() type { return u21; }</c>
-    /// still answers 21, not the widened 32). A <c>return @Struct(…)</c> is a struct too, but its fields arrive
+    /// already-resolved type the body delegated to (<see cref="Delegated"/>). A <c>return @Struct(…)</c> is a struct too, but its fields arrive
     /// already evaluated (<see cref="Reified"/>) rather than as declarations to lower. A <c>return @Enum(…)</c> is an enum
     /// whose members arrive evaluated (<see cref="Enum"/>), registered under the instance's name.</summary>
-    private readonly record struct TypeBodyResult(bool IsStruct, Item? Fields, CType? Delegated, int? DelegatedBits,
+    private readonly record struct TypeBodyResult(bool IsStruct, Item? Fields, CType? Delegated,
         AggregateLayout Layout = AggregateLayout.Default, IReadOnlyList<ReifiedField>? Reified = null, ReifiedEnum? Enum = null);
 
-    /// <summary>An enum built by <c>@Enum</c> (task #108): its tag type (and the width the source spelled for it), its member
+    /// <summary>An enum built by <c>@Enum</c> (task #108): its tag type, its member
     /// names and values in order, and whether it is non-exhaustive.</summary>
-    private sealed record ReifiedEnum(CType Tag, int? TagBits, IReadOnlyList<string> Names, IReadOnlyList<long> Values, bool NonExhaustive);
+    private sealed record ReifiedEnum(CType Tag, IReadOnlyList<string> Names, IReadOnlyList<long> Values, bool NonExhaustive);
 
     /// <summary>One field of a struct built by <c>@Struct</c>: its name, its type and its default (null when it has
     /// none), all already evaluated at comptime.</summary>
@@ -56,11 +54,11 @@ internal sealed partial class ZigLowering
     /// <c>.default_value_ptr</c>, and are bound for one walk only.</summary>
     private readonly Dictionary<string, CExpr?> _typeBodyDefaultPtrs = new(System.StringComparer.Ordinal);
 
-    /// <summary>Mangled delegating instances → the type they resolved to, plus its declared width (the
-    /// memo for a body that returns a type rather than a <c>struct {…}</c> — the struct form memoizes in
+    /// <summary>Mangled delegating instances → the type they resolved to (the
+    /// memo for a body that returns a type rather than a <c>struct {…}</c>; the struct form memoizes in
     /// <see cref="_containerTypes"/>). Keyed by the DELEGATING instance's name, so
     /// <c>Managed__u8</c> and <c>AlignedManaged__u8_optnull</c> both land on one reified struct.</summary>
-    private readonly Dictionary<string, (CType Type, int? Bits)> _delegatedTypes = new(System.StringComparer.Ordinal);
+    private readonly Dictionary<string, CType> _delegatedTypes = new(System.StringComparer.Ordinal);
 
     /// <summary>Instances whose body is being walked right now — the guard that turns a body delegating
     /// to ITSELF (<c>fn A(comptime T: type) type { return A(T); }</c>, which zig rejects as a dependency
@@ -68,18 +66,12 @@ internal sealed partial class ZigLowering
     /// instance from a FIELD is unaffected: the memo is installed before fields lower.</summary>
     private readonly HashSet<string> _typeBodiesInProgress = new(System.StringComparer.Ordinal);
 
-    /// <summary>The declared integer width each type-returning CALL SITE last resolved to, reference-keyed
-    /// by the call node — the same "the site's recorded width" rule as <see cref="_reifiedIntBits"/>. Read
-    /// by <see cref="DeclaredBitsOfTypeArg"/>, which every consumer calls AFTER lowering the same node, so
-    /// the record is always the current instantiation's.</summary>
-    private readonly Dictionary<Item, int> _typeCallBits = new(ReferenceEqualityComparer.Instance);
-
     /// <summary>Walk a type-returning generic's body at comptime (W4 + the W4 lift) and report what it
     /// returns. Leading <c>const NAME = &lt;type&gt;;</c> aliases are bound into <see cref="_typeAliases"/>
     /// (shadow-saved via <paramref name="typeShadows"/>, restored by the caller) so later statements and
     /// the returned struct's fields see them. A body that ends without reaching a <c>return</c> — every
     /// arm folded away — is a loud error, as it is in zig.</summary>
-    private TypeBodyResult ProcessTypeReturningBody(string fnName, Item body, List<(string name, CType? prev, int? prevBits)> typeShadows)
+    private TypeBodyResult ProcessTypeReturningBody(string fnName, Item body, List<(string name, CType? prev)> typeShadows)
     {
         _shared.TypeBodyDepth++;
         try { return ProcessTypeReturningBodyCore(fnName, body, typeShadows); }
@@ -87,7 +79,7 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>The walk behind <see cref="ProcessTypeReturningBody"/>.</summary>
-    private TypeBodyResult ProcessTypeReturningBodyCore(string fnName, Item body, List<(string name, CType? prev, int? prevBits)> typeShadows)
+    private TypeBodyResult ProcessTypeReturningBodyCore(string fnName, Item body, List<(string name, CType? prev)> typeShadows)
     {
         var stmts = BodyStatements(body);
         if (stmts.Count == 0)
@@ -125,7 +117,7 @@ internal sealed partial class ZigLowering
 
     /// <summary>Walk statements in order; the first <c>return</c> reached is the result. Null when the
     /// list ends without one (a folded-away early-return arm — the caller continues after it).</summary>
-    private TypeBodyResult? WalkTypeBody(string fnName, IReadOnlyList<Item> stmts, List<(string name, CType? prev, int? prevBits)> typeShadows)
+    private TypeBodyResult? WalkTypeBody(string fnName, IReadOnlyList<Item> stmts, List<(string name, CType? prev)> typeShadows)
     {
         foreach (var stmt in stmts)
         {
@@ -147,12 +139,9 @@ internal sealed partial class ZigLowering
                 case Zig.ConstDecl cd when IsTypeBodyTypeRhs(cd.Arg3):
                 {
                     var aliasName = Tok(cd.Arg1);
-                    var (aliasType, aliasBits) = LowerComptimeTypeExpr(fnName, cd.Arg3);
-                    typeShadows.Add((aliasName,
-                                     _typeAliases.TryGetValue(aliasName, out var pv) ? pv : (CType?)null,
-                                     _declaredIntBits.TryGetValue(aliasName, out var pb) ? pb : (int?)null));
+                    var aliasType = LowerComptimeTypeExpr(fnName, cd.Arg3);
+                    typeShadows.Add((aliasName, _typeAliases.TryGetValue(aliasName, out var pv) ? pv : (CType?)null));
                     _typeAliases[aliasName] = aliasType;
-                    SetDeclaredIntBits(aliasName, aliasBits);
                     break;
                 }
                 // `const mask_info: std.builtin.Type = @typeInfo(MaskIntType);` (std.bit_set.Array): a reflection
@@ -202,13 +191,13 @@ internal sealed partial class ZigLowering
                 case Zig.StmtAssign { Arg0.Content: Zig.Ident { } lhs, Arg1.Content: Zig.AopAssign, Arg2.Content: Zig.Ident } when Tok(lhs.Arg0) == "_":
                     break;
                 case Zig.ReturnStructType rst:
-                    return new TypeBodyResult(true, rst.Arg3, null, null);   // FieldDecls, null for `return struct {};`
+                    return new TypeBodyResult(true, rst.Arg3, null);   // FieldDecls, null for `return struct {};`
                 case Zig.ReturnPackedStructType pst:
-                    return new TypeBodyResult(true, pst.Arg4, null, null, AggregateLayout.Packed);
+                    return new TypeBodyResult(true, pst.Arg4, null, AggregateLayout.Packed);
                 case Zig.ReturnPackedStructTypeBacked pbt:
-                    return new TypeBodyResult(true, pbt.Arg7, null, null, AggregateLayout.Packed);   // backing type Arg5
+                    return new TypeBodyResult(true, pbt.Arg7, null, AggregateLayout.Packed);   // backing type Arg5
                 case Zig.ReturnExternStructType est:
-                    return new TypeBodyResult(true, est.Arg4, null, null, AggregateLayout.Sequential);
+                    return new TypeBodyResult(true, est.Arg4, null, AggregateLayout.Sequential);
                 // `return @Struct(.auto, null, names, &@splat(Data), &@splat(.{ .default_value_ptr = p }));`
                 // (std.enums.EnumFieldStruct): a struct built from comptime field lists.
                 case Zig.StmtReturn { Arg1.Content: Zig.BuiltinCall { Arg2: not null } rb } when Tok(rb.Arg0) == "@Struct":
@@ -219,11 +208,9 @@ internal sealed partial class ZigLowering
                     return ReifyEnumBuiltin(fnName, eb);
                 case Zig.StmtReturn r:
                 {
-                    // `return <type expression>;` — the function's result IS that type (a delegating call,
-                    // a folded `switch`/`if`, `@Int(…)`, a bare `T`). Its declared width comes back from the
-                    // same fold, so it is the TAKEN arm's width.
-                    var (t, bits) = LowerComptimeTypeExpr(fnName, r.Arg1);
-                    return new TypeBodyResult(false, null, t, bits);
+                    // `return <type expression>;`: the function's result IS that type (a delegating call,
+                    // a folded `switch`/`if`, `@Int(…)`, a bare `T`).
+                    return new TypeBodyResult(false, null, LowerComptimeTypeExpr(fnName, r.Arg1));
                 }
                 case Zig.StmtIf { Arg4: null } f when ElseStmtParts(f.Arg6) is { ErrName: null } plainElse:
                     if (WalkComptimeIf(fnName, f.Arg2, f.Arg5, plainElse.Body, typeShadows) is { } r1) { return r1; }
@@ -349,7 +336,7 @@ internal sealed partial class ZigLowering
     /// A prong that is any other bare expression is a loud cut: in statement position it would be a value
     /// discarded, which zig rejects too.</summary>
     private TypeBodyResult? WalkComptimeSwitchStmt(string fnName, Item subject, Item prongs,
-        List<(string name, CType? prev, int? prevBits)> typeShadows)
+        List<(string name, CType? prev)> typeShadows)
     {
         if (SelectComptimeProng(subject, prongs, out var payload) is not { } prong)
         {
@@ -363,8 +350,7 @@ internal sealed partial class ZigLowering
             if (prong.Block is { } block) { return WalkTypeBody(fnName, BodyStatements(block), typeShadows); }
             if (prong.Return is { } ret)
             {
-                var (t, bits) = LowerComptimeTypeExpr(fnName, ret);
-                return new TypeBodyResult(false, null, t, bits);
+                return new TypeBodyResult(false, null, LowerComptimeTypeExpr(fnName, ret));
             }
             if (prong.Expr is { } e)
             {
@@ -480,7 +466,7 @@ internal sealed partial class ZigLowering
     /// State, task #161): the condition folds, and the chosen struct is the body's own container. An enum arm is an inline
     /// type as before.</summary>
     private void BindTypeBodySelectedType(string fnName, string name, Item rhs,
-        List<(string name, CType? prev, int? prevBits)> typeShadows)
+        List<(string name, CType? prev)> typeShadows)
     {
         var arm = UnwrapGrouped(rhs).Content is Zig.IfElseExpr { Arg4: null, Arg7: null } ta
             ? (FoldTypeBodyCondition(fnName, ta.Arg2) ? ta.Arg5 : ta.Arg8)
@@ -490,12 +476,9 @@ internal sealed partial class ZigLowering
             BindTypeBodyLocalStruct(fnName, name, s.Arg2, typeShadows);
             return;
         }
-        var (aliasType, aliasBits) = LowerComptimeTypeExpr(fnName, rhs);
-        typeShadows.Add((name,
-                         _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null,
-                         _declaredIntBits.TryGetValue(name, out var pb) ? pb : (int?)null));
+        var aliasType = LowerComptimeTypeExpr(fnName, rhs);
+        typeShadows.Add((name, _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null));
         _typeAliases[name] = aliasType;
-        SetDeclaredIntBits(name, aliasBits);
     }
 
     /// <summary>An expression without its enclosing parentheses.</summary>
@@ -511,15 +494,12 @@ internal sealed partial class ZigLowering
     /// typed by it); its methods are queued in <see cref="_typeBodyContainerMethods"/>. A nested container is a loud cut,
     /// as in a function body.</summary>
     private void BindTypeBodyLocalStruct(string fnName, string name, Item? membersItem,
-        List<(string name, CType? prev, int? prevBits)> typeShadows)
+        List<(string name, CType? prev)> typeShadows)
     {
         var mangled = $"{_typeBodyInstance ?? fnName}__{name}";
         var type = new CType.Named(mangled);
-        typeShadows.Add((name,
-                         _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null,
-                         _declaredIntBits.TryGetValue(name, out var pb) ? pb : (int?)null));
+        typeShadows.Add((name, _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null));
         _typeAliases[name] = type;
-        SetDeclaredIntBits(name, null);
         if (_containerTypes.ContainsKey(mangled)) { return; }
         var (fields, methods, consts, containers) = membersItem is { } m
             ? SplitMembers(m)
@@ -550,7 +530,7 @@ internal sealed partial class ZigLowering
     /// two instances get two types. The name is bound as a type alias for the rest of the walk, and rides along to the
     /// returned struct's fields and methods like any other body alias. Fields only, as in a function body.</summary>
     private void BindTypeBodyLocalContainer(string fnName, string name, object decl,
-        List<(string name, CType? prev, int? prevBits)> typeShadows)
+        List<(string name, CType? prev)> typeShadows)
     {
         var mangled = $"{_typeBodyInstance ?? fnName}__{name}";
         if (!_containerTypes.TryGetValue(mangled, out var type))
@@ -575,17 +555,14 @@ internal sealed partial class ZigLowering
             }
             type = _containerTypes[mangled];
         }
-        typeShadows.Add((name,
-                         _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null,
-                         _declaredIntBits.TryGetValue(name, out var pb) ? pb : (int?)null));
+        typeShadows.Add((name, _typeAliases.TryGetValue(name, out var pv) ? pv : (CType?)null));
         _typeAliases[name] = type;
-        SetDeclaredIntBits(name, null);
     }
 
     /// <summary>A plain <c>if</c> in a type-returning body: only the taken arm is walked (the other may
     /// name a type that does not exist for this instantiation — that is usually why it is there).</summary>
     private TypeBodyResult? WalkComptimeIf(string fnName, Item cond, Item thenArm, Item? elseArm,
-        List<(string name, CType? prev, int? prevBits)> typeShadows)
+        List<(string name, CType? prev)> typeShadows)
     {
         var taken = FoldTypeBodyCondition(fnName, cond) ? thenArm : elseArm;
         return taken is { } arm ? WalkTypeBody(fnName, BodyStatements(arm), typeShadows) : null;
@@ -595,7 +572,7 @@ internal sealed partial class ZigLowering
     /// <c>comptime alignment: ?mem.Alignment</c> seed): <c>null</c> takes the else arm, a known payload the
     /// then arm with <c>x</c> bound to it.</summary>
     private TypeBodyResult? WalkComptimeIfCapture(string fnName, Item cond, string capName, Item thenArm, Item? elseArm,
-        List<(string name, CType? prev, int? prevBits)> typeShadows)
+        List<(string name, CType? prev)> typeShadows)
     {
         if (!TryComptimeOptionalCond(cond, out var copt))
         {
@@ -640,10 +617,8 @@ internal sealed partial class ZigLowering
     /// <item>anything else — an ordinary type (<see cref="LowerType"/>), which already covers a
     /// delegating type-returning call, local or module-qualified, and <c>@Int(…)</c>.</item>
     /// </list>
-    /// Returns the type together with its declared integer width (<see cref="_declaredIntBits"/>'s
-    /// question), read off the arm that was actually TAKEN — so <c>if (n &gt; 8) u16 else u12</c> answers
-    /// 12 for a small <c>n</c>, not the 16 dotcc widens <c>u12</c> to.</summary>
-    private (CType Type, int? Bits) LowerComptimeTypeExpr(string fnName, Item expr)
+    /// </summary>
+    private CType LowerComptimeTypeExpr(string fnName, Item expr)
     {
         var cur = expr;
         while (cur.Content is Zig.Grouped g) { cur = g.Arg1; }
@@ -674,21 +649,18 @@ internal sealed partial class ZigLowering
             // The arm an `if (c) enum {…} else enum {…}` took (the IfExpr case above folds the condition): it reifies as
             // the inline type it spells (one type per source site, as in an annotation).
             case Zig.InlineEnumType e:
-                return (ReifyInlineEnum(cur, e.Arg2), null);
+                return ReifyInlineEnum(cur, e.Arg2);
             case Zig.InlineEnumTypeTyped et:
-                return (ReifyInlineEnum(cur, et.Arg5, et.Arg2), null);
+                return ReifyInlineEnum(cur, et.Arg5, et.Arg2);
             case Zig.InlineStructType s:
-                return (ReifyInlineStruct(cur, s.Arg2), null);
+                return ReifyInlineStruct(cur, s.Arg2);
             case Zig.SwitchExpr se:
                 return LowerComptimeTypeSwitch(fnName, se.Arg2, se.Arg5);
             case Zig.BuiltinCall { Arg2: not null } b when Tok(b.Arg0) == "@compileError":
                 CompileErrorBuiltin(Flatten(b.Arg2));   // always throws — the arm was reached
-                return (CType.Void, null);
+                return CType.Void;
             default:
-            {
-                var t = LowerType(expr);
-                return (t, DeclaredBitsOfTypeArg(expr));   // after the lowering — see _typeCallBits
-            }
+                return LowerType(expr);
         }
     }
 
@@ -696,7 +668,7 @@ internal sealed partial class ZigLowering
     /// <see cref="SelectComptimeProng"/>), its capture is bound to the subject's payload for the arm, and
     /// only that arm lowers. A prong whose body is a block or a <c>return</c> is a loud cut — a value-
     /// position type switch is a bare expression in every std use.</summary>
-    private (CType Type, int? Bits) LowerComptimeTypeSwitch(string fnName, Item subject, Item prongs)
+    private CType LowerComptimeTypeSwitch(string fnName, Item subject, Item prongs)
     {
         if (SelectComptimeProng(subject, prongs, out var payload) is not { } prong)
         {

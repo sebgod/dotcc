@@ -1417,7 +1417,7 @@ public sealed class ZigStdHelperShapesTests
         // Task #97 (silent miscompiles): `~x` of a u8 / u16 had been C#'s promoted `int` (`~1` == -2, so `~x == 254` was
         // false), and a `u3` / `u5` complement or wrapping op had wrapped at its byte carrier: std.math.rotl(u8, 0x81, 1)'s
         // `x >> 1 +% ~ar` became `x >> -1` (masked by C# to 31), giving 2 where zig gives 3. zig returns 73 here.
-        cs.ShouldContain("return (byte)(x << (int)(r) | x >> (int)((byte)(1 + (byte)(~r & 7) & 7)));");
+        cs.ShouldContain("return (byte)((byte)(x << (int)(r)) | x >> (int)((byte)(1 + (byte)(~r & 7) & 7)));");
         cs.ShouldContain("(byte)~x == 254");
         cs.ShouldContain("(ushort)~h == 65295");
         cs.ShouldContain("byte ns = (byte)(~small & 31);");
@@ -1463,7 +1463,7 @@ public sealed class ZigStdHelperShapesTests
                 return @intCast(total + 20);
             }
             """);
-        cs.ShouldContain("total += (int)ZigMath.Mod((double)f, 4.0);");
+        cs.ShouldContain("total += (int)ZigMath.Mod(f, (float)4.0);");
         cs.ShouldContain("total += ZigMath.DivFloor(a, 2);");
     }
 
@@ -1543,8 +1543,8 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #101 (silent miscompile): `@clz` of a `u5` / `u12` / `u3` counted the byte / ushort carrier's leading zeros
         // (`@clz(@as(u3, 1))` was 7, zig 2); `@ctz` of a zero `u5` said 8. zig returns 255 here.
-        cs.ShouldContain("total += (uint)((ZigMath.Clz(z) - 3));");
-        cs.ShouldContain("total += (uint)(System.Math.Min(ZigMath.Ctz(zero), 5));");
+        cs.ShouldContain("total += (byte)(ZigMath.Clz(z) - 3);");
+        cs.ShouldContain("total += (byte)System.Math.Min(ZigMath.Ctz(zero), 5);");
     }
 
     [Fact]
@@ -1976,7 +1976,7 @@ public sealed class ZigStdHelperShapesTests
         // `u8` call is unsigned `%` (a plain function's declared return type is the zig peer type). zig returns 166.
         cs.ShouldContain("new score__Card { __tag = score__Card_Tag.face, __payload = new score__Card_Payload { face = score__Suit.hearts } }");
         cs.ShouldContain("score__Raw r = new score__Raw { word = 5 };");
-        cs.ShouldContain("return (byte)((int)other__Suit.c);");
+        cs.ShouldContain("return (byte)(int)other__Suit.c;");
         cs.ShouldContain("return (byte)((score() + other()) % 256);");
     }
 
@@ -2237,8 +2237,8 @@ public sealed class ZigStdHelperShapesTests
         cs.ShouldContain("enum Flags__4 : byte");
         cs.ShouldContain("exec = 4,");
         cs.ShouldContain("high = 8,");
-        cs.ShouldContain("byte sat = (byte)0;");
-        cs.ShouldContain("byte big = (byte)255;");
+        cs.ShouldContain("byte sat = 0;");
+        cs.ShouldContain("byte big = 255;");
     }
 
     [Theory]
@@ -2733,7 +2733,7 @@ public sealed class ZigStdHelperShapesTests
         // `@Int(.unsigned, ceil_bytes * 8)`. zig's `comptime` takes the whole expression; dotcc's binds tighter, but its fold
         // already evaluated the call, so the `catch` of a success is the payload (at the payload's type), and a comptime
         // position inlines such a const through arithmetic. zig returns 108.
-        cs.ShouldContain("ushort ceil_bytes = (ushort)2;");
+        cs.ShouldContain("ushort ceil_bytes = 2;");
         cs.ShouldContain("ushort w = x;");
     }
 
@@ -2881,7 +2881,7 @@ public sealed class ZigStdHelperShapesTests
         // `!is_any and ...` all settle, so the guarded `@compileError` arms are never analysed; `@intFromBool` of the settled
         // bool is its 0 or 1; `is_tuple` folds; a struct field read carries its declared width (`u21`). zig returns 68.
         cs.ShouldContain("return (byte)((byte)1 * 5 + 2);");
-        cs.ShouldContain("bitsOf__u32w21(r.wide)");
+        cs.ShouldContain("bitsOf__u21(r.wide)");
     }
 
     [Fact]
@@ -3241,16 +3241,21 @@ public sealed class ZigStdHelperShapesTests
     }
 
     [Fact]
-    public void Arithmetic_over_operands_of_different_widths_keeps_its_width_unknown()
+    public void Arithmetic_over_operands_of_different_widths_has_the_wider_ones()
     {
-        // zig's peer type of `u32 + u8` is u32, but dotcc does not track signedness here, so it refuses rather than guesses.
-        Should.Throw<Exception>(() => EmitZig("""
+        // zig's peer type of `u32 + u8` is u32, and of `u8 + i16` i16, which holds both.
+        var cs = EmitZig("""
             pub fn main() u8 {
                 const x: u32 = 7;
                 const y: u8 = 3;
-                return @typeInfo(@TypeOf(x + y)).int.bits;
+                const z: i16 = -3;
+                const same: u8 = @typeInfo(@TypeOf(x + y)).int.bits;
+                const signed: u8 = @typeInfo(@TypeOf(y + z)).int.bits;
+                return same + signed;
             }
-            """)).Message.ShouldContain("the declared width is not known here");
+            """);
+        cs.ShouldContain("byte same = 32;");
+        cs.ShouldContain("byte signed = 16;");
     }
 
     [Fact]
@@ -4117,7 +4122,7 @@ public sealed class ZigStdHelperShapesTests
             File.WriteAllText(main, "const m = @import(\"m.zig\");\npub fn main() u8 {\n    return @intCast(m.f());\n}\n");
             var cs = Compiler.EmitCSharp(new[] { main });
             cs.ShouldContain("byte* a = stackalloc byte[8];");
-            cs.ShouldContain("return 8UL + (ulong)(8L);");
+            cs.ShouldContain("return 8UL + 8UL;");
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
@@ -4392,7 +4397,7 @@ public sealed class ZigStdHelperShapesTests
         // Task #149: a call returning `?comptime_int` is evaluated at compile time. `pick(u16)` is 8, so `n` is comptime-known
         // and sizes `@Vector(n, u8)`; `pick(u32)` is null, so `orelse break :blk` jumps NOW and the block's rest, whose
         // `@Vector(n, u8)` has no `n`, is never lowered. zig returns 132.
-        cs.ShouldContain("System.Runtime.Intrinsics.Vector64<byte> v = System.Runtime.Intrinsics.Vector64.Create((byte)3);\n            return (ulong)(8L + ZigVec.ReduceAdd(v));");
+        cs.ShouldContain("System.Runtime.Intrinsics.Vector64<byte> v = System.Runtime.Intrinsics.Vector64.Create((byte)3);\n            return (byte)(8 + ZigVec.ReduceAdd(v));");
         cs.ShouldContain("internal static ulong lanes__u32()\n    {\n        {\n            goto __blk1_brk;\n        }\n        __blk1_brk:");
     }
 
@@ -5141,8 +5146,8 @@ public sealed class ZigStdHelperShapesTests
         // Task #163 (std.crypto.keccak_p's `12 + 2 * math.log2(f / 25)` over `comptime f: u11`): a value seed carries its
         // declared width, and an anytype argument is zig's type, not C's promoted `int`: `f / 25` is a `u11` (unsigned,
         // 11 bits) and a bare `comptime n: u5` a `u5`. zig returns 126.
-        cs.ShouldContain("internal static ushort bitsOf__u16w11(ushort x)");
-        cs.ShouldContain("internal static byte signOf__u8w5(byte x)");
+        cs.ShouldContain("internal static ushort bitsOf__u11(ushort x)");
+        cs.ShouldContain("internal static byte signOf__u5(byte x)");
     }
 
     [Fact]
@@ -5179,7 +5184,7 @@ public sealed class ZigStdHelperShapesTests
         // Task #163 (std.math.log2's `log2_int(switch (int_info.signedness) { .signed => @Int(…), .unsigned => T }, …)`): the
         // switch over a comptime tag selects its prong, whose width (`T`'s 11 bits) the type argument carries into
         // `Log2Int(T)`. zig returns 24.
-        cs.ShouldContain("internal static ushort log2__u16w11(ushort x)");
+        cs.ShouldContain("internal static ushort log2__u11(ushort x)");
         cs.ShouldContain("internal static byte log2Int__u11(ushort x)");
     }
 
@@ -5335,7 +5340,7 @@ public sealed class ZigStdHelperShapesTests
     [InlineData("fn f(x: u8) i8 {\n    return x;\n}\n", "'i8', found 'u8'")]
     public void A_runtime_integer_narrowed_at_a_return_or_typed_declaration_is_rejected(string function, string types)
     {
-        var ex = Should.Throw<CompileException>(() => EmitZig(function + "pub fn main() void {}\n"));
+        var ex = Should.Throw<CompileException>(() => EmitZig(function + "pub fn main() void {\n    _ = &f;\n}\n"));
         // Task #165: zig coerces an integer only into a type whose range holds the source's (dotcc had truncated
         // silently): the same signedness at least as wide, or unsigned into a strictly wider signed type.
         ex.Message.ShouldContain("zig: expected type " + types);
@@ -5378,7 +5383,7 @@ public sealed class ZigStdHelperShapesTests
     [InlineData("fn count() usize {\n    return 5;\n}\nfn f(x: i16) i64 {\n    return x + count();\n}\n", "incompatible types: 'i16' and 'u64'")]
     public void A_runtime_integer_narrowed_into_an_argument_or_store_is_rejected(string functions, string message)
     {
-        var ex = Should.Throw<CompileException>(() => EmitZig(functions + "pub fn main() void {}\n"));
+        var ex = Should.Throw<CompileException>(() => EmitZig(functions + "pub fn main() void {\n    _ = &f;\n}\n"));
         // Task #167: a call argument, an annotated local, a struct field and an array element are integer sinks too, and a
         // call whose return type spells its width (`usize`) is a certain peer, so `i16 + count()` is zig's incompatible pair.
         ex.Message.ShouldContain("zig: " + message);

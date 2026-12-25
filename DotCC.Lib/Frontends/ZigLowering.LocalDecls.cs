@@ -301,8 +301,6 @@ internal sealed partial class ZigLowering
         // Compute the declared type FIRST: a result-located init (`.member` / `.{…}`) needs
         // it as its sink, so resolve the annotation before lowering the initializer.
         var declared = typeItem is not null ? LowerType(typeItem) : null;
-        RejectUnrepresentableInit(typeItem, declared, initExpr);
-        if (typeItem is not null) { RejectIntegerNarrowing(initExpr, declared, DeclaredBitsOfTypeArg(typeItem)); }
         // `const x = blk: { … break :blk v; };` — a labeled value-block initializer. Temp-fill it
         // (the declared type, if any, is the sink), then bind `x` to the result temp.
         if (IsLabeledValue(initExpr))
@@ -549,7 +547,7 @@ internal sealed partial class ZigLowering
         if (isConst && declared is null && init is LitStr && AsByteString(TryEvalComptime(initExpr, ComptimeTier.Lowering)) is { } constText) { _constStringLocals[sym2] = constText; }
         // `const value = 42;` is a comptime_int in zig (the lowered local is an `int` carrier): an `anytype` it is
         // passed to binds it as a comptime value (ComptimeIntAnytypeArg).
-        if (declared is null && isConst && folded is not null && initExpr.Content is Zig.IntLit) { _comptimeIntLocals.Add(sym2); }
+        if (declared is null && isConst && folded is not null && IsUntypedItem(initExpr)) { _comptimeIntConsts.Add(sym2); }
         // A `comptime_int` const whose initializer is a CALL (std.sort.pdq's `const stack_size = math.log2(math.maxInt(usize) + 1);`)
         // does not fold here; an array extent that names it runs the call then (task #73, see ConstEvalArraySize). Only a
         // comptime_int: zig rejects a runtime-typed call result (`const n = f(3);`) as an extent, and so does dotcc.
@@ -571,9 +569,6 @@ internal sealed partial class ZigLowering
             _ir.ComptimeGlobals[sym2] = new IrModule.CtBool(comptimeBool);
         }
         if (typeItem is not null) { _annotatedLocals.Add(sym2); }
-        RecordValueBits(sym2,
-            typeItem is { } ti ? DeclaredBitsOfTypeArg(ti) : DeclaredBitsOfValue(initExpr) ?? DeclaredBitsOfLowered(init),
-            typeItem is { } te ? ElemBitsOfTypeAst(te) : DeclaredElemBitsOfValue(initExpr));
         if (type.Unqualified is CType.Pointer)
         {
             RecordValuePtrSize(sym2, typeItem is { } tp ? PointerSizeOfTypeArg(tp) : PointerSizeOfValue(initExpr));
@@ -672,10 +667,10 @@ internal sealed partial class ZigLowering
     {
         switch (binder.Content)
         {
-            case Zig.DestructBindConst c:      return DeclareDestructLocal(Tok(c.Arg1), null, elemItem, snapshotRead);
-            case Zig.DestructBindVar v:        return DeclareDestructLocal(Tok(v.Arg1), null, elemItem, snapshotRead);
-            case Zig.DestructBindConstTyped c: return DeclareDestructLocal(Tok(c.Arg1), LowerType(c.Arg3), elemItem, snapshotRead);
-            case Zig.DestructBindVarTyped v:   return DeclareDestructLocal(Tok(v.Arg1), LowerType(v.Arg3), elemItem, snapshotRead);
+            case Zig.DestructBindConst c:      return DeclareDestructLocal(Tok(c.Arg1), null, elemItem, snapshotRead, isConst: true);
+            case Zig.DestructBindVar v:        return DeclareDestructLocal(Tok(v.Arg1), null, elemItem, snapshotRead, isConst: false);
+            case Zig.DestructBindConstTyped c: return DeclareDestructLocal(Tok(c.Arg1), LowerType(c.Arg3), elemItem, snapshotRead, isConst: true);
+            case Zig.DestructBindVarTyped v:   return DeclareDestructLocal(Tok(v.Arg1), LowerType(v.Arg3), elemItem, snapshotRead, isConst: false);
             case Zig.DestructBindLValue lv:    return AssignDestructTarget(lv.Arg0, elemItem, snapshotRead);
             default:
                 throw new IrUnsupportedException(
@@ -685,13 +680,15 @@ internal sealed partial class ZigLowering
     /// <summary>Declare a fresh destructure local <c>name</c>. With a <paramref name="declType"/> the
     /// element lowers at that type as its sink (literal RHS) or the snapshot read is coerced to it;
     /// without one the type is inferred from the element/read.</summary>
-    private CStmt DeclareDestructLocal(string name, CType? declType, Item? elemItem, CExpr? snapshotRead)
+    private CStmt DeclareDestructLocal(string name, CType? declType, Item? elemItem, CExpr? snapshotRead, bool isConst)
     {
         CExpr value = elemItem is not null
             ? (declType is not null ? LowerExprSink(elemItem, declType) : LowerExpr(elemItem))
             : (declType is not null ? CoerceRead(snapshotRead!, declType) : snapshotRead!);
         var symType = declType ?? value.Type;
         var sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = symType });
+        _runtimeNames[sym] = !isConst || IsRuntimeValue(value);
+        if (isConst && declType is null && elemItem is not null && IsUntypedItem(elemItem)) { _comptimeIntConsts.Add(sym); }
         return new DeclStmt(new List<LocalDecl> { new(sym, value) });
     }
     /// <summary>Assign a destructure element to an existing lvalue (or discard it for <c>_</c>). The

@@ -12150,6 +12150,419 @@ public sealed class ZigOracleTests
                     @intFromBool(same) + @as(u8, @intFromBool(differ)) + @as(u8, @intFromBool(r.tag == null));
             }
             """, 35, "" },
+
+        // A u5 keeps its five bits wherever it is read from (issue #409): a global, a field,
+        // an element, a pointer, a call, an optional, a tuple, a capture, an arm.
+        new object[] { "integer_width_reads", """
+            const std = @import("std");
+
+            const S = struct {
+                f: u5,
+                g: [2]u5 = .{ 1, 30 },
+                fn next(self: S) u5 {
+                    return self.f +% 5;
+                }
+            };
+            const Small = enum(u5) { a = 30, _ };
+            const Either = union(enum) { n: u5, none };
+
+            var global: u5 = 30;
+            const table = [_]u5{ 1, 30, 31 };
+
+            fn give(x: u5) u5 {
+                return x;
+            }
+            fn maybe(x: u5) ?u5 {
+                return x;
+            }
+            fn attempt(x: u5) error{No}!u5 {
+                return if (x == 0) error.No else x;
+            }
+            fn both(x: u5) struct { u5, i3 } {
+                return .{ x, -4 };
+            }
+            fn plus(x: anytype) @TypeOf(x) {
+                return x +% 5;
+            }
+            fn Box(comptime T: type) type {
+                return struct { v: T };
+            }
+
+            pub fn main() !void {
+                var s = S{ .f = 30 };
+                const p = &s.f;
+                const many: []const u5 = &s.g;
+                var i: usize = 1;
+                i += 0;
+                // Wherever a u5 is read from, 30 + 5 wraps to 3.
+                std.debug.print("{} {} {} {} {}\n", .{ global +% 5, s.f +% 5, s.g[i] +% 5, p.* +% 5, s.next() });
+                std.debug.print("{} {} {} {} {}\n", .{ table[i] +% 5, many[i] +% 5, give(30) +% 5, maybe(30).? +% 5, (try attempt(30)) +% 5 });
+                for (many, 0..) |x, k| std.debug.print("{} ", .{x +% @as(u5, @intCast(k)) +% 4});
+                if (maybe(30)) |x| std.debug.print("{} ", .{x +% 5});
+                if (attempt(30)) |x| std.debug.print("{} ", .{x +% 5}) else |_| {}
+                const e: Either = .{ .n = give(30) };
+                switch (e) {
+                    .n => |x| std.debug.print("{} ", .{x +% 5}),
+                    .none => {},
+                }
+                const small: Small = .a;
+                const box = Box(u5){ .v = give(30) };
+                std.debug.print("{} {} {}\n", .{ @intFromEnum(small) +% 5, box.v +% 5, plus(give(30)) });
+                const a, const b = both(30);
+                const picked = if (i == 1) a else give(3);
+                const chosen = blk: {
+                    if (i == 7) break :blk give(1);
+                    break :blk a;
+                };
+                std.debug.print("{} {} {} {}\n", .{ a +% 5, b -% 1, picked +% 5, chosen +% 5 });
+                std.debug.print("{} {} {} {}\n", .{ @bitSizeOf(@TypeOf(a)), @bitSizeOf(@TypeOf(b)), @bitSizeOf(@TypeOf(picked)), @bitSizeOf(@TypeOf(many[i])) });
+            }
+            """, 0, """
+            3 3 3 3 3
+            3 3 3 3 3
+            5 3 3 3 3 3 3 3
+            3 3 3 3
+            5 3 5 5
+            """ },
+
+        // Every operator and builtin works at the operands' own width (issue #408), and not at that of the C# type
+        // which carries them: u7, i5, u21, i37, u100.
+        new object[] { "integer_width_operators", """
+            const std = @import("std");
+
+            fn u7_(x: u7) u7 {
+                return x;
+            }
+            fn i5_(x: i5) i5 {
+                return x;
+            }
+            fn u21_(x: u21) u21 {
+                return x;
+            }
+            fn i37_(x: i37) i37 {
+                return x;
+            }
+            fn u100_(x: u100) u100 {
+                return x;
+            }
+            /// The upper 64 bits, and the lower.
+            fn halves(x: u128) [2]u64 {
+                return .{ @truncate(x >> 64), @truncate(x) };
+            }
+
+            pub fn main() void {
+                // The wrapping operators, and the bits of a complement and a shift.
+                std.debug.print("{} {} {} {} {}\n", .{ u7_(120) +% 20, u7_(3) -% 5, u7_(50) *% 3, ~u7_(1), u7_(100) << 1 });
+                std.debug.print("{} {} {} {} {}\n", .{ i5_(15) +% 1, i5_(-16) -% 1, i5_(7) *% 3, ~i5_(5), -%i5_(-16) });
+                std.debug.print("{} {} {}\n", .{ u21_(0x1fffff) +% 2, ~u21_(0), u21_(0x1fffff) *% 0x1fffff });
+                std.debug.print("{} {}\n", .{ i37_(68719476735) +% 1, i37_(-68719476736) -% 1 });
+                const over = halves(u100_(1267650600228229401496703205375) +% 2);
+                const all = halves(~u100_(0));
+                std.debug.print("{} {} {} {}\n", .{ over[0], over[1], all[0], all[1] });
+                // The saturating ones stop at the type's own range.
+                std.debug.print("{} {} {} {}\n", .{ u7_(120) +| 20, u7_(3) -| 5, u7_(50) *| 3, u7_(3) <<| 6 });
+                std.debug.print("{} {} {} {}\n", .{ i5_(15) +| 1, i5_(-16) -| 1, i5_(-7) *| 3, i5_(-1) <<| 9 });
+                std.debug.print("{} {}\n", .{ u21_(0x1ffff0) +| 100, i37_(68719476735) +| 1 });
+                // And the ones that say whether a result left it.
+                const add = @addWithOverflow(u7_(120), 20);
+                const sub = @subWithOverflow(i5_(-16), 1);
+                const mul = @mulWithOverflow(u21_(0x10000), 0x20);
+                const shl = @shlWithOverflow(u7_(100), 1);
+                std.debug.print("{} {} {} {} {} {} {} {}\n", .{ add[0], add[1], sub[0], sub[1], mul[0], mul[1], shl[0], shl[1] });
+                // Compound assignments and conversions.
+                var w = u7_(120);
+                w +%= 20;
+                var t = u7_(120);
+                t +|= 20;
+                var n = i5_(15);
+                n +%= 3;
+                var h = u7_(100);
+                h <<= 1;
+                std.debug.print("{} {} {} {}\n", .{ w, t, n, h });
+                var big: u32 = 0xdeadbeef;
+                big += 0;
+                const low: u7 = @truncate(big);
+                const cut: i5 = @truncate(@as(i32, @bitCast(big)));
+                const same: i7 = @bitCast(u7_(100));
+                std.debug.print("{} {} {}\n", .{ low, cut, same });
+                std.debug.print("{} {} {} {} {}\n", .{ @clz(u7_(5)), @ctz(u7_(0)), @popCount(i5_(-1)), @bitReverse(u7_(1)), @abs(i5_(-16)) });
+            }
+            """, 0, """
+            12 126 22 126 72
+            -16 15 -11 -6 -16
+            1 2097151 1
+            -68719476736 68719476735
+            0 1 68719476735 18446744073709551615
+            127 0 127 127
+            15 -16 -16 -16
+            2097151 68719476735
+            12 1 15 1 0 1 72 1
+            12 127 -14 72
+            111 15 -28
+            4 7 5 64 16
+            """ },
+
+        // The type two operands meet at, asked for its bits: zig's peer rule, the range rule of @min and @max, the arms of a value.
+        new object[] { "integer_width_peers", """
+            const std = @import("std");
+
+            fn a5(x: u5) u5 {
+                return x;
+            }
+            fn a8(x: u8) u8 {
+                return x;
+            }
+            fn b16(x: i16) i16 {
+                return x;
+            }
+            fn c32(x: u32) u32 {
+                return x;
+            }
+            /// The bits of a value's type, below zero for a signed one.
+            fn bits(x: anytype) i32 {
+                const t = @typeInfo(@TypeOf(x)).int;
+                return if (t.signedness == .signed) -@as(i32, t.bits) else t.bits;
+            }
+
+            pub fn main() void {
+                // zig promotes nothing: two operands meet at the wider type, and a literal takes the other's.
+                std.debug.print("{} {} {} {} {}\n", .{ bits(a8(1) + a8(2)), bits(a5(1) + a8(2)), bits(a8(1) + b16(2)), bits(a5(3) * 2), bits(c32(5) - a5(2)) });
+                std.debug.print("{} {} {} {}\n", .{ bits(a5(1) << 2), bits(a8(7) >> 1), bits(~a5(1)), bits(a5(1) | a8(2)) });
+                // @min and @max know how large their result can be.
+                std.debug.print("{} {} {} {}\n", .{ @min(a5(9), 3), @max(a5(9), 3), @min(b16(-5), c32(7)), @max(b16(-5), c32(7)) });
+                std.debug.print("{} {} {} {}\n", .{ bits(@min(a5(9), 3)), bits(@max(a5(9), 3)), bits(@min(b16(-5), c32(7))), bits(@max(b16(-5), c32(7))) });
+                std.debug.print("{} {} {}\n", .{ @min(a8(200), c32(70000), 9), bits(@min(a8(200), c32(70000), 9)), bits(@min(a8(9), 0)) });
+                // The arms of a value meet the same way.
+                var i: usize = 1;
+                i += 0;
+                const arm = if (i == 1) a5(30) else a8(200);
+                const prong = switch (i) {
+                    0 => a5(1),
+                    1 => a8(255),
+                    else => 7,
+                };
+                std.debug.print("{} {} {} {}\n", .{ arm + 5, bits(arm), prong, bits(prong) });
+                std.debug.print("{} {} {}\n", .{ bits(@popCount(c32(7))), bits(@clz(a5(1))), bits(@intFromBool(i == 1)) });
+            }
+            """, 0, """
+            8 8 -16 5 32
+            5 8 5 8
+            3 9 -5 7
+            2 5 -16 32
+            9 4 0
+            35 8 255 8
+            6 3 1
+            """ },
+
+        // A value the compiler knows goes into a narrower type when it fits, whatever its own type: elements, fields and lengths of
+        // constants, the captures of an inline for, constants of a type, and all of a function that only the compiler runs.
+        new object[] { "integer_known_values", """
+            const std = @import("std");
+
+            const table = [_]u16{ 1, 2, 300 };
+            const names = [_][]const u8{ "a", "bb", "ccc" };
+            const Limits = struct { n: u32 = 7, sub: struct { m: u16 = 9 } = .{} };
+            const limits = Limits{};
+
+            fn half(x: u11) u11 {
+                return x / 2;
+            }
+            fn Sizes(comptime f: u11) type {
+                return struct {
+                    pub const rounds = 12 + half(f / 100);
+                };
+            }
+            /// Only the compiler runs this one, so what it adds up is known.
+            fn total(list: []const []const u8) u8 {
+                var t: u8 = 0;
+                for (list) |n| t += n.len;
+                t = list.len + 1;
+                return t;
+            }
+            /// Nothing calls this one, so nobody looks at what it does.
+            fn unused(x: u16) u8 {
+                return x;
+            }
+
+            pub fn main() void {
+                const arr = [_]u16{ 1, 2, 3 };
+                const s = Limits{ .n = 4 };
+                const first = arr[0];
+                const len = names[1].len;
+                const p = &arr;
+                var t: u8 = 0;
+                t += 0;
+                // A wider value goes into a u8 when the compiler knows it and it fits.
+                t += arr.len;
+                t += arr[1];
+                t += table[0];
+                t += names[2].len;
+                t += s.n + limits.sub.m;
+                t += first;
+                t += len;
+                std.debug.print("{} ", .{t});
+                t = arr[2] + 1;
+                t ^= first;
+                t += p[1];
+                std.debug.print("{} ", .{t});
+                inline for (names) |name| t += name.len;
+                inline for (arr) |x| t += x;
+                inline for (0..3) |i| t += i;
+                std.debug.print("{} ", .{t});
+                const k: u8 = arr[1];
+                t = Sizes(1600).rounds;
+                std.debug.print("{} {} {}\n", .{ t, k, comptime total(&names) });
+            }
+            """, 0, """
+            25 7 22 20 2 4
+            """ },
+
+        // A value that several places supply (the breaks of a loop or a block, the arms of an if or a switch) has the type
+        // they all meet at, not that of the first.
+        new object[] { "integer_supplied_values", """
+            const std = @import("std");
+            fn wide(x: u16) u16 {
+                return x;
+            }
+            fn bits(x: anytype) u16 {
+                return @typeInfo(@TypeOf(x)).int.bits;
+            }
+            const Kind = enum { small, big };
+            /// An untyped block takes the type of the other arm, and of an operand beside it.
+            fn untyped(n: u8) void {
+                const a = if (n == 1) n else blk: {
+                    break :blk 5;
+                };
+                const b = n + blk: {
+                    break :blk 6;
+                };
+                const c = if (n == 9) blk: {
+                    break :blk 7;
+                } else n;
+                const k = blk: {
+                    if (n == 1) break :blk Kind.big;
+                    break :blk .small;
+                };
+                const f = if (n == 9) @as(f32, 1.5) else blk: {
+                    break :blk 2.5;
+                };
+                const s = switch (n) {
+                    0 => n,
+                    1...8 => 3,
+                    else => |v| v - 1,
+                };
+                std.debug.print("{} {} {} {} {} {}\n", .{ a, b, c, k == .small, @as(u8, @intFromFloat(f * 2)), s });
+                std.debug.print("{} {} {} {}\n", .{ bits(a), bits(b), bits(c), bits(s) });
+            }
+
+            pub fn main() void {
+                const xs = [_]u8{ 1, 2, 3 };
+                var n: u8 = 9;
+                n += 0;
+                // The breaks of a loop and its else, of a block, and the arms of an if and a switch with statements.
+                const a = for (xs) |x| {
+                    if (x == n) break x;
+                } else wide(300);
+                var i: u8 = 0;
+                const b = while (i < 5) : (i += 1) {
+                    if (i == n) break i;
+                } else wide(400);
+                const c = blk: {
+                    if (n == 1) break :blk n;
+                    break :blk wide(500);
+                };
+                const d = if (n == 1) blk: {
+                    i += 1;
+                    break :blk n;
+                } else blk: {
+                    i += 2;
+                    break :blk wide(600);
+                };
+                const e = switch (n) {
+                    1 => n,
+                    2 => blk: {
+                        i += 1;
+                        break :blk n;
+                    },
+                    else => wide(700),
+                };
+                const f = for (xs) |x| {
+                    if (x == n) break Kind.big;
+                } else .small;
+                const g = for (xs) |x| {
+                    if (x == 2) break 5;
+                } else n;
+                std.debug.print("{} {} {} {} {} {} {}\n", .{ a, b, c, d, e, f == .small, g });
+                std.debug.print("{} {} {} {} {} {}\n", .{ bits(a), bits(b), bits(c), bits(d), bits(e), bits(g) });
+                untyped(n);
+            }
+            """, 0, """
+            300 400 500 600 700 true 5
+            16 16 16 16 16 8
+            5 15 7 true 3 8
+            8 8 8 8
+            """ },
+
+        // Integers of two types compare by value, and a comparison that every value answers alike is known while compiling.
+        new object[] { "integer_comparisons", """
+            const std = @import("std");
+
+            fn u5_(x: u5) u5 {
+                return x;
+            }
+            fn u8_(x: u8) u8 {
+                return x;
+            }
+            fn u32_(x: u32) u32 {
+                return x;
+            }
+            fn u128_(x: u128) u128 {
+                return x;
+            }
+            fn i128_(x: i128) i128 {
+                return x;
+            }
+            var calls: u32 = 0;
+            fn next() i64 {
+                calls += 1;
+                return -5;
+            }
+
+            pub fn main() void {
+                // Two integers compare by value, whatever their types.
+                for ([_]i64{ -9223372036854775808, -1, 0, 1, 9223372036854775807 }) |a| {
+                    for ([_]u64{ 0, 1, 9223372036854775807, 18446744073709551615 }) |b| {
+                        const answers = [_]bool{ a == b, a != b, a < b, a <= b, a > b, a >= b, b == a, b != a, b < a, b <= a, b > a, b >= a };
+                        for (answers) |yes| std.debug.print("{}", .{@intFromBool(yes)});
+                        std.debug.print("|", .{});
+                    }
+                    std.debug.print("\n", .{});
+                }
+                var minus: i32 = -1;
+                minus += 0;
+                std.debug.print("{} {} {}\n", .{ minus < u32_(1), minus == u32_(0xffffffff), minus < u8_(0) });
+                std.debug.print("{} {} {}\n", .{ i128_(-1) < u128_(0), u128_(7) == i128_(7), u128_(1 << 127) > i128_(5) });
+                // Each operand runs once.
+                std.debug.print("{} {} {}\n", .{ next() < u32_(3), u8_(3) > next(), calls });
+                // An answer that every value of the type gives is known while compiling, so what depends on it is not looked at.
+                const a = u8_(200);
+                const d = u5_(31);
+                if (a > 255) @compileError("a u8 is at most 255");
+                if (d == 32) @compileError("a u5 is at most 31");
+                if (a < 0) @compileError("a u8 is at least 0");
+                std.debug.print("{} {} {} {} {} {}\n", .{ a < 300, a == 300, a > -1, d <= 31, 40 > d, a > 199 });
+            }
+            """, 0, """
+            011100010011|011100010011|011100010011|011100010011|
+            011100010011|011100010011|011100010011|011100010011|
+            100101100101|011100010011|011100010011|011100010011|
+            010011011100|100101100101|011100010011|011100010011|
+            010011011100|010011011100|100101100101|011100010011|
+            true false true
+            true true true
+            true true 2
+            true false true true true true
+            """ },
     };
 
     private static string Norm(string s) => s.ReplaceLineEndings("\n").TrimEnd('\n');

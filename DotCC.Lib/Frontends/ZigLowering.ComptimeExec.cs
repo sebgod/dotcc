@@ -229,28 +229,26 @@ internal sealed partial class ZigLowering
         if (target is not { } t || !t.Owner._genericFns.TryGetValue(t.Sym, out var g)) { return null; }
         var args = Flatten(ca.Arg2);
         if (args.Count != g.Params.Count || g.Params.Any(p => p.Kind != ParamKind.ComptimeType)) { return null; }
-        var resolved = args.Select(a => (LowerType(a).Unqualified, DeclaredBitsOfTypeArg(a))).ToList();
+        var resolved = args.Select(a => LowerType(a).Unqualified).ToList();
         return t.Owner.FoldBoolCallBody(g, resolved);
     }
     /// <summary>The owner-side half of <see cref="TryFoldComptimeBoolCall"/>: with the type parameters of
     /// <paramref name="g"/> bound to <paramref name="resolved"/>, fold its single <c>return</c>.</summary>
-    private bool? FoldBoolCallBody(GenericFnInfo g, IReadOnlyList<(CType Type, int? Bits)> resolved)
+    private bool? FoldBoolCallBody(GenericFnInfo g, IReadOnlyList<CType> resolved)
     {
         if (_comptimeBoolCallDepth > 16 || BodyStatements(g.Body) is not { Count: 1 } stmts || stmts[0].Content is not Zig.StmtReturn ret)
         {
             return null;
         }
-        var shadows = new List<(string Name, CType? Prev, int? PrevBits)>();
+        var shadows = new List<(string Name, CType? Prev)>();
         _comptimeBoolCallDepth++;
         try
         {
             for (var i = 0; i < g.Params.Count; i++)
             {
                 var pname = g.Params[i].Name;
-                shadows.Add((pname, _typeAliases.TryGetValue(pname, out var pv) ? pv : null,
-                             _declaredIntBits.TryGetValue(pname, out var pb) ? pb : null));
-                _typeAliases[pname] = resolved[i].Type;
-                SetDeclaredIntBits(pname, resolved[i].Bits);
+                shadows.Add((pname, _typeAliases.TryGetValue(pname, out var pv) ? pv : null));
+                _typeAliases[pname] = resolved[i];
             }
             return TryFoldComptimeCondition(ret.Arg1);
         }
@@ -259,9 +257,8 @@ internal sealed partial class ZigLowering
             _comptimeBoolCallDepth--;
             for (var i = shadows.Count - 1; i >= 0; i--)
             {
-                var (pname, prev, prevBits) = shadows[i];
+                var (pname, prev) = shadows[i];
                 if (prev is { } p) { _typeAliases[pname] = p; } else { _typeAliases.Remove(pname); }
-                SetDeclaredIntBits(pname, prevBits);
             }
         }
     }
@@ -338,31 +335,9 @@ internal sealed partial class ZigLowering
     }
     /// <summary>The literal a <c>comptime var</c> reference substitutes to — its current value at the
     /// declared type (a negative value as <c>-(magnitude)</c>, mirroring how the interpreter splices a
-    /// signed constant).
-    /// <para>A narrow UNSIGNED type (<c>u8</c>/<c>u16</c>) substitutes at <c>int</c> instead: the backend
-    /// renders an unsigned-typed literal with a <c>u</c> suffix, and a <c>uint</c> literal does not
-    /// implicitly assign to a <c>byte</c>/<c>ushort</c> sink (CS0266) — so <c>comptime n: u8</c> used as a
-    /// field/return value emitted invalid C#. The value always fits <c>int</c>, so this is
-    /// value-preserving. Same normalization (and reason) as <see cref="BindFoldedCapture"/>, applied here
-    /// so EVERY comptime-var substitution path shares it: a W3a comptime-VALUE parameter seed, a
-    /// <c>comptime var</c>, an <c>inline for</c> capture, and a reified generic's method-body
-    /// seeds.</para></summary>
-    private static CExpr ComptimeVarLit(long v, CType t)
-    {
-        if (t.Unqualified is CType.Prim { Integer: true, Signed: false, Bytes: <= 2 }) { t = CType.Int; }
-        // A `u64` seed past `i64` is held as its bit pattern; spell the unsigned value (no long value, so nothing folds it
-        // as a negative number).
-        if (v < 0 && IsUnsigned64(t))
-        {
-            return new LitInt(unchecked((ulong)v).ToString(System.Globalization.CultureInfo.InvariantCulture), null) { Type = t };
-        }
-        if (v >= 0)
-        {
-            return new LitInt(v.ToString(System.Globalization.CultureInfo.InvariantCulture), v) { Type = t };
-        }
-        var mag = -(System.Int128)v;
-        return new Unary(UnOp.Neg, new LitInt(mag.ToString(System.Globalization.CultureInfo.InvariantCulture), v == long.MinValue ? null : -v) { Type = t }) { Type = t };
-    }
+    /// signed constant).</summary>
+    // A `u64` seed past `i64` is held as its bit pattern; spell the unsigned value.
+    private static CExpr ComptimeVarLit(long v, CType t) => IntegerLiteral(v < 0 && IsUnsigned64(t) ? unchecked((ulong)v) : v, t);
     /// <summary>True for a 64-bit unsigned integer type (<c>u64</c> / <c>usize</c>), whose comptime seeds may hold a value past
     /// <see cref="long.MaxValue"/> as its bit pattern.</summary>
     private static bool IsUnsigned64(CType t) => t.Unqualified is CType.Prim { Integer: true, Signed: false, Bytes: 8 };

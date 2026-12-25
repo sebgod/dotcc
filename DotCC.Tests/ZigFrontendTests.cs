@@ -1549,7 +1549,7 @@ public sealed class ZigFrontendTests
             "const Point = struct { x: i32, y: i32 };\n" +
             "fn sum(p: *const Point) i32 { return p.x + p.y; }\n" +   // &literal is *const T in Zig
             "fn at(x: i32) i32 { return sum(&Point{ .x = x, .y = 2 }); }\n" +
-            "pub fn main() u8 { return @as(u8, at(40)); }\n");
+            "pub fn main() u8 { return @intCast(at(40)); }\n");
         cs.ShouldContain("new Point {");   // literal materialized…
         cs.ShouldContain("__cl");          // …into a block-local temp
         cs.ShouldContain("&__cl");         // address of the temp (not `&new T{…}`)
@@ -1563,7 +1563,7 @@ public sealed class ZigFrontendTests
         var cs = EmitZig(
             "const Point = struct { x: i32, y: i32 };\n" +
             "fn getx(p: *Point) i32 { return p.x; }\n" +
-            "pub fn main() u8 { var pt: Point = .{ .x = 7, .y = 0 }; return @as(u8, getx(&pt)); }\n");
+            "pub fn main() u8 { var pt: Point = .{ .x = 7, .y = 0 }; return @intCast(getx(&pt)); }\n");
         cs.ShouldContain("getx(Point* p)");   // *Point param
         cs.ShouldContain("p->x");              // pointer field access auto-derefs
     }
@@ -1650,7 +1650,7 @@ public sealed class ZigFrontendTests
             "};\n" +
             "pub fn main() u8 {\n" +
             "    const p = Point{ .x = 40, .y = 2 };\n" +
-            "    return @as(u8, p.sum());\n" +
+            "    return @intCast(p.sum());\n" +
             "}\n");
         cs.ShouldContain("Point_sum(Point self)");   // method → mangled free function
         cs.ShouldContain("self.x + self.y");          // value receiver → no arrow
@@ -1671,7 +1671,7 @@ public sealed class ZigFrontendTests
             "pub fn main() u8 {\n" +
             "    var p = Point{ .x = 20, .y = 1 };\n" +
             "    p.scale(2);\n" +
-            "    return @as(u8, p.x + p.y);\n" +
+            "    return @intCast(p.x + p.y);\n" +
             "}\n");
         cs.ShouldContain("Point_scale");      // method → mangled free function
         cs.ShouldContain("self->x");          // pointer receiver → arrow field access
@@ -1693,7 +1693,7 @@ public sealed class ZigFrontendTests
             "};\n" +
             "pub fn main() u8 {\n" +
             "    const p = Point.init(40, 2);\n" +
-            "    return @as(u8, p.sum());\n" +
+            "    return @intCast(p.sum());\n" +
             "}\n");
         cs.ShouldContain("Point_init(40, 2)");   // static call → no receiver
         cs.ShouldContain("Point_sum(p)");         // instance call → value receiver
@@ -1712,7 +1712,7 @@ public sealed class ZigFrontendTests
             "};\n" +
             "pub fn main() u8 {\n" +
             "    const v = Vec{ .a = 30, .b = 12 };\n" +
-            "    return @as(u8, v.total());\n" +
+            "    return @intCast(v.total());\n" +
             "}\n");
         cs.ShouldContain("Vec_total(Vec self)");   // @This() resolved to Vec
         cs.ShouldContain("Vec_total(v)");
@@ -1736,7 +1736,7 @@ public sealed class ZigFrontendTests
             "};\n" +
             "pub fn main() u8 {\n" +
             "    const v = Vec.init(40, 2);\n" +
-            "    return @as(u8, v.sum());\n" +
+            "    return @intCast(v.sum());\n" +
             "}\n");
         cs.ShouldContain("Vec Vec_init(int a, int b)");   // `Self` return type → Vec
         cs.ShouldContain("Vec_sum(Vec self)");             // `self: Self` param → Vec
@@ -2237,7 +2237,7 @@ public sealed class ZigFrontendTests
             "        .none => { return 0; },\n" +
             "    }\n" +
             "}\n" +
-            "pub fn main() u8 { const s: Shape = .{ .circle = 5 }; return @as(u8, area(s)); }\n");
+            "pub fn main() u8 { const s: Shape = .{ .circle = 5 }; return @intCast(area(s)); }\n");
         cs.ShouldContain("__tag");                 // switch on the discriminant
         cs.ShouldContain("s.__payload.circle");     // capture reads the overlaid payload field
         cs.ShouldContain("r * 2");                  // capture used in the prong body
@@ -4601,7 +4601,7 @@ public sealed class ZigFrontendTests
             "    return b;\n" +
             "}\n");
         cs.ShouldContain("ZigMath.SatShl(a, n)");
-        cs.ShouldContain("b = ZigMath.SatShl(b, (byte)1)");
+        cs.ShouldContain("b = ZigMath.SatShl(b, 1)");
     }
 
     [Fact]
@@ -5719,15 +5719,15 @@ public sealed class ZigFrontendTests
     }
 
     [Fact]
-    public void Declared_int_width_through_anytype_is_a_loud_cut_when_the_value_has_no_spelling()
+    public void Declared_int_width_through_anytype_is_the_values_own()
     {
-        // A value with no spelled width anywhere (arithmetic over an untyped literal and a runtime value)
-        // still refuses rather than answer the widened width.
-        var ex = Should.Throw<CompileException>(() => EmitZig(
+        // A value whose width no declaration spells (the product of a local and a call's result) has one all the same: its
+        // type's.
+        var cs = EmitZig(
             "fn bitsOfVal(a: anytype) u16 { return @typeInfo(@TypeOf(a)).int.bits; }\n" +
             "fn get() u21 { return 1; }\n" +
-            "pub fn main() u8 { var y: u21 = 1; y += 0; return @intCast(bitsOfVal(y * get())); }\n"));
-        ex.Message.ShouldContain("declared width is not known here");
+            "pub fn main() u8 { var y: u21 = 1; y += 0; return @intCast(bitsOfVal(y * get())); }\n");
+        UserCode(cs).ShouldMatch(@"ushort bitsOfVal__u21\(uint a\)\s*\{\s*return 21;");
     }
 
     [Fact]
@@ -6250,7 +6250,7 @@ public sealed class ZigFrontendTests
         // the emitted C#, and zig still says its bit size is 21.
         var cs = EmitZig(
             "pub fn main() u8 { return @intCast(@bitSizeOf(u21)); }\n");
-        UserCode(cs).ShouldContain("return (byte)21;");
+        UserCode(cs).ShouldContain("return 21;");
     }
 
     [Fact]
@@ -6280,7 +6280,7 @@ public sealed class ZigFrontendTests
         var cs = EmitZig(
             "const E = enum(u16) { a, b };\n" +
             "pub fn main() u8 { return @intCast(@bitSizeOf(E)); }\n");
-        UserCode(cs).ShouldContain("return (byte)16;");
+        UserCode(cs).ShouldContain("return 16;");
     }
 
     [Fact]

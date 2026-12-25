@@ -74,7 +74,7 @@ internal sealed partial class ZigLowering
         // Declared with a provisional type; retyped below once the result type is resolved. The
         // counter-unique name never collides, so declaring it up front is safe.
         var temp = _symbols.Declare(new Symbol { Name = "__blk" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var target = new LabeledBlockTarget { Label = label, Temp = temp, EndLabel = endLabel, Sink = sink, ResultType = sink };
+        var target = new LabeledBlockTarget { Label = label, Temp = temp, EndLabel = endLabel, Sink = sink };
         _labeledBlocks.Push(target);
         var body = lowerBody();   // each `break :label v` reads `target` via LowerLabeledBreak
         _labeledBlocks.Pop();
@@ -82,6 +82,7 @@ internal sealed partial class ZigLowering
             ?? throw new IrUnsupportedException(
                 $"labeled block ':{label}' must yield a value via `break :{label} <value>;`");
         temp.Type = resultType;
+        if (target.IsUntyped) { _untypedTemps.Add(temp); }
         var stmts = new List<CStmt>
         {
             // `T __blkN = default;` — default-initialized so C# definite-assignment is satisfied even
@@ -147,16 +148,17 @@ internal sealed partial class ZigLowering
         var target = _labeledBlocks.FirstOrDefault(t => t.Label == label)
             ?? throw new IrUnsupportedException(
                 $"`break :{label}` has no enclosing labeled block ':{label}'");
-        var value = target.Sink is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
-        target.ResultType = PeerSentinel(target.ResultType ?? value.Type, value.Type);
-        var tref = new VarRef(target.Temp) { Type = target.ResultType, IsLValue = true };
+        var value = target.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
+        target.Meet(value.Type, IsUntypedNumber(valueItem, value));
+        var resultType = target.ResultType ?? value.Type;
+        var tref = new VarRef(target.Temp) { Type = resultType, IsLValue = true };
         // A `Block` (not a brace-less `Seq`): this pair is a single statement, and as an `if`/`while`
         // body the backend braces a Block but renders a Seq brace-less — which would leave the `goto`
         // unconditional (`if (c) temp = v; goto end;`). A `goto` out of the block to the enclosing
         // end label is legal C#; the assign-and-goto declare nothing, so the extra scope is harmless.
         return new Block(new List<CStmt>
         {
-            new ExprStmt(new Assign(null, tref, value) { Type = target.ResultType }),
+            new ExprStmt(new Assign(null, tref, value) { Type = resultType }),
             new Goto(target.EndLabel),
         });
     }

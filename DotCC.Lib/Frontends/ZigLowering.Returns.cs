@@ -15,10 +15,6 @@ internal sealed partial class ZigLowering
 {
     private CStmt LowerReturn(Item valueItem)
     {
-        // A runtime integer wider than the declared result is zig's "expected type" error (task #165).
-        RejectIntegerNarrowing(valueItem,
-            _currentFnRet is CType.ErrorUnion { Payload: var returnedPayload } ? returnedPayload : _currentFnRet,
-            _currentFnSym is { } returningFn && _fnReturnBits.TryGetValue(returningFn, out var returnBits) ? returnBits : null);
         // `return {};` — the void value is what a bare `return;` returns: nothing to spell in C#
         // (`default(void)` is not an expression). In a `!void` function it is the success value.
         if (valueItem.Content is Zig.VoidValue)
@@ -104,6 +100,7 @@ internal sealed partial class ZigLowering
                     || valueItem.Content is Zig.SliceRange && eu.Payload.Unqualified is CType.Pointer
                 ? LowerExprSink(valueItem, eu.Payload)
                 : LowerExpr(valueItem);
+            RejectIntegerNarrowing(valueItem, eu, v);
             if (UnifyErrUnionArms(v, eu) is { } unified) { v = unified; }
             if (v.Type.Unqualified is CType.ErrorUnion) { return new Return(v); }
             // An array (`return &[0]u8{};`) at a slice payload is that slice.

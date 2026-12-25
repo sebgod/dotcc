@@ -130,4 +130,85 @@ public sealed class ZigMathRuntimeTests
         var (r2, o2) = ZigMath.ShlWithOverflow<byte>(3, 7);
         r2.ShouldBe((byte)128); o2.ShouldBe((byte)1);           // 384 -> 128, a set bit shifted out
     }
+
+    // ---- a type narrower than the C# one that carries it: a u5 in a byte ----
+
+    /// <summary>Every pair of values of a small type, with each operator, against the exact result clamped or wrapped by
+    /// hand.</summary>
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(7, false)]
+    [InlineData(5, true)]
+    [InlineData(7, true)]
+    public void The_operators_at_a_width_of_their_own_clamp_and_wrap_there(int bits, bool signed)
+    {
+        var (min, max) = signed ? (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) : (0, (1 << bits) - 1);
+        for (var a = min; a <= max; a++)
+        {
+            for (var b = min; b <= max; b++)
+            {
+                foreach (var (op, exact) in new[] { ('+', a + b), ('-', a - b), ('*', a * b), ('<', b is >= 0 and < 8 ? a << b : 0) })
+                {
+                    if (op == '<' && b is < 0 or >= 8) { continue; }
+                    var clamped = System.Math.Clamp(exact, min, max);
+                    var wrapped = ((exact - min) % (1 << bits) + (1 << bits)) % (1 << bits) + min;
+                    var overflowed = (byte)(exact == wrapped ? 0 : 1);
+                    if (signed)
+                    {
+                        Saturate<sbyte>(op, a, b, bits).ShouldBe((sbyte)clamped, $"{a} {op}| {b}");
+                        Overflow<sbyte>(op, a, b, bits).ShouldBe(((sbyte)wrapped, overflowed), $"{a} {op}% {b}");
+                    }
+                    else
+                    {
+                        Saturate<byte>(op, a, b, bits).ShouldBe((byte)clamped, $"{a} {op}| {b}");
+                        Overflow<byte>(op, a, b, bits).ShouldBe(((byte)wrapped, overflowed), $"{a} {op}% {b}");
+                    }
+                }
+            }
+        }
+
+        static T Saturate<T>(char op, int a, int b, int bits) where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        {
+            var (x, y) = (T.CreateChecked(a), T.CreateChecked(b));
+            return op switch
+            {
+                '+' => ZigMath.SatAdd(x, y, bits),
+                '-' => ZigMath.SatSub(x, y, bits),
+                '*' => ZigMath.SatMul(x, y, bits),
+                _ => ZigMath.SatShl(x, b, bits),
+            };
+        }
+
+        static (T, byte) Overflow<T>(char op, int a, int b, int bits) where T : System.Numerics.IBinaryInteger<T>, System.Numerics.IMinMaxValue<T>
+        {
+            var (x, y) = (T.CreateChecked(a), T.CreateChecked(b));
+            return op switch
+            {
+                '+' => ZigMath.AddWithOverflow(x, y, bits),
+                '-' => ZigMath.SubWithOverflow(x, y, bits),
+                '*' => ZigMath.MulWithOverflow(x, y, bits),
+                _ => ZigMath.ShlWithOverflow(x, b, bits),
+            };
+        }
+    }
+
+    [Fact]
+    public void The_operators_at_a_width_reach_up_to_63_bits()
+    {
+        const ulong u37 = (1UL << 37) - 1;
+        ZigMath.SatMul(u37, u37, 37).ShouldBe(u37);
+        ZigMath.MulWithOverflow(u37, u37, 37).ShouldBe((1UL, (byte)1));          // (2^37 - 1)^2 is 1 modulo 2^37
+        ZigMath.SatSub(-(1L << 62), 1L, 63).ShouldBe(-(1L << 62));
+        ZigMath.SatShl(1UL, 200, 37).ShouldBe(u37);                             // any count, as zig's `<<|` takes one
+        ZigMath.SatShl(0UL, 200, 37).ShouldBe(0UL);
+    }
+
+    [Fact]
+    public void An_i128_and_a_u128_are_ordered_by_value()
+    {
+        ZigMath.Compare(System.Int128.NegativeOne, System.UInt128.Zero).ShouldBeLessThan(0);
+        ZigMath.Compare(System.UInt128.MaxValue, System.Int128.NegativeOne).ShouldBeGreaterThan(0);
+        ZigMath.Compare(System.Int128.MaxValue, System.UInt128.MaxValue).ShouldBeLessThan(0);
+        ZigMath.Compare((System.Int128)7, (System.UInt128)7).ShouldBe(0);
+    }
 }

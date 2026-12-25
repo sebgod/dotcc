@@ -11,6 +11,13 @@ namespace DotCC.Frontends;
 /// in the main file.</summary>
 internal sealed partial class ZigLowering
 {
+    /// <summary>A function used as a value. Whoever holds it can call it (<see cref="RejectAtRuntime"/>).</summary>
+    private CExpr FunctionValue(Symbol fn)
+    {
+        _functionValues.Add(fn);
+        return new VarRef(fn) { Type = fn.Type };
+    }
+
     /// <summary>Lowers a bare identifier to the value, type or declaration it names.</summary>
     private CExpr LowerIdentExpr(Zig.Ident id)
     {
@@ -52,7 +59,7 @@ internal sealed partial class ZigLowering
                     Resolved = _ir.SpliceComptimeValue(agg),
                 };
             }
-            return new VarRef(sym) { Type = sym.Type, IsLValue = sym.Kind is SymKind.Var or SymKind.Param };
+            return sym.Kind is SymKind.Func ? FunctionValue(sym) : new VarRef(sym) { Type = sym.Type, IsLValue = sym.Kind is SymKind.Var or SymKind.Param };
         }
         // A lazy module's top-level function named as a VALUE (`.drain = fixedDrain` in
         // std.Io.Writer.fixed): declared on demand, like a bare call to it, then a function
@@ -64,7 +71,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     $"zig: generic function '{name}' used as a value (it has no single address) is not supported");
             }
-            return new VarRef(lazyFn) { Type = lazyFn.Type };
+            return FunctionValue(lazyFn);
         }
         // A bare (unqualified) sibling container const (Milestone R, part 6): inside a
         // container const's RHS re-lower (`_currentConstContainer` set), an unresolved name may
@@ -78,7 +85,7 @@ internal sealed partial class ZigLowering
         {
             if (EnsureMethodDeclared(fc, name) is { Kind: SymKind.Func } siblingFn && !_genericFns.ContainsKey(siblingFn))
             {
-                return new VarRef(siblingFn) { Type = siblingFn.Type };
+                return FunctionValue(siblingFn);
             }
         }
         // A name bound to a COMPTIME value with no runtime symbol — today an `inline for`
@@ -104,7 +111,7 @@ internal sealed partial class ZigLowering
         // A comptime FUNCTION alias or parameter named as a value: its function's address.
         if (_fnAliases.TryGetValue(name, out var fnValue))
         {
-            return new VarRef(fnValue.Sym) { Type = fnValue.Sym.Type };
+            return FunctionValue(fnValue.Sym);
         }
         // A lazy module's top-level value const (`use_vectors_for_comparison` in mem.zig).
         if (LowerLazyValueConst(name) is { } lazyConst) { return lazyConst; }
@@ -183,7 +190,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     $"zig: generic function '{fieldName}' used as a value (it has no single address) is not supported");
             }
-            return new VarRef(fnDecl.Sym) { Type = fnDecl.Sym.Type };
+            return FunctionValue(fnDecl.Sym);
         }
         // `std.options.fmt_max_depth`: a FIELD of a module's value const (`pub const options: Options = …`
         // in std.zig), the const lowered in its own module and the field read off it.
@@ -293,7 +300,7 @@ internal sealed partial class ZigLowering
             && EnsureMethodDeclared(methodContainer, fieldName) is { Kind: SymKind.Func } containerFn
             && !_genericFns.ContainsKey(containerFn))
         {
-            return new VarRef(containerFn) { Type = containerFn.Type };
+            return FunctionValue(containerFn);
         }
         return LowerFieldOfValue(LowerExpr(fld.Arg0), fld.Arg0, fieldName);
     }

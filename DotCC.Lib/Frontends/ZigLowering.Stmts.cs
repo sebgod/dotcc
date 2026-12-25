@@ -238,7 +238,7 @@ internal sealed partial class ZigLowering
                 var method = ReifyClosureStruct(_currentFnName, rsm.Arg3, Tok(rsm.Arg6),
                     System.Array.Empty<TypeSeed>(), System.Array.Empty<ValueSeed>(),
                     System.Array.Empty<(string, bool, long, CType)>(), inBody: true);
-                return new Return(new VarRef(method) { Type = method.Type });
+                return new Return(FunctionValue(method));
             }
             case Zig.StmtBreak:    return LowerUnlabeledBreak();
             case Zig.StmtContinue: return new Continue();
@@ -319,7 +319,7 @@ internal sealed partial class ZigLowering
         CStmt Apply(Symbol temp)
         {
             var value = new VarRef(temp) { Type = temp.Type };
-            if (op is BinOp.Div or BinOp.Mod) { CheckZigDivision(op, target, value); }
+            if (op is BinOp.Div or BinOp.Mod) { CheckZigDivision(op, target, value, IntegerTypeOf(target.Type)); }
             return new ExprStmt(new Assign(op, target, value) { Type = target.Type });
         }
         return labeled ? LowerLabeledValue(valueItem, target.Type, Apply) : LowerValueControlFlowStmt(valueItem, target.Type, Apply);
@@ -441,8 +441,9 @@ internal sealed partial class ZigLowering
                     && Tok(shiftCast) is "@intCast" or "@truncate"
             ? LowerExprSink(valueItem, CType.Int)
             : LowerExprSink(valueItem, target.Type);
+        RejectOperands(op, targetItem, target, valueItem, value);
         // `a /= 2` / `a %= 3` follow the same signed-integer rule as `/` and `%` (task #98).
-        if (op is BinOp.Div or BinOp.Mod) { CheckZigDivision(op, target, value); }
+        if (op is BinOp.Div or BinOp.Mod) { CheckZigDivision(op, target, value, IntegerTypeOf(target.Type)); }
         return new Assign(op, target, value) { Type = target.Type };
     }
     /// <summary>The plain-<c>=</c> continue-expression post (<c>while (…) : (i = i + 1)</c>) — a
@@ -451,7 +452,7 @@ internal sealed partial class ZigLowering
     private CExpr PlainAssignPost(Item lhsItem, Item rhsItem)
     {
         var lhs = LowerExpr(lhsItem);
-        var rhs = LowerExpr(rhsItem);
+        var rhs = LowerExprSink(rhsItem, lhs.Type);
         return new Assign(null, lhs, rhs) { Type = lhs.Type };
     }
     /// <summary>Build the <see cref="For"/>-post CExpr for a <c>while (…) : (lhs op rhs)</c>
@@ -938,38 +939,12 @@ internal sealed partial class ZigLowering
         _ when CompoundOpOf(opItem) is { } op => CompoundAssign(lhs, op, rhs),
         _ => throw new IrUnsupportedException("zig: assignment operator " + (opItem.Content?.GetType().Name ?? "null")),
     };
-    /// <summary>The locals declared with a type annotation (<c>var a: u8 = 0;</c>): their zig type is the spelled one, so
-    /// a store into one is a certain integer sink (task #167). An inferred local's lowered type may be C's, not zig's.</summary>
+    /// <summary>The locals declared with a type annotation (<c>var a: i32 = 0;</c>): an <c>int</c> is an <c>i32</c> there and
+    /// not a <c>comptime_int</c> that is carried in one (<see cref="SpellsItsType"/>).</summary>
     private readonly HashSet<Symbol> _annotatedLocals = new();
-    /// <summary>Reject a plain assignment that narrows a runtime integer (task #167): <c>a = x;</c> with <c>a: u8</c> and
-    /// <c>x: u16</c> is zig's "expected type 'u8', found 'u16'". The target's zig type must be certain: an annotated local,
-    /// a struct field or an array element (their lowered types are the spelled ones, a generic's carrier at worst, which
-    /// is never narrower).</summary>
-    private void RejectNarrowingStore(Item lhsItem, Item rhsItem)
-    {
-        CExpr target;
-        switch (lhsItem.Content)
-        {
-            case Zig.Ident id when _symbols.Resolve(Tok(id.Arg0)) is { } local && _annotatedLocals.Contains(local):
-                RejectIntegerNarrowing(rhsItem, local.Type, _valueBits.TryGetValue(local, out var localBits) ? localBits : null);
-                return;
-            case Zig.Field or Zig.Index:
-                using (EnterThrowawayHoist()) { target = LowerExpr(lhsItem); }
-                break;
-            default:
-                return;
-        }
-        var targetBits = target is Member { Base.Type: var objType, Field: var field }
-                         && (objType?.Unqualified is CType.Pointer { Pointee: var pointee } ? pointee.Unqualified : objType?.Unqualified) is CType.Named owner
-                         && _structFieldBits.TryGetValue((owner.Name, field), out var fieldBits)
-            ? fieldBits
-            : (int?)null;
-        RejectIntegerNarrowing(rhsItem, target.Type, targetBits);
-    }
     private CStmt LowerAssignStmt(Item lhsItem, Item rhsItem)
         => TryAssignComptimeVar(lhsItem, null, rhsItem) ?? RejectConstStore(lhsItem) ?? Hoisted(() =>
         {
-            RejectNarrowingStore(lhsItem, rhsItem);
             if (lhsItem.Content is Zig.Ident lhs && Tok(lhs.Arg0) == "_")
             {
                 // `_ = attr;` / `_ = T;` over a comptime-only binding (a `field_attrs` entry or a type an `inline for` capture
