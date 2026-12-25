@@ -220,6 +220,9 @@ internal sealed partial class IrModule
     {
         CtStruct or CtArray when type?.Unqualified is CType.Pointer or CType.Optional { Inner.Unqualified: CType.Pointer } => v,
         CtStruct s => new CtStruct(s.Fields.ToDictionary(kv => kv.Key, kv => CloneComptime(kv.Value, FieldTypeOf(s, kv.Key))), s.Type) { Active = s.Active },
+        // A zig `[N:s]T` in a place of type `[N]T` leaves its sentinel behind.
+        CtArray a when type?.Unqualified is CType.Array { Sentinel: null, Count: { } count, Element.Unqualified: not CType.Array } && a.Elems.Length == count + 1
+            => new CtArray(a.Elems.Take(count).Select(e => CloneComptime(e, a.Element)).ToArray(), a.Element, type),
         CtArray a => a with { Elems = a.Elems.Select(e => CloneComptime(e, a.Element)).ToArray() },
         _ => v,
     };
@@ -756,7 +759,7 @@ internal sealed partial class IrModule
             }
             return new CtStruct(positional, t);
         }
-        if (u is CType.Array arr && arr.Count is int ac)
+        if (u is CType.Array arr && arr.Slots is int ac)
         {
             if (ac < 0 || ac > ComptimeArrayCap) { return null; }
             var elems = new ComptimeValue[ac];
@@ -767,6 +770,7 @@ internal sealed partial class IrModule
                 if (ZeroValue(arr.Element) is not { } ev) { return null; }
                 elems[k] = ev;
             }
+            if (arr.Sentinel?.Value is { } last) { elems[ac - 1] = ConvertTo(new CtInt(last, arr.Element), arr.Element); }
             return new CtArray(elems, arr.Element, arr);
         }
         return null;

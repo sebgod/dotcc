@@ -1966,7 +1966,7 @@ internal sealed partial class ZigLowering
         // construction), so they are loud rejections, checked where they'd
         // otherwise lower. A non-zero initializer is set on each thread's first
         // access (GlobalVar.PerThreadInit).
-        if (threadLocal && (IsSentinelArrayType(typeItem) || rhsItem.Content is Zig.UndefinedLit or Zig.LabeledBlock))
+        if (threadLocal && rhsItem.Content is Zig.UndefinedLit or Zig.LabeledBlock)
         {
             throw new IrUnsupportedException(
                 $"threadlocal '{spelled}': only a scalar threadlocal is supported (not an array, `undefined` or a labeled block)");
@@ -1977,55 +1977,12 @@ internal sealed partial class ZigLowering
         if (rhsItem.Content is Zig.LabeledBlock)
         {
             var (blockType, blockValue) = ComptimeLabeledBlockInit(
-                $"the global '{spelled}'", rhsItem, DeclaredType(typeItem));
+                $"the global '{spelled}'", rhsItem, typeItem is not null ? LowerType(typeItem) : null);
             if (blockType.Unqualified is CType.Array blockArray)
             {
                 return AddArrayGlobal(name, blockArray, blockValue);
             }
             blockInit = blockValue;
-        }
-        // A `[N:s]T` sentinel array GLOBAL — reserve ONE extra trailing slot for the sentinel in the
-        // pinned, program-lifetime backing store (the local-decl stackalloc does the same, part 4 /
-        // Milestone Z). The symbol keeps the LOGICAL `CType.Array(element, N)` type (so `.len` /
-        // slicing exclude the sentinel), while the store lays down N+1 slots. Mirrors the local path.
-        if (typeItem is { Content: Zig.TySentArray } sentType)
-        {
-            var inv = CultureInfo.InvariantCulture;
-            if (DeclaredType(sentType) is not CType.Array sArr)
-            {
-                throw new IrUnsupportedException($"internal: the type of the sentinel array global '{spelled}' is not an array");
-            }
-            var sN = (int)(sArr.Count ?? 0);
-            var sentLit = SentinelLiteral(sArr);
-            var ptrTy = new CType.Pointer(sArr.Element);
-            if (rhsItem.Content is Zig.UndefinedLit)
-            {
-                // `undefined`: a ZERO sentinel rides C#'s zero-fill (reserve N+1). A NON-ZERO sentinel
-                // needs the value written into the trailing slot — a pinned static store can't
-                // post-write, so lay down an explicit `[0×N, s]` element list instead.
-                if (sentLit.Value == 0)
-                {
-                    var np1 = sN + 1;
-                    return AddArrayGlobal(name, sArr, new PinnedArray(sArr.Element, null,
-                        new LitInt(np1.ToString(inv), np1) { Type = CType.Int }) { Type = ptrTy });
-                }
-                else
-                {
-                    var zeros = new List<CExpr>();
-                    for (var k = 0; k < sN; k++) { zeros.Add(new LitInt("0", 0) { Type = CType.Int }); }
-                    zeros.Add(sentLit);
-                    return AddArrayGlobal(name, sArr, new PinnedArray(sArr.Element, zeros, null) { Type = ptrTy });
-                }
-            }
-            // An array literal (`.{…}` / `[N]T{…}`) → a StackArray; append the sentinel to its elems so
-            // the pinned store lays down N+1 slots (`g[N]` reads the sentinel back).
-            if (LowerExprSink(rhsItem, sArr) is not StackArray sSa)
-            {
-                throw new IrUnsupportedException(
-                    $"a `[N:s]T` sentinel array global '{spelled}' must be initialized with an array literal (`.{{…}}` / `[N]T{{…}}`) or `undefined`");
-            }
-            var sElems = new List<CExpr>(sSa.Elems) { sentLit };
-            return AddArrayGlobal(name, sArr, new PinnedArray(sSa.Element, sElems, null) { Type = ptrTy });
         }
         var declared = typeItem is not null ? LowerType(typeItem) : null;
         // `[N]T = undefined` → a zeroed, pinned, program-lifetime backing store (the array-literal
@@ -2034,7 +1991,13 @@ internal sealed partial class ZigLowering
         // element, as its literal and a local's are (LowerLocalDecl).
         if (declared is CType.Array uarr && rhsItem.Content is Zig.UndefinedLit)
         {
-            var n = (uarr.Count ?? 0) * RowFlatCount(uarr);
+            var n = (uarr.Slots ?? 0) * RowFlatCount(uarr);
+            // Static storage cannot be written after it is made, so a sentinel that is not zero needs the elements spelled out.
+            if (!IsZeroTerminated(uarr))
+            {
+                var zeros = Enumerable.Repeat<CExpr>(new LitInt("0", 0) { Type = CType.Int }, uarr.Count ?? 0).ToList();
+                return AddArrayGlobal(name, uarr, new PinnedArray(uarr.Element, Terminated(uarr, zeros), null) { Type = new CType.Pointer(uarr.Element) });
+            }
             return AddArrayGlobal(name, uarr, new PinnedArray(uarr.FlatElement, null,
                 new LitInt(n.ToString(CultureInfo.InvariantCulture), n) { Type = CType.Int }) { Type = new CType.Pointer(uarr.FlatElement) });
         }
@@ -2057,6 +2020,15 @@ internal sealed partial class ZigLowering
                 $"a comptime array at a global `const` '{spelled}' is not supported — use a local "
                 + "`const x = comptime f();`, or drop the `comptime` keyword for a runtime-initialized "
                 + "global `const x = f();` (real zig rejects `comptime` on a container const anyway)");
+        }
+        // A `var` that starts as another array gets storage of its own, not that array's (GH #480).
+        if (!isConst && init.Type?.Unqualified is CType.Array && IsArrayLvalue(init) && !IsStringLiteralArray(init))
+        {
+            if (StaticValue(init) is not StackArray known)
+            {
+                throw new IrUnsupportedException($"the global '{spelled}': the array it copies is not known at compile time");
+            }
+            init = declared?.Unqualified is CType.Array at ? AtArray(known, at) : known;
         }
         // An array literal (`.{…}` / `[N]T{…}`) lowers to a StackArray — a `stackalloc`, invalid and
         // dangling as a static field initializer. Re-home it in a pinned, rooted, program-lifetime
@@ -2375,11 +2347,6 @@ internal sealed partial class ZigLowering
             && (type.Unqualified as CType.Array ?? array.Type.Unqualified as CType.Array) is { } arrayType)
         {
             var pinned = _ir.SplicePinnedArray(array with { Element = arrayType.Element }) ?? throw Unspliceable();
-            // A `[N:s]T` whose value is an array literal has the elements alone so far.
-            if (arrayType.Sentinel is not null && pinned.Elems is { } elems && elems.Count == arrayType.Count)
-            {
-                pinned = pinned with { Elems = [.. elems, SentinelLiteral(arrayType)] };
-            }
             return (arrayType, pinned);
         }
         if (_ir.SpliceComptimeValue(value) is { } spliced) { return (type, spliced); }

@@ -16,7 +16,7 @@ internal sealed partial class ZigLowering
     /// <paramref name="into"/>.</summary>
     private VarRef ArrayValueCopy(CExpr source, CType.Array type, List<CStmt> into)
     {
-        if (type.Count is not { } count)
+        if (type.Count is null)
         {
             throw new IrUnsupportedException($"zig `for`: an array of unknown length ({type.Describe()}) cannot be copied");
         }
@@ -24,7 +24,7 @@ internal sealed partial class ZigLowering
         {
             Name = "__each" + (_anfTempCounter++).ToString(CultureInfo.InvariantCulture), Kind = SymKind.Var, Type = type,
         });
-        into.Add(ArrayValueCopyDecl(copy, type, count, source));
+        into.Add(ArrayValueCopyDecl(copy, type, source));
         return new VarRef(copy) { Type = type, IsLValue = true };
     }
 

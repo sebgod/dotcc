@@ -154,7 +154,12 @@ internal sealed partial class ZigLowering
                 var t = LowerType(args[0]);
                 info = new ZigTypeInfo(TypeInfoTag(t), t,
                                        t.Unqualified is CType.Pointer ? PointerSizeOfTypeArg(args[0]) : null,
-                                       t.Unqualified is CType.Pointer or CType.Slice or CType.Array ? SentinelOfTypeArg(args[0]) : null);
+                                       t.Unqualified switch
+                                       {
+                                           CType.Array { Sentinel: var last } => new ZigSentinel(last is not null, last?.Value),
+                                           CType.Pointer or CType.Slice => SentinelOfTypeArg(args[0]),
+                                           _ => null,
+                                       });
                 return true;
             }
 

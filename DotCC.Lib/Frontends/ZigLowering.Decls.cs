@@ -1429,9 +1429,9 @@ internal sealed partial class ZigLowering
                     flat.Add(new DotCC.Ir.Index(row, new LitInt(k.ToString(CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = arr.FlatElement });
                 }
             }
-            return new StackArray(arr.FlatElement, flat) { Type = arrType };
+            return new StackArray(arr.FlatElement, Terminated(arrType, flat)) { Type = arrType };
         }
-        return new StackArray(arr.Element, elems) { Type = arrType };
+        return new StackArray(arr.Element, Terminated(arrType, elems)) { Type = arrType };
     }
 
     /// <summary>Lower the positional elements of an array literal, each at <paramref name="element"/>
@@ -1516,9 +1516,9 @@ internal sealed partial class ZigLowering
                     ?? throw new IrUnsupportedException($"struct '{named.Name}' has no field '{fname}'");
                 written.Add(fname);   // set before the array check, so the defaults pass doesn't re-add it
                 // A zero-length array field (`.data = .{}`, task #197) has no storage to fill.
-                if (ftype.Unqualified is CType.Array { Count: 0 }) { continue; }
+                if (ftype.Unqualified is CType.Array { Slots: 0 }) { continue; }
                 // C#'s zero-init is what an all-zero array field needs.
-                if (ftype.Unqualified is CType.Array && IsZeroArrayValue(fi.Arg3)) { continue; }
+                if (ftype.Unqualified is CType.Array zeroable && IsZeroArrayValue(fi.Arg3) && IsZeroTerminated(zeroable)) { continue; }
                 // Within the frame the watermark counts this field alone; an earlier field's impurity is held in the frame.
                 if (spill is not null) { _hoistImpureSeen = false; }
                 members.Add(new FieldInit(fname, ftype, FieldValue(LowerExprSink(fi.Arg3, ftype), ftype)));
@@ -1544,7 +1544,7 @@ internal sealed partial class ZigLowering
                 if (written.Contains(f.Name)) { continue; }
                 if (owner._structFieldDefaults.TryGetValue((named.Name, f.Name), out var defItem))
                 {
-                    if (f.Type.Unqualified is CType.Array && IsZeroArrayValue(defItem)) { continue; }
+                    if (f.Type.Unqualified is CType.Array defaulted && IsZeroArrayValue(defItem) && IsZeroTerminated(defaulted)) { continue; }
                     members.Add(new FieldInit(f.Name, f.Type, FieldValue(owner.LowerFieldDefault(named.Name, f.Type, defItem), f.Type)));
                 }
                 // A `@Struct`-built field's default is already a literal (task #93).
@@ -2058,6 +2058,9 @@ internal sealed partial class ZigLowering
                 var lowered = LowerExpr(expr);
                 // An `unreachable` is no value to coerce: it stands as it is at any sink (a slice, an optional, an error union).
                 if (IsUnreachableCallExpr(lowered)) { return lowered; }
+                // An array goes into an optional or an error union as its payload.
+                var place = sink?.Unqualified switch { CType.Optional o => o.Inner, CType.ErrorUnion u => u.Payload, var other => other };
+                if (place?.Unqualified is CType.Array arraySink) { lowered = AtArray(lowered, arraySink); }
                 RejectIntegerNarrowing(expr, sink, lowered);
                 // An array, a pointer to one, or a slice at a SIMD-vector sink is loaded (T5).
                 if (sink?.Unqualified is CType.Vector vectorSink && TryCoerceToVector(lowered, vectorSink) is { } loaded)
@@ -2382,10 +2385,10 @@ internal sealed partial class ZigLowering
             $"expected a slice, array, or `&array` operand, got {e.Type.Describe()}"),
     };
 
-    /// <summary>The number of innermost elements in one <paramref name="array"/> (a row of a multi-dimensional array),
-    /// which needs every dimension comptime-known.</summary>
+    /// <summary>The number of innermost elements one <paramref name="array"/> stores (a row of a multi-dimensional array),
+    /// sentinels included, which needs every dimension comptime-known.</summary>
     private static int FlatElementCount(CType.Array array)
-        => (array.Count ?? throw new IrUnsupportedException($"zig `{array.Describe()}`: a row of a slice or array needs a comptime-known length"))
+        => (array.Slots ?? throw new IrUnsupportedException($"zig `{array.Describe()}`: a row of a slice or array needs a comptime-known length"))
            * (array.Element.Unqualified is CType.Array inner ? FlatElementCount(inner) : 1);
 
     /// <summary>A length literal (<c>usize</c>).</summary>
@@ -2583,7 +2586,7 @@ internal sealed partial class ZigLowering
                 if (splatValue is StackArray row)
                 {
                     var rows = Enumerable.Range(0, splatCount).SelectMany(_ => row.Elems).ToList();
-                    return new StackArray(row.Element, rows) { Type = splatArray };
+                    return new StackArray(row.Element, Terminated(splatArray, rows)) { Type = splatArray };
                 }
                 // 128-bit: `@splat(~@as(u64, 0))` (std.bit_set's `full`) is beyond `long`.
                 // A RUNTIME element (`St.init(@splat(b))`, task #166) is read once: a re-readable one (a parameter, a local) is
@@ -2593,7 +2596,7 @@ internal sealed partial class ZigLowering
                     splatValue = HoistLowered("@splat", new List<CStmt>(), splatValue, savedSplatImpure);
                 }
                 var copies = Enumerable.Repeat(splatValue, splatCount).ToList();
-                return new StackArray(splatArray.Element, copies) { Type = splatArray };
+                return new StackArray(splatArray.Element, Terminated(splatArray, copies)) { Type = splatArray };
             }
             case "@reduce":
                 return LowerReduce(bargs);

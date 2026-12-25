@@ -150,7 +150,7 @@ internal sealed partial class ZigLowering
         return value switch
         {
             IrModule.CtSlice => value,
-            IrModule.CtArray a => new IrModule.CtSlice(a, 0, a.Elems.Length, sliceType),
+            IrModule.CtArray a => new IrModule.CtSlice(a, 0, a.Type.Unqualified is CType.Array { Count: { } length } ? length : a.Elems.Length, sliceType),
             _ => null,
         };
     }

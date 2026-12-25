@@ -340,24 +340,20 @@ internal sealed partial class ZigLowering
     private static bool IsArrayLvalue(CExpr e) =>
         e is VarRef or Member or DotCC.Ir.Index or CondExpr or SwitchExpr or Unary { Op: UnOp.Deref } || e is Paren p && IsArrayLvalue(p.Inner);
     /// <summary>Declare <paramref name="sym"/> as a fresh <c>[N]T</c> local and copy <paramref name="source"/>'s elements
-    /// into it. The storage of an <paramref name="arr"/> with a sentinel has one slot more, which gets the sentinel by its
-    /// value: the source may be a <c>[N:s]T</c> whose storage holds the elements alone (a call's result).</summary>
-    private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, long count, CExpr source)
+    /// into it, the sentinel of a <c>[N:s]T</c> with them.</summary>
+    private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, CExpr source)
     {
         _arrayCopySources[sym] = source;
         // A multi-dimensional array (`const plane = cube[1];` of a `[2][2][2]u8`, task #152) is one flat run: its storage
         // and its copy count the innermost elements.
-        var flatCount = count * RowFlatCount(arr);
-        var slots = arr.Sentinel is null ? flatCount : flatCount + 1;
-        var countLit = new LitInt(slots.ToString(CultureInfo.InvariantCulture), slots) { Type = CType.Int };
+        var flatCount = FlatElementCount(arr);
+        var countLit = new LitInt(flatCount.ToString(CultureInfo.InvariantCulture), flatCount) { Type = CType.Int };
         var target = new VarRef(sym) { Type = arr, IsLValue = true };
-        var stmts = new List<CStmt>
+        return new Seq(new List<CStmt>
         {
             new ArrayDecl(sym, arr.FlatElement, countLit, null),
-            new ExprStmt(ArrayElementCopy(target, source, arr, count)),
-        };
-        if (SentinelStore(sym, arr) is { } sentinel) { stmts.Add(sentinel); }
-        return new Seq(stmts);
+            new ExprStmt(ArrayElementCopy(target, source, arr)),
+        });
     }
     /// <summary>The array each local that <see cref="ArrayValueCopyDecl"/> declared is a copy of: a <c>const</c> copy of a constant
     /// is that constant's value (<see cref="StaticValue"/>).</summary>
@@ -365,12 +361,13 @@ internal sealed partial class ZigLowering
     /// <summary>The innermost elements per outer element of <paramref name="arr"/>: 1 for a plain array, the row's flat
     /// count for a multi-dimensional one.</summary>
     private static long RowFlatCount(CType.Array arr) => arr.Element.Unqualified is CType.Array row ? FlatElementCount(row) : 1;
-    /// <summary><paramref name="count"/> elements of <paramref name="source"/> copied into <paramref name="target"/>
-    /// (both arrays, rendered as their element pointers; a multi-dimensional one copies its flat run).</summary>
-    private static CExpr ArrayElementCopy(CExpr target, CExpr source, CType.Array arr, long count)
+    /// <summary>What an array of type <paramref name="arr"/> stores, copied from <paramref name="source"/> into
+    /// <paramref name="target"/> (both arrays, rendered as their element pointers; a multi-dimensional one copies its flat
+    /// run).</summary>
+    private static CExpr ArrayElementCopy(CExpr target, CExpr source, CType.Array arr)
     {
         var elem = arr.FlatElement.Unqualified;
-        count *= RowFlatCount(arr);
+        var count = FlatElementCount(arr);
         var len = new LitInt(count.ToString(CultureInfo.InvariantCulture), count) { Type = CType.ULong };
         return new ZigMemCall("CopyForwards", elem, new List<CExpr>
         {
@@ -763,7 +760,7 @@ internal sealed partial class ZigLowering
     {
         DeclStmt { Decls: [{ Init: { } init } decl] } when ReferenceEquals(decl.Sym, local) => init,
         ArrayDecl { Inits: { } inits } array when ReferenceEquals(array.Sym, local)
-            && local.Type.Unqualified is CType.Array { Element: var element, Count: { } count } arrayType
+            && local.Type.Unqualified is CType.Array { Element: var element, Slots: { } count } arrayType
             && element.Unqualified is not CType.Array && inits.Count == count => new StackArray(element, inits) { Type = arrayType },
         _ => null,
     };
@@ -1037,12 +1034,12 @@ internal sealed partial class ZigLowering
             // (`self.cv_stack[self.cv_stack_len] = new_cv;` in std.crypto.blake3, task #154) is such a target too, and so is
             // the array a `*[N]T` names (`out.* = @as(*[digest_length]u8, @ptrCast(&d.h)).*;` in std.crypto.blake2's final,
             // task #184): a plain assignment there rebound the pointer PARAMETER, and the caller's array was never written.
-            if (target.Type.Unqualified is CType.Array { Count: { } assignCount } assignArr
+            if (target.Type.Unqualified is CType.Array { Count: not null } assignArr
                 && target is VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref })
             {
                 var assigned = LowerExprSink(rhsItem, assignArr);
                 if (assigned is DefaultLit) { return new Seq(new List<CStmt>()); }
-                return new ExprStmt(ArrayElementCopy(target, assigned, assignArr, assignCount));
+                return new ExprStmt(ArrayElementCopy(target, assigned, assignArr));
             }
             // `x = blk: { … break :blk v; };` — a labeled value-block assignment (Milestone L,
             // part 2): temp-fill against the lvalue's type, then assign the result temp into it.

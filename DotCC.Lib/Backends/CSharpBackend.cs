@@ -3792,15 +3792,8 @@ internal sealed partial class CSharpBackend
         }
         var flat = ((CType.Array)member.FieldType.Unqualified).FlatElement;
         var elem = IsPointerType(flat) ? "nint" : Cs(flat);
-        return $"new System.ReadOnlySpan<{elem}>({Expr(member.Value)}, {CopiedCount(member)})";
+        return $"new System.ReadOnlySpan<{elem}>({Expr(member.Value)}, {FlatCount(member.FieldType)})";
     }
-
-    /// <summary>How many flat elements an array member takes from an array that lives somewhere: its own count, less a
-    /// sentinel that the source's type does not say it holds, which leaves that slot at zero.</summary>
-    private static int CopiedCount(FieldInit member) =>
-        member.FieldType.Unqualified is CType.Array { Sentinel: not null } field && member.Value.Type.Unqualified is CType.Array { Sentinel: null }
-            ? FlatCount(field with { Sentinel = null })
-            : FlatCount(member.FieldType);
 
     /// <summary>The runtime's <c>terminator</c> argument for a slice that owns an element past its length.</summary>
     private static string TerminatorArg(bool terminated) => terminated ? ", 1" : "";
@@ -3943,7 +3936,7 @@ internal sealed partial class CSharpBackend
                 case var source when m.FieldType.Unqualified is CType.Array { FlatElement: var cell }:
                     var cellCs = Cs(cell);
                     var into = IsFixedBufferType(cellCs) ? at : $"&{at}";
-                    stores.Add($"System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned({into}, {StaticInit(source, source.Type)}, {CopiedCount(m)} * (uint)sizeof({cellCs}));");
+                    stores.Add($"System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned({into}, {StaticInit(source, source.Type)}, {FlatCount(m.FieldType)} * (uint)sizeof({cellCs}));");
                     break;
                 default:
                     if (!IsZeroStore(m.Value)) { stores.Add($"{at} = {StaticInit(m.Value, m.FieldType)};"); }
