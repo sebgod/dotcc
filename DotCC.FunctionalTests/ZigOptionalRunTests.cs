@@ -13,7 +13,9 @@ namespace DotCC.FunctionalTests;
 /// value <c>if</c> / <c>switch</c> / <c>catch</c>, as a value loop's <c>else</c>, at a slice sink and as a call argument.
 /// The emitted program is compiled and run in-process (<see cref="FixtureRunner"/>), so no zig is needed; the emit pins
 /// alone do not prove that the C# compiles. Every program returns 42, as zig does (the same programs are the
-/// <c>unreachable_value_*</c> rows of <see cref="ZigOracleTests"/>).
+/// <c>unreachable_value_*</c> rows of <see cref="ZigOracleTests"/>). The same holds for the other optionals <c>orelse</c>
+/// takes (<see cref="ZigOrElseOptionalPrograms"/>): a chain and an optional function pointer, under <c>orelse</c> and a
+/// payload capture, each call running once.
 /// </summary>
 public class ZigOptionalRunTests
 {
@@ -34,6 +36,14 @@ public class ZigOptionalRunTests
             return FixtureRunner.CompileAndRunCapturingExit(cs, Array.Empty<string>());
         }
         finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [MemberData(nameof(ZigOrElseOptionalPrograms.All), MemberType = typeof(ZigOrElseOptionalPrograms))]
+    public void A_program_with_orelse_over_an_optional_chain_or_function_pointer_returns_42(string name, string source)
+    {
+        name.ShouldNotBeNullOrEmpty();
+        Run(source).exit.ShouldBe(42);
     }
 
     [Theory]

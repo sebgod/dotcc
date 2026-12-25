@@ -1864,6 +1864,9 @@ internal sealed partial class ZigLowering
         return lowered;
     }
 
+    /// <summary>The <c>orelse</c> fallback being lowered at its payload type (<see cref="LowerOrElseFallback"/>).</summary>
+    private Item? _orElseFallback;
+
     /// <summary>An enum literal <c>.name</c> at <paramref name="sink"/>: the enum's member, an optional enum's payload,
     /// or a tagged union's void variant; null when the sink is none of those (the literal then stays loud).</summary>
     private CExpr? CoerceEnumLiteral(string name, CType? sink) => sink?.Unqualified switch
@@ -2079,6 +2082,11 @@ internal sealed partial class ZigLowering
                 // A value already of slice type passes through (e.g. forwarding a `[]const u8`).
                 if (sink?.Unqualified is CType.Slice slc && lowered.Type?.Unqualified is not CType.Slice)
                 {
+                    // `q(0) orelse q(1)`: an optional slice as the fallback of an `orelse` stays optional.
+                    if (ReferenceEquals(expr, _orElseFallback) && lowered.Type?.Unqualified is CType.Optional { Inner.Unqualified: CType.Slice })
+                    {
+                        return lowered;
+                    }
                     return CoerceToSlice(lowered, slc);
                 }
                 // `&[_]u8{ 1, 2 }` or `&arr` at a `?[]const T` sink: the slice is the payload.

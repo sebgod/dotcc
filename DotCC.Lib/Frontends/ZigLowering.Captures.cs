@@ -79,7 +79,7 @@ internal sealed partial class ZigLowering
                     new List<CType> { new CType.Pointer(cond.Type) }) { Type = payloadType };
             }
         }
-        else if (ct is CType.Pointer)
+        else if (IsNullablePointer(ct))
         {
             if (errCapName is not null)
             {
@@ -343,7 +343,7 @@ internal sealed partial class ZigLowering
             payloadInit = new Member(condRef, "Value", false) { Type = opt.Inner };
             payloadType = opt.Inner;
         }
-        else if (ct is CType.Pointer)
+        else if (IsNullablePointer(ct))
         {
             test = condRef;          // a pointer condition tests non-null
             payloadInit = condRef;   // the unwrapped pointer is the same value

@@ -200,10 +200,11 @@ internal sealed partial class ZigLowering
         }
         if (left.Type.Unqualified is CType.Optional opt)
         {
+            var present = IsOptionalFallback(right) ? left : new Member(left, "Value", false) { Type = opt.Inner };
             return HoistedValueIf(new Member(left, "HasValue", false) { Type = CType.Bool }, impureBeforeLeft,
-                new Member(left, "Value", false) { Type = opt.Inner }, new List<CStmt>(), right, rightHoisted, PeerSentinel(opt.Inner, right.Type));
+                present, new List<CStmt>(), right, rightHoisted, PeerSentinel(present.Type, right.Type));
         }
-        if (left.Type.Unqualified is CType.Pointer)
+        if (IsNullablePointer(left.Type))
         {
             var notNull = new Binary(BinOp.Ne, left, new NullPtr { Type = new CType.Pointer(CType.Void) }) { Type = CType.Int };
             return HoistedValueIf(notNull, impureBeforeLeft, left, new List<CStmt>(), right, rightHoisted, left.Type);

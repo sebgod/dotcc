@@ -102,7 +102,7 @@ internal sealed partial class ZigLowering
                     "Milestone Y part 1) — not inside a sub-expression yet");
 
             // `a orelse b`. A value optional → C#'s `??` (single-eval LHS, lazy RHS) via
-            // NullCoalesce. An optional POINTER → `a != null ? a : b` (C# `??` doesn't apply
+            // NullCoalesce. An optional POINTER (to data or to a function) → `a != null ? a : b` (C# `??` doesn't apply
             // to pointers); the LHS is named twice there, so a non-trivial (side-effecting)
             // left operand is rejected rather than silently double-evaluated. `orelse return`
             // (a noreturn RHS) isn't expressible in the grammar yet — that's Milestone B2.
@@ -140,7 +140,7 @@ internal sealed partial class ZigLowering
                 // An optional POINTER or ARRAY lowers to a conditional that reads the left operand twice, so one that is not
                 // a pure reread (`get(1) orelse &fallback`, a call) is bound to a temp first where the statement can hoist it
                 // (task #193). The fallback is lowered after, so any hoist of its own is sequenced behind the temp.
-                if (left.Type.Unqualified is CType.Pointer or CType.Optional { Inner.Unqualified: CType.Array }
+                if ((IsNullablePointer(left.Type) || left.Type.Unqualified is CType.Optional { Inner.Unqualified: CType.Array })
                     && !IsPureReread(left) && _hoist is not null && !impureBeforeLeft)
                 {
                     left = HoistLowered("orelse", new List<CStmt>(), left, impureBeforeLeft);
@@ -148,7 +148,7 @@ internal sealed partial class ZigLowering
                 // The fallback is at the payload's result type (`alignment orelse default_alignment`, an enum literal). It
                 // runs only when the left is null, so what it hoists stays with it (task #203).
                 var (right, rightHoisted) = LowerArmIsolated(() => left.Type.Unqualified is CType.Optional { Inner: var fallbackSink }
-                    ? LowerExprSink(o.Arg2, fallbackSink)
+                    ? LowerOrElseFallback(o.Arg2, fallbackSink)
                     : LowerExpr(o.Arg2));
                 if (rightHoisted.Count > 0) { return OrElseHoistedFallback(left, impureBeforeLeft, right, rightHoisted); }
                 // An optional ARRAY (task #151) is a generated value type, which C#'s `??` does not apply to: its payload
@@ -161,13 +161,16 @@ internal sealed partial class ZigLowering
                             "zig `orelse` on an optional array with a non-trivial left operand not lowered yet (it would be double-evaluated)");
                     }
                     var hasValue = new Member(left, "HasValue", false) { Type = CType.Bool };
-                    return new CondExpr(hasValue, new Member(left, "Value", false) { Type = optArray.Inner }, right) { Type = optArray.Inner };
+                    return IsOptionalFallback(right)
+                        ? new CondExpr(hasValue, left, right) { Type = left.Type }
+                        : new CondExpr(hasValue, new Member(left, "Value", false) { Type = optArray.Inner }, right) { Type = optArray.Inner };
                 }
                 if (left.Type.Unqualified is CType.Optional opt)
                 {
-                    return new NullCoalesce(left, right) { Type = PeerSentinel(opt.Inner, right.Type) };
+                    // zig: an `orelse` whose fallback is itself an optional (`a() orelse b()`) is that optional.
+                    return new NullCoalesce(left, right) { Type = PeerSentinel(IsOptionalFallback(right) ? left.Type : opt.Inner, right.Type) };
                 }
-                if (left.Type.Unqualified is CType.Pointer)
+                if (IsNullablePointer(left.Type))
                 {
                     if (!IsPureReread(left))
                     {
@@ -226,4 +229,18 @@ internal sealed partial class ZigLowering
             default: throw new IrUnsupportedException("zig expression: " + (expr.Content?.GetType().Name ?? "null"));
         }
     }
+
+    /// <summary>The fallback of an <c>orelse</c> over a value optional, lowered at the payload type, except that a value
+    /// that is itself an optional stays one (<see cref="_orElseFallback"/>).</summary>
+    private CExpr LowerOrElseFallback(Item fallback, CType payload)
+    {
+        var saved = _orElseFallback;
+        _orElseFallback = fallback;
+        try { return LowerExprSink(fallback, payload); }
+        finally { _orElseFallback = saved; }
+    }
+
+    /// <summary>True for the fallback of an <c>orelse</c> over a value optional that is an optional too (or a bare
+    /// <c>null</c>), so the whole <c>orelse</c> is one.</summary>
+    private static bool IsOptionalFallback(CExpr fallback) => fallback is NullPtr || fallback.Type.Unqualified is CType.Optional;
 }
