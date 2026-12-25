@@ -3911,10 +3911,10 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #139 (std.hash.Fnv1a_64 = Fnv1a(u64, 0x100000001b3, 0xcbf29ce484222325)): a `u64` comptime argument past
         // i64 is read by the interpreter, keys the instance by its unsigned value and is spelled back unsigned
-        // wherever the body reads it, in comparisons and shifts too. zig returns 152.
+        // wherever the body reads it, in comparisons and shifts too (the shift is a constant, so it is its value). zig returns 152.
         cs.ShouldContain("Hash__u64_1099511628211_14695981039346656037 a = new Hash__u64_1099511628211_14695981039346656037 { value = 14695981039346656037UL };");
         cs.ShouldContain("Hash__u64_3_18446744073709551615 b = new Hash__u64_3_18446744073709551615 { value = 18446744073709551615UL };");
-        cs.ShouldContain("byte t = unchecked((byte)(14695981039346656037UL >> 60));");
+        cs.ShouldContain("byte t = (byte)12UL;");
         cs.ShouldContain("return ((CBool)(14695981039346656037UL > 9223372036854775808UL));");
     }
 
@@ -5456,7 +5456,7 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #168 (std.crypto.hmac's `scratch[Hash.digest_length..]`): a `comptime_int` bound rides the 128-bit carrier,
         // which C# cannot add to a pointer (CS0019, a bad emit); it is a usize, as zig coerces it. zig returns 9.
-        cs.ShouldContain("new Slice<byte>(scratch + (ulong)((System.Int128)32UL / 8)");
+        cs.ShouldContain("new Slice<byte>(scratch + (ulong)(System.Int128)4UL");
     }
 
     [Fact]

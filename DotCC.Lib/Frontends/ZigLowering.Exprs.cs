@@ -1624,12 +1624,7 @@ internal sealed partial class ZigLowering
         // tree: a variable is no C# constant, and a call must still run (the interpreter would run it now, dropping its effects).
         if (IsLiteralTree(wrapped) && _ir.EvalComptimeValue(wrapped) is IrModule.CtInt { Value: var folded } && folded >= 0 && folded <= ulong.MaxValue)
         {
-            var foldedLit = new LitInt(folded.ToString(CultureInfo.InvariantCulture), folded <= long.MaxValue ? (long)folded : null)
-            {
-                Type = t.SizeOf < 4 ? CType.Int : t,
-            };
-            // A sub-`int` carrier (`@as(u3, 5) *% 3` in a byte) takes an `int` literal under a cast: a `7u` would not narrow.
-            return t.SizeOf < 4 ? new Cast(t, foldedLit) { Type = t } : foldedLit;
+            return IntegerLiteral(folded, t);
         }
         return wrapped;
     }
