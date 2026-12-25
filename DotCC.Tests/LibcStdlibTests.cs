@@ -59,6 +59,27 @@ public sealed unsafe class LibcStdlibTests
     [Fact]
     public void strtoul_parses_unsigned() => strtoul(L("4294967295\0"u8), null, 10).ShouldBe(4294967295UL);
 
+    [Theory]
+    [InlineData("- 5", 10, 0, "- 5")]
+    [InlineData("- 5", 0, 0, "- 5")]
+    [InlineData("+ 5", 10, 0, "+ 5")]
+    [InlineData("0xg", 16, 0, "xg")]
+    [InlineData("0xg", 0, 0, "xg")]
+    [InlineData("0x", 16, 0, "x")]
+    [InlineData("-0x1f", 0, -31, "")]
+    public void strtol_takes_no_blank_after_a_sign_and_no_prefix_without_a_digit(
+        string text, int @base, long value, string rest)
+    {
+        fixed (byte* s = System.Text.Encoding.ASCII.GetBytes(text + "\0"))
+        {
+            byte* end;
+            strtol(s, &end, @base).ShouldBe(value);
+            Cstr(end).ShouldBe(rest);
+            strtoul(s, &end, @base).ShouldBe(unchecked((ulong)value));
+            Cstr(end).ShouldBe(rest);
+        }
+    }
+
     [Fact]
     public void abs_labs_llabs()
     {
