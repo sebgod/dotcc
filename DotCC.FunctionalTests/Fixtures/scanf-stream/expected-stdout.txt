@@ -4,3 +4,5 @@ until feof: 4 calls, 3 read
 word: 1 "héllo" 6 bytes, %n 6
 word: 1 "€5" 4 bytes, feof 1
 after the end: -1
+seek 1: 1 a=12 ftell=2 then 'X'
+seek 0: 1 a=12 ftell=2 then 10

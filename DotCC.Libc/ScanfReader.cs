@@ -307,10 +307,9 @@ public unsafe ref struct ScanfReader
     /// <see cref="FormatException"/> here.</summary>
     public int Done()
     {
-        // fwscanf reads wide units and swscanf reads a wide string; fscanf and sscanf read bytes.
-        var input = _stream
-            ? new Input(Libc.ScanSlot(_file), _wfmt != null)
-            : new Input(_src, _wsrc, _src == null);
+        // The format's units are the input's: fwscanf and swscanf read wide ones, fscanf and sscanf bytes.
+        bool wide = _wfmt != null;
+        var input = _stream ? new Input(Libc.ScanSlot(_file), wide) : new Input(_src, _wsrc, wide);
         int i = 0, next = 0, assigned = 0;
         var outcome = Outcome.Ok;
         while (outcome == Outcome.Ok && Fmt(i) != 0)
@@ -339,29 +338,14 @@ public unsafe ref struct ScanfReader
 
     private readonly int Fmt(int i) => _wfmt != null ? _wfmt[i] : _fmt[i];
 
-    /// <summary>One ordinary character of the format against the input. A format of the other width matches
-    /// the character its units encode.</summary>
-    private Outcome Match(ref Input input, ref int i)
+    /// <summary>One ordinary unit of the format against the input, whose units are of the same width.</summary>
+    private readonly Outcome Match(ref Input input, ref int i)
     {
-        if ((_wfmt != null) == input.Wide)
-        {
-            int u = input.Peek();
-            if (u < 0) { return Outcome.Input; }
-            if (u != Fmt(i)) { return Outcome.Matching; }
-            input.Next();
-            i++;
-            return Outcome.Ok;
-        }
-        Span<char> units = stackalloc char[2];
-        var want = new System.Text.Rune(FormatScalar(ref i));
-        int n = want.EncodeToUtf16(units);
-        for (int k = 0; k < n; k++)
-        {
-            int u = input.Peek();
-            if (u < 0) { return k == 0 ? Outcome.Input : Outcome.Matching; }
-            if (u != units[k]) { return Outcome.Matching; }
-            input.Next();
-        }
+        int u = input.Peek();
+        if (u < 0) { return Outcome.Input; }
+        if (u != Fmt(i)) { return Outcome.Matching; }
+        input.Next();
+        i++;
         return Outcome.Ok;
     }
 
@@ -411,7 +395,12 @@ public unsafe ref struct ScanfReader
                 input.Next();
                 return Outcome.Ok;
             case 'n':
-                if (!suppressed) { StoreInteger(NextTarget(ref next, spec), length, spec, input.Count); }
+                if (!suppressed)
+                {
+                    var count = NextTarget(ref next, spec);
+                    CheckInteger(count, length, spec);
+                    StoreInteger(count, length, input.Count);
+                }
                 return Outcome.Ok;
             case 'd' or 'i' or 'o' or 'u' or 'x' or 'X' or 'p':
             case 'a' or 'A' or 'e' or 'E' or 'f' or 'F' or 'g' or 'G':
@@ -490,21 +479,29 @@ public unsafe ref struct ScanfReader
                 _ => $"a {target.Size}-byte integer type",
             }) + ".");
 
-    private static void StoreInteger(Target target, Length length, int spec, long value)
+    private static int IntegerSize(Length length) => length switch
     {
-        int size = length switch
-        {
-            Length.Hh => 1,
-            Length.H => 2,
-            Length.None => 4,
-            _ => 8,
-        };
+        Length.Hh => 1,
+        Length.H => 2,
+        Length.None => 4,
+        _ => 8,
+    };
+
+    /// <summary>Throw unless <paramref name="target"/> can take the integer the conversion stores.</summary>
+    private static void CheckInteger(Target target, Length length, int spec)
+    {
+        int size = IntegerSize(length);
         if (target.Class != TargetClass.Void
             && (target.Class is not (TargetClass.Integer or TargetClass.WChar) || target.Size != size))
         {
             throw Mismatch(target, spec, $"a {size}-byte integer");
         }
-        switch (size)
+    }
+
+    /// <summary>Store into a target <see cref="CheckInteger"/> has passed.</summary>
+    private static void StoreInteger(Target target, Length length, long value)
+    {
+        switch (IntegerSize(length))
         {
             case 1: *(byte*)target.Ptr = unchecked((byte)value); break;
             case 2: *(ushort*)target.Ptr = unchecked((ushort)value); break;
@@ -515,6 +512,12 @@ public unsafe ref struct ScanfReader
 
     private static Outcome ScanInteger(ref Input input, int spec, Length length, int width, bool suppressed, Target target)
     {
+        // Checked before input is read, as a mismatch is the program's error whatever the input says.
+        if (!suppressed)
+        {
+            if (spec != 'p') { CheckInteger(target, length, spec); }
+            else if (target.Class is not (TargetClass.Pointer or TargetClass.Void)) { throw Mismatch(target, spec, "a pointer"); }
+        }
         SkipInputSpace(ref input);
         if (input.Peek() < 0) { return Outcome.Input; }
         // printf writes a null pointer as "(nil)", as glibc does, so %p reads it back.
@@ -526,7 +529,8 @@ public unsafe ref struct ScanfReader
                 if (room-- == 0 || input.Peek() != c) { return Outcome.Matching; }
                 input.Next();
             }
-            return StorePointer(suppressed, target, spec, 0);
+            if (!suppressed) { *(nint*)target.Ptr = 0; }
+            return Outcome.Ok;
         }
         int @base = spec switch { 'd' or 'u' => 10, 'o' => 8, 'x' or 'X' or 'p' => 16, _ => 0 };
         Span<byte> initial = stackalloc byte[64];
@@ -550,16 +554,9 @@ public unsafe ref struct ScanfReader
             value = spec is 'd' or 'i' ? Libc.strtol(p, &end, @base) : unchecked((long)Libc.strtoul(p, &end, @base));
             if (run.Length == 0 || end != p + run.Length) { return Outcome.Matching; }
         }
-        if (spec == 'p') { return StorePointer(suppressed, target, spec, value); }
-        if (!suppressed) { StoreInteger(target, length, spec, value); }
-        return Outcome.Ok;
-    }
-
-    private static Outcome StorePointer(bool suppressed, Target target, int spec, long value)
-    {
         if (suppressed) { return Outcome.Ok; }
-        if (target.Class is not (TargetClass.Pointer or TargetClass.Void)) { throw Mismatch(target, spec, "a pointer"); }
-        *(nint*)target.Ptr = unchecked((nint)value);
+        if (spec == 'p') { *(nint*)target.Ptr = unchecked((nint)value); }
+        else { StoreInteger(target, length, value); }
         return Outcome.Ok;
     }
 
@@ -662,8 +659,6 @@ public unsafe ref struct ScanfReader
         }
         // Whether input units go to the target as they are.
         bool raw = suppressed ? (length == Length.L) == input.Wide || _wfmt != null : wideTarget == input.Wide;
-        // Whether a scanset's members are compared as whole characters rather than as format units.
-        bool scalars = !raw || (_wfmt != null) != input.Wide;
 
         if (spec == 's') { SkipInputSpace(ref input); }
         if (input.Peek() < 0) { return Outcome.Input; }
@@ -679,7 +674,7 @@ public unsafe ref struct ScanfReader
             int units = 1;
             int c = raw ? input.Peek() : PeekScalar(ref input, out units);
             if (spec == 's' && IsCSpace(c)) { break; }
-            if (spec == '[' && InSet(setFirst, setEnd, c, scalars) == negated) { break; }
+            if (spec == '[' && InSet(setFirst, setEnd, c, scalars: !raw) == negated) { break; }
             if (raw)
             {
                 input.Next();
@@ -756,7 +751,8 @@ public unsafe ref struct ScanfReader
     }
 
     /// <summary>Whether <paramref name="c"/> is a member of the scanset written from
-    /// <paramref name="first"/> to <paramref name="end"/>: single members and <c>a-z</c> ranges.</summary>
+    /// <paramref name="first"/> to <paramref name="end"/>: single members and <c>a-z</c> ranges, each read
+    /// as a whole character when <paramref name="scalars"/>, else as one unit of the format.</summary>
     private readonly bool InSet(int first, int end, int c, bool scalars)
     {
         int i = first;

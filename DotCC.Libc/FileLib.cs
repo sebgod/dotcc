@@ -76,6 +76,29 @@ public static unsafe partial class Libc
         public int ConsoleCarry = -1;   // a char read past a lone high surrogate (-1 = none)
         public byte[] Held = [];        // bytes a scan read too far and could not give back to
         public int HeldPos;             // the backing (see UnreadBytes); read before it.
+
+        /// <summary>How many bytes a scan gave back that are still to be read again. The backing
+        /// stream stands this far past where the program does.</summary>
+        public int GivenBack => (Reader is { HasPushback: true } ? 1 : 0) + Held.Length - HeldPos;
+
+        /// <summary>Forget the bytes a scan gave back, as a seek does.</summary>
+        public void DropGivenBack()
+        {
+            Reader?.ResetPushback();
+            Held = [];
+            HeldPos = 0;
+        }
+
+        /// <summary>Forget everything read ahead of the program or pushed back by it, for a slot that
+        /// takes a new backing: none of it belongs to the new one.</summary>
+        public void DropInput()
+        {
+            DropGivenBack();
+            Pushback = -1;
+            PendingWide = -1;
+            ConsoleCarry = -1;
+            ConsoleInPos = ConsoleInLen = 0;
+        }
     }
 
     // Slots 0/1/2 are the std streams. fopen() appends (or reuses a freed slot).
@@ -435,6 +458,7 @@ public static unsafe partial class Libc
         // Drop the old backing, adopt the new file backing in place.
         slot.Writer?.Flush();
         slot.Stream?.Dispose();
+        slot.DropInput();
         slot.Kind = FileSlot.K.File;
         slot.Stream = newStream;
         slot.Writer = null;
@@ -561,16 +585,24 @@ public static unsafe partial class Libc
             errno = ESPIPE;
             return -1;
         }
-        var origin = whence switch
-        {
-            SEEK_CUR => SeekOrigin.Current,
-            SEEK_END => SeekOrigin.End,
-            _ => SeekOrigin.Begin,
-        };
-        // A pending one-byte read-ahead would desync the position — drop it.
-        s.Reader?.ResetPushback();
-        try { var pos = st.Seek(offset, origin); s.Eof = false; return pos; }
+        try { return SeekSlot(s, st, offset, whence); }
         catch (IOException) { errno = EIO; return -1; }
+    }
+
+    /// <summary>Move a file slot, for <c>fseek</c> and <c>lseek</c>, and return the new position.
+    /// <c>SEEK_CUR</c> counts from where the program stands (what <c>ftell</c> says), which is before
+    /// the bytes a scan gave back. Those are dropped, and the end-of-file indicator is cleared.</summary>
+    private static long SeekSlot(FileSlot s, Stream st, long offset, int whence)
+    {
+        long pos = whence switch
+        {
+            SEEK_CUR => st.Seek(offset - s.GivenBack, SeekOrigin.Current),
+            SEEK_END => st.Seek(offset, SeekOrigin.End),
+            _ => st.Seek(offset, SeekOrigin.Begin),
+        };
+        s.DropGivenBack();
+        s.Eof = false;
+        return pos;
     }
 
     /// <summary>The open slot behind a POSIX fd (dotcc fds ARE slot indices),
@@ -676,17 +708,8 @@ public static unsafe partial class Libc
             errno = ESPIPE;
             return -1;
         }
-        var origin = whence switch
-        {
-            SEEK_CUR => SeekOrigin.Current,
-            SEEK_END => SeekOrigin.End,
-            _ => SeekOrigin.Begin,
-        };
-        // A pending one-byte read-ahead would desync the position — drop it.
-        slot.Reader?.ResetPushback();
-        try { st.Seek(offset, origin); }
+        try { SeekSlot(slot, st, offset, whence); }
         catch (IOException) { errno = EIO; return -1; }
-        slot.Eof = false;
         return 0;
     }
 
@@ -703,9 +726,8 @@ public static unsafe partial class Libc
         return FilePosition(slot, st);
     }
 
-    /// <summary>Where a file stream stands for the program: before a byte a scan put back.</summary>
-    private static long FilePosition(FileSlot slot, Stream st) =>
-        st.Position - (slot.Reader is { HasPushback: true } ? 1 : 0);
+    /// <summary>Where a file stream stands for the program: before the bytes a scan gave back.</summary>
+    private static long FilePosition(FileSlot slot, Stream st) => st.Position - slot.GivenBack;
 
     /// <summary><c>rewind(stream)</c> ≡ <c>fseek(stream, 0, SEEK_SET)</c> and
     /// clears the error indicator.</summary>
