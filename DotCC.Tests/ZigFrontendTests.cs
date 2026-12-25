@@ -2190,7 +2190,7 @@ public sealed class ZigFrontendTests
         cs.ShouldContain("Cfg_counter = 0");   // the namespaced var → a mangled global field
         cs.ShouldContain("Cfg_counter =");     // `Cfg.counter = …` writes the global
         cs.ShouldContain("Cfg_counter +=");    // `Cfg.counter += …` writes the global
-        cs.ShouldContain("10 * 2");            // sibling `base` resolved by bare name inside `doubled`
+        cs.ShouldContain("Cfg_counter = 20;"); // sibling `base` resolved by bare name inside `doubled`: 10 * 2
     }
 
     [Fact]

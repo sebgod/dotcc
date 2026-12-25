@@ -11,8 +11,8 @@ namespace DotCC.Tests;
 
 /// <summary>
 /// How the work of a compile grows with the program. Each shape here once cost twice as much, or five times, with every
-/// level: a chain of conditions whose operands need statements (GH #423), a call inside a call's argument in zig (#424).
-/// A program twice as deep may cost twice as much, not the square.
+/// level: a chain of conditions whose operands need statements (GH #423), a call inside a call's argument in zig (#424),
+/// a chain of constants in an imported zig file (#425). A program twice as deep may cost twice as much, not the square.
 /// The measure is what the compiling thread allocates, which does not depend on how busy the machine is.
 /// </summary>
 [Collection("ZigFrontend")]
@@ -81,6 +81,50 @@ public sealed class CompileCostTests
             int f(int i, int n) { if ({{string.Join($" {op} ", Enumerable.Range(0, n).Select(k => $"(i < n + {k} ? 1 : (fail(), 0))"))}}) return 1; return 0; }
             int main(void) { return f(1, 0); }
             """)]);
+
+    /// <summary>Constants, each the sum of the one before with itself.</summary>
+    private static string Constants(string visibility, string op, int count) => $"{visibility}const k0: u32 = 1;\n"
+        + string.Concat(Enumerable.Range(1, count).Select(i => $"{visibility}const k{i} = k{i - 1} {op} k{i - 1};\n"));
+
+    [Theory]
+    [InlineData("+")]
+    [InlineData("+%")]
+    public void Constants_of_an_imported_zig_file_are_lowered_once(string op) =>
+        ShouldNotExplode(18, n =>
+        [
+            ("main.zig", $"const m = @import(\"m.zig\");\npub fn main() u8 {{ return @truncate(m.k{n}); }}\n"),
+            ("m.zig", Constants("pub ", op, n)),
+        ]);
+
+    [Theory]
+    [InlineData("+")]
+    [InlineData("+%")]
+    public void Constants_of_a_zig_container_are_lowered_once(string op) =>
+        ShouldNotExplode(18, n => [("main.zig", $"const C = struct {{\n{Constants("", op, n)}}};\npub fn main() u8 {{ return @truncate(C.k{n}); }}\n")]);
+
+    /// <summary>A constant is the number it comes to where it is read, in the type it has.</summary>
+    [Fact]
+    public void A_zig_constant_computed_from_others_is_inlined_as_its_value()
+    {
+        var cs = Emit(
+            ("main.zig", """
+                const m = @import("m.zig");
+                const C = struct { const a: u32 = 3; const b = a * a - 1; };
+                fn sink(x: i64) void { _ = x; }
+                pub fn main() u8 { sink(m.big); sink(m.below); sink(C.b); return m.small; }
+                """),
+            ("m.zig", """
+                pub const one: i64 = 1;
+                pub const big = (one << 40) + one;
+                pub const below = one - 6;
+                const three: u8 = 3;
+                pub const small = three * three + three;
+                """));
+        cs.ShouldContain("(System.Int128)1099511627777UL");
+        cs.ShouldContain("sink(-5);");
+        cs.ShouldContain("sink(8);");
+        cs.ShouldContain("return 12;");
+    }
 
     /// <summary>An <c>anytype</c> argument is lowered ahead of its call, for its type. Where that needs statements of its
     /// own, they must stand before the call once, and in the order of the arguments.</summary>

@@ -1,6 +1,7 @@
 #nullable enable
 
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.ExceptionServices;
 using DotCC.Ir;
 using LALR.CC.LexicalGrammar;
@@ -103,4 +104,41 @@ internal sealed partial class ZigLowering
         if (_hoist is not null && read.Impure) { _hoistImpureSeen = true; }
         return read.Value;
     }
+
+    /// <summary>The literal of integer <paramref name="value"/> in type <paramref name="type"/>. A type narrower than
+    /// <c>int</c> takes an <c>int</c> literal under a cast, since a <c>7u</c> would not narrow.</summary>
+    private static CExpr IntegerLiteral(System.Int128 value, CType type)
+    {
+        var carrier = type.SizeOf < 4 ? CType.Int : type;
+        var magnitude = value < 0 ? -value : value;
+        CExpr literal = new LitInt(magnitude.ToString(CultureInfo.InvariantCulture), magnitude <= long.MaxValue ? (long)magnitude : null) { Type = carrier };
+        if (value < 0) { literal = new Unary(UnOp.Neg, literal) { Type = carrier }; }
+        return type.SizeOf < 4 ? new Cast(type, literal) { Type = type } : literal;
+    }
+
+    /// <summary>A constant's value: integer arithmetic over literals alone becomes the literal it comes to, any other value
+    /// stays as it is. A constant is inlined where it is read, so without this <c>const b = a + a; const c = b + b;</c>
+    /// doubles the text with every constant. A result its type does not hold stays too, for C# to reject.</summary>
+    private CExpr FoldConstant(CExpr value)
+    {
+        var core = value;
+        while (core is Paren or Cast) { core = core is Paren p ? p.Inner : ((Cast)core).Operand; }
+        return core is Binary && IsArithmeticOverLiterals(core)
+               && value.Type.Unqualified is CType.Prim { Integer: true, Name: not "_Bool" } type
+               && _ir.ConstEval128(value) is { } exact && _ir.EvalComptimeValue(value) is IrModule.CtInt { Value: var folded } && folded == exact
+            ? IntegerLiteral(folded, type)
+            : value;
+    }
+
+    /// <summary>Whether <paramref name="e"/> is an integer literal, or arithmetic (no comparison) over nothing else.</summary>
+    private static bool IsArithmeticOverLiterals(CExpr e) => e switch
+    {
+        LitInt => true,
+        Paren p => IsArithmeticOverLiterals(p.Inner),
+        Cast c => IsArithmeticOverLiterals(c.Operand),
+        Unary { Op: UnOp.Neg or UnOp.BitNot or UnOp.Plus } u => IsArithmeticOverLiterals(u.Operand),
+        Binary { Op: BinOp.Add or BinOp.Sub or BinOp.Mul or BinOp.Div or BinOp.Mod or BinOp.Shl or BinOp.Shr
+                     or BinOp.BitAnd or BinOp.BitOr or BinOp.BitXor } b => IsArithmeticOverLiterals(b.Left) && IsArithmeticOverLiterals(b.Right),
+        _ => false,
+    };
 }

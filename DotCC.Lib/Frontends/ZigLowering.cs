@@ -815,6 +815,10 @@ internal sealed partial class ZigLowering
     /// its sink, exactly as a container const is inlined (<see cref="LowerLazyValueConst"/>).</summary>
     private readonly Dictionary<string, (Item? typeItem, Item rhs)> _lazyValueConsts = new(System.StringComparer.Ordinal);
 
+    /// <summary>The value of each lazy value const that is static data (a literal, above all), so that a const is lowered
+    /// once and not at every read: <c>const b = a + a; const c = b + b;</c> doubled the work with every const.</summary>
+    private readonly Dictionary<string, CExpr> _lazyConstValues = new(System.StringComparer.Ordinal);
+
     /// <summary>The lazy value consts being lowered right now, the guard that turns a const depending on
     /// itself into a loud error (zig reports a dependency loop) instead of a stack overflow.</summary>
     private readonly HashSet<string> _lazyValueConstsInProgress = new(System.StringComparer.Ordinal);
@@ -879,6 +883,8 @@ internal sealed partial class ZigLowering
                     : throw new IrUnsupportedException($"zig `const {name}: comptime_int` must be compile-time-known");
             }
             if (_lazyConstStatics.TryGetValue(name, out var memo)) { return new VarRef(memo) { Type = memo.Type, IsLValue = true }; }
+            var ownType = vc.typeItem is not null || useSink is null;
+            if (ownType && _lazyConstValues.TryGetValue(name, out var known)) { return known; }
             var sink = vc.typeItem is { } t ? LowerType(t) : useSink;
             // A labeled block (std.array_hash_map's `const index_capacities = blk: { … break :blk capacities; };`, task #135)
             // is evaluated ONCE at compile time into a static, as a container const's block is (task #79).
@@ -911,7 +917,13 @@ internal sealed partial class ZigLowering
                 _lazyConstStatics[name] = constSym;
                 return new VarRef(constSym) { Type = constSym.Type, IsLValue = true };
             }
-            if (pre.Count == 0) { return value; }
+            if (pre.Count == 0)
+            {
+                value = FoldConstant(value);
+                // As for a container const: under the comptime interpreter an `&.{ … }` is comptime memory.
+                if (ownType && _loweringForComptimeEval == 0 && IsStaticInitializer(value)) { _lazyConstValues[name] = value; }
+                return value;
+            }
             var global = _symbols.Declare(new Symbol
             {
                 Name = qualified, Kind = SymKind.Var, Type = value.Type, Storage = Storage.Static, IsGlobal = true,
@@ -2262,7 +2274,7 @@ internal sealed partial class ZigLowering
             }
             var ownType = typeItem is not null || useSink is null;
             if (ownType && _containerConstValues.TryGetValue((container, name), out var known)) { return known; }
-            var value = LowerExprSink(rhs, sink);
+            var value = FoldConstant(LowerExprSink(rhs, sink));
             // Under the comptime interpreter an `&.{ … }` is comptime memory, not the static a later reader needs.
             if (ownType && _loweringForComptimeEval == 0 && IsStaticInitializer(value)) { _containerConstValues[(container, name)] = value; }
             return value;
