@@ -371,6 +371,10 @@ internal sealed partial class ZigLowering
         return DeclaredBitsOfLowered(LowerExpr(arg));
     }
 
+    /// <summary><see cref="DeclaredBitsOfArgument(Item)"/> for an argument lowered ahead of its call.</summary>
+    private int? DeclaredBitsOfArgument(Item arg, ReadArgument read) =>
+        DeclaredBitsOfValue(arg) ?? (read.Value is { } value ? DeclaredBitsOfLowered(value) : null);
+
     /// <summary>Each function's declared RETURN width, where its return type spelled one (read per instance
     /// with its seeds live), so a call's result carries it (<see cref="DeclaredBitsOfLowered"/>).</summary>
     private Dictionary<Symbol, int> _fnReturnBits => _shared.FnReturnBits;

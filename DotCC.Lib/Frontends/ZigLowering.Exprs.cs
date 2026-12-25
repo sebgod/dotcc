@@ -27,6 +27,7 @@ internal sealed partial class ZigLowering
     private CExpr LowerExpr(Item expr)
     {
         if (_placeRoot is var (root, constant) && ReferenceEquals(root, expr)) { return new VarRef(constant) { Type = constant.Type, IsLValue = true }; }
+        if (TakeReadArgument(expr) is { } ready) { return Remember(expr, ready); }
         switch (expr.Content)
         {
             case Zig.IntLit or Zig.FloatLit or Zig.TrueLit or Zig.FalseLit or Zig.CharLit or Zig.StrLit or Zig.NullLit or Zig.UndefinedLit or Zig.VoidArg or Zig.VoidValue or Zig.EnumLit or Zig.ErrorLit or Zig.ErrorSet or Zig.ErrSetMerge:
@@ -34,8 +35,10 @@ internal sealed partial class ZigLowering
             case Zig.Ident id:
                 return LowerIdentExpr(id);
             case Zig.Field fld:
-                return LowerFieldExpr(expr, fld);
-            case Zig.Deref or Zig.Index or Zig.SliceRange or Zig.SliceOpen or Zig.SliceRangeSentinel or Zig.SliceOpenSentinel or Zig.Unwrap:
+                return Remember(expr, LowerFieldExpr(expr, fld));
+            case Zig.Index:
+                return Remember(expr, LowerAccessExpr(expr));
+            case Zig.Deref or Zig.SliceRange or Zig.SliceOpen or Zig.SliceRangeSentinel or Zig.SliceOpenSentinel or Zig.Unwrap:
                 return LowerAccessExpr(expr);
             case Zig.Add or Zig.Sub or Zig.Mul or Zig.AddWrap or Zig.SubWrap or Zig.MulWrap or Zig.AddSat or Zig.SubSat or Zig.MulSat or Zig.ShlSat or Zig.DivOp or Zig.ModOp or Zig.CmpEq or Zig.CmpNe or Zig.CmpLt or Zig.CmpGt or Zig.CmpLe or Zig.CmpGe or Zig.BoolOr or Zig.BoolAnd or Zig.BitAnd or Zig.BitXor or Zig.BitOr or Zig.Shl or Zig.Shr or Zig.PreNeg or Zig.PreNegWrap or Zig.PreBitNot or Zig.PreNot or Zig.PreAddrOf or Zig.PreTry or Zig.PreComptime or Zig.Concat or Zig.Repeat:
                 return LowerOperatorExpr(expr);
@@ -62,8 +65,8 @@ internal sealed partial class ZigLowering
             }
 
             // call of a named function (bare-identifier callee).
-            case Zig.CallArgs { Arg2: not null } c:   return LowerCall(c.Arg0, c.Arg2);
-            case Zig.CallArgs { Arg2: null } c: return LowerCall(c.Arg0, null);
+            case Zig.CallArgs { Arg2: not null } c:   return Remember(expr, LowerCall(c.Arg0, c.Arg2));
+            case Zig.CallArgs { Arg2: null } c: return Remember(expr, LowerCall(c.Arg0, null));
 
             default: throw new IrUnsupportedException("zig expression: " + (expr.Content?.GetType().Name ?? "null"));
         }
@@ -603,7 +606,9 @@ internal sealed partial class ZigLowering
         return index < runtime.Count ? DeclaredBitsFromSpelling(runtime[index].TypeAst) : null;
     }
 
-    private CExpr BuildCall(Symbol sym, IReadOnlyList<Item> argItems, CExpr? receiver)
+    /// <param name="read">The arguments of a generic call that were lowered to select <paramref name="sym"/>
+    /// (<see cref="ResolvedCall"/>).</param>
+    private CExpr BuildCall(Symbol sym, IReadOnlyList<Item> argItems, CExpr? receiver, IReadOnlyDictionary<Item, ReadArgument>? read = null)
     {
         RecordRuntimeCall(sym);
         var fn = (CType.Func)sym.Type.Unqualified;
@@ -619,9 +624,10 @@ internal sealed partial class ZigLowering
         {
             var pIndex = i + paramOffset;
             var paramSink = pIndex < fn.Params.Count ? fn.Params[pIndex] : null;
-            // A runtime integer wider than the parameter is zig's "expected type" error (task #167).
-            RejectIntegerNarrowing(argItems[i], paramSink, SpelledParamBits(sym, pIndex));
-            var arg = LowerExprSink(argItems[i], paramSink);
+            var arg = LowerArgument(argItems[i], paramSink, read, out var since);
+            // A runtime integer wider than the parameter is zig's "expected type" error (task #167). Asked after the
+            // argument is lowered, for its lowering to answer.
+            RejectIntegerNarrowing(argItems[i], paramSink, SpelledParamBits(sym, pIndex), since);
             // `utf8Decode2(bytes[0..2].*)` (std.unicode): the comptime-length slice stands for its array copy (see the
             // `.*` lowering), and an array parameter is its element pointer, so the slice passes its `.Ptr`. A
             // parameter is immutable in zig, so no copy is observable.
@@ -692,7 +698,7 @@ internal sealed partial class ZigLowering
     /// directly would bind its empty placeholder signature; anything else is a direct call.</summary>
     private CExpr CallExportedDecl(ZigLowering owner, Symbol sym, IReadOnlyList<Item> argItems)
         => owner.TryResolveExportedGenericInstance(sym, argItems, caller: this) is { } inst
-            ? FoldIfComptimeOnly(owner, inst.Instance, BuildCall(inst.Instance, inst.RuntimeArgs, receiver: null))
+            ? FoldIfComptimeOnly(owner, inst.Instance, BuildCall(inst.Instance, inst.RuntimeArgs, receiver: null, inst.Read))
             : BuildCall(sym, argItems, receiver: null);
 
     /// <summary>The function a container CONST names (<c>pub const hash = getAutoHashFn(K, @This());</c> in
@@ -763,8 +769,8 @@ internal sealed partial class ZigLowering
     {
         if (_shared.GenericMethodOwners.TryGetValue(method, out var owner) && owner._genericFns.TryGetValue(method, out var g))
         {
-            var (instance, runtimeArgs) = owner.ResolveGenericInstance(method, g, argItems, argScope: this);
-            return FoldIfComptimeOnly(owner, instance, BuildCall(instance, runtimeArgs, receiver: null));
+            var (instance, runtimeArgs, read) = owner.ResolveGenericInstance(method, g, argItems, argScope: this);
+            return FoldIfComptimeOnly(owner, instance, BuildCall(instance, runtimeArgs, receiver: null, read));
         }
         return BuildCall(method, argItems, receiver: null);
     }
@@ -990,7 +996,7 @@ internal sealed partial class ZigLowering
             && fileOwner.TryResolveFileStructGenericMethod(methodName, fld.Arg0, argItems, caller: this) is { } generic)
         {
             var gfn = (CType.Func)generic.Instance.Type.Unqualified;
-            var gcall = BuildCall(generic.Instance, generic.RuntimeArgs, AdjustReceiver(recv, gfn.Params[0]));
+            var gcall = BuildCall(generic.Instance, generic.RuntimeArgs, AdjustReceiver(recv, gfn.Params[0]), generic.Read);
             return FoldIfComptimeOnly(fileOwner, generic.Instance, gcall);
         }
         if (EnsureMethodDeclared(container, methodName) is not { } msym)
@@ -1039,9 +1045,9 @@ internal sealed partial class ZigLowering
             }
             var withReceiver = new List<Item>(argItems.Count + 1) { fld.Arg0 };
             withReceiver.AddRange(argItems);
-            var (instance, runtimeArgs) = genericOwner.ResolveGenericInstance(msym, genericMethod, withReceiver, argScope: this);
+            var (instance, runtimeArgs, read) = genericOwner.ResolveGenericInstance(msym, genericMethod, withReceiver, argScope: this);
             var ifn = (CType.Func)instance.Type.Unqualified;
-            var icall = BuildCall(instance, runtimeArgs.Skip(1).ToList(), AdjustReceiver(recv, ifn.Params[0]));
+            var icall = BuildCall(instance, runtimeArgs.Skip(1).ToList(), AdjustReceiver(recv, ifn.Params[0]), read);
             return FoldIfComptimeOnly(genericOwner, instance, icall);
         }
         var mfn = (CType.Func)msym.Type.Unqualified;
@@ -1253,7 +1259,8 @@ internal sealed partial class ZigLowering
     /// <c>i32</c> but <c>i16 + usize</c> and <c>i16 - u16</c> are "incompatible types". A comparison is not resolved
     /// that way (zig compares mixed signedness exactly), nor is a shift; a comptime-known operand coerces to its peer.
     /// Declared widths are read where the source spells them (a <c>u3</c> beside an <c>i8</c> is fine).</summary>
-    private void RejectIncompatiblePeerSignedness(BinOp op, Item l, Item r, CExpr left, CExpr right)
+    /// <param name="since">The operands' lowerings are later than this (<see cref="LoweringOf"/>).</param>
+    private void RejectIncompatiblePeerSignedness(BinOp op, Item l, Item r, CExpr left, CExpr right, long since)
     {
         if (_comptimeDepth > 0 || op is not (BinOp.Add or BinOp.Sub or BinOp.Mul or BinOp.Div or BinOp.Mod
                 or BinOp.BitAnd or BinOp.BitOr or BinOp.BitXor)) { return; }
@@ -1261,7 +1268,7 @@ internal sealed partial class ZigLowering
         if (Known(left) || Known(right)) { return; }
         // Only operands whose zig integer type is CERTAIN count: a false rejection would break valid zig (std mixes
         // signedness freely through casts), so anything this cannot pin down is let through, as before.
-        if (CertainZigInt(l) is not { } lt || CertainZigInt(r) is not { } rt || lt.Signed == rt.Signed) { return; }
+        if (CertainZigInt(l, since) is not { } lt || CertainZigInt(r, since) is not { } rt || lt.Signed == rt.Signed) { return; }
         var (signedBits, unsignedBits) = lt.Signed ? (lt.Bits, rt.Bits) : (rt.Bits, lt.Bits);
         if (signedBits > unsignedBits) { return; }
         static string Spell((bool Signed, int Bits) t) => (t.Signed ? "i" : "u") + t.Bits.ToString(CultureInfo.InvariantCulture);
@@ -1274,7 +1281,9 @@ internal sealed partial class ZigLowering
     /// (<see cref="RejectIncompatiblePeerSignedness"/>): a parameter (its recorded declared width), an
     /// array or slice element, an <c>@as(T, …)</c>, a 64-bit field read, or an operator over two operands of one such
     /// type. A comptime-known value, a call and anything narrower whose declared width is not recorded give null.</summary>
-    private (bool Signed, int Bits)? CertainZigInt(Item it)
+    /// <param name="since">The operand's lowerings are later than this, or <see cref="NotLoweredYet"/>
+    /// (<see cref="LoweringOf"/>).</param>
+    private (bool Signed, int Bits)? CertainZigInt(Item it, long since)
     {
         // Plain C `char` is no zig type (zig's `u8` / `i8` lower to `unsigned char` / `signed char`): it is a string literal's
         // element, a zig `u8` whose C signedness would mislead (task #165).
@@ -1285,16 +1294,16 @@ internal sealed partial class ZigLowering
         // else is the "incompatible types" RejectIncompatiblePeerSignedness reports).
         (bool, int)? Peer(Item a, Item b)
         {
-            if (IsIntegerLiteral(b)) { return CertainZigInt(a); }
-            if (IsIntegerLiteral(a)) { return CertainZigInt(b); }
-            if (CertainZigInt(a) is not var (aSigned, aBits) || CertainZigInt(b) is not var (bSigned, bBits)) { return null; }
+            if (IsIntegerLiteral(b)) { return CertainZigInt(a, since); }
+            if (IsIntegerLiteral(a)) { return CertainZigInt(b, since); }
+            if (CertainZigInt(a, since) is not var (aSigned, aBits) || CertainZigInt(b, since) is not var (bSigned, bBits)) { return null; }
             if (aSigned == bSigned) { return (aSigned, System.Math.Max(aBits, bBits)); }
             var (signedBits, unsignedBits) = aSigned ? (aBits, bBits) : (bBits, aBits);
             return signedBits > unsignedBits ? (true, signedBits) : null;
         }
         switch (it.Content)
         {
-            case Zig.Grouped g: return CertainZigInt(g.Arg1);
+            case Zig.Grouped g: return CertainZigInt(g.Arg1, since);
             case Zig.Add a: return Peer(a.Arg0, a.Arg2);
             case Zig.Sub a: return Peer(a.Arg0, a.Arg2);
             case Zig.Mul a: return Peer(a.Arg0, a.Arg2);
@@ -1314,15 +1323,13 @@ internal sealed partial class ZigLowering
             }
             case Zig.Index ix:
             {
-                CExpr read;
-                using (EnterThrowawayHoist()) { read = LowerExpr(it); }
+                var read = LoweringOf(it, since);
                 if (read is ComptimeFold || _ir.ConstEval(read) is not null || RuntimeInt(read.Type) is not { } p) { return null; }
                 return (p.Signed, DeclaredElemBitsOfValue(ix.Arg0) ?? p.Bytes * 8);
             }
             case Zig.Field:
             {
-                CExpr read;
-                using (EnterThrowawayHoist()) { read = LowerExpr(it); }
+                var read = LoweringOf(it, since);
                 if (read is ComptimeFold || _ir.ConstEval(read) is not null || RuntimeInt(read.Type) is not { Bytes: 8 } p)
                 {
                     return null;
@@ -1333,8 +1340,7 @@ internal sealed partial class ZigLowering
             // call folds to its value, which zig coerces by value, so it is not certain.
             case Zig.CallArgs:
             {
-                CExpr called;
-                using (EnterThrowawayHoist()) { called = LowerExpr(it); }
+                var called = LoweringOf(it, since);
                 return called is Call { CalleeSym: { } callee } && _fnReturnBits.TryGetValue(callee, out var returnBits)
                        && RuntimeInt(called.Type) is { } rp
                     ? (rp.Signed, returnBits)
@@ -1402,6 +1408,7 @@ internal sealed partial class ZigLowering
         // The right side of `and` / `or` runs only when the left does not decide the result, so what it hoists (the early
         // return of `a and (opt orelse return false)`) stays with it (task #203).
         var impureBeforeLeft = _hoistImpureSeen;
+        var since = _loweringCount;
         List<CStmt>? rightHoisted = null;
         var (left, right) = op is BinOp.LogAnd or BinOp.LogOr
             ? LowerShortCircuitOperands(l, r, out rightHoisted)
@@ -1454,7 +1461,7 @@ internal sealed partial class ZigLowering
         // `IrBuilder.BinaryType`. (Zig fixed arrays are values and don't decay in arithmetic, so
         // only `CType.Pointer` participates; you slice an array before pointer-walking it.)
         RejectUnrepresentableComptimeOperand(op, l, r, left, right);
-        RejectIncompatiblePeerSignedness(op, l, r, left, right);
+        RejectIncompatiblePeerSignedness(op, l, r, left, right, since);
         if (TryFoldWideComptimeInt(op, l, r, left, right) is { } wide) { return wide; }
         var lPtr = left.Type.Unqualified is CType.Pointer;
         var rPtr = right.Type.Unqualified is CType.Pointer;
@@ -1957,10 +1964,11 @@ internal sealed partial class ZigLowering
     /// at least as wide, or an unsigned source into a strictly wider signed type. Checked only where both zig types are
     /// certain: the value's (<see cref="CertainZigInt"/>, which gives none for a comptime-known value, whose coercion zig
     /// decides by the value) and the sink's, a plain integer whose width the caller passes where it is spelled.</summary>
-    private void RejectIntegerNarrowing(Item valueItem, CType? sinkType, int? sinkBits)
+    /// <param name="since">For a value that was lowered already, the <see cref="_loweringCount"/> before it.</param>
+    private void RejectIntegerNarrowing(Item valueItem, CType? sinkType, int? sinkBits, long since = NotLoweredYet)
     {
         if (sinkType?.Unqualified is not CType.Prim { Integer: true, IsComptimeInt: false, Name: not ("_Bool" or "char"), Signed: var dstSigned, Bytes: var dstBytes }
-            || CertainZigInt(valueItem) is not var (srcSigned, srcBits))
+            || CertainZigInt(valueItem, since) is not var (srcSigned, srcBits))
         {
             return;
         }

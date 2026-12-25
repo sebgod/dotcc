@@ -230,8 +230,8 @@ internal sealed partial class ZigLowering
     /// caller's context) — the comptime ones are baked into the specialized body / signature.</summary>
     private CExpr InstantiateGeneric(Symbol templateSym, GenericFnInfo g, IReadOnlyList<Item> argItems)
     {
-        var (instanceSym, runtimeArgItems) = ResolveGenericInstance(templateSym, g, argItems, argScope: this);
-        return FoldIfComptimeOnly(this, instanceSym, BuildCall(instanceSym, runtimeArgItems, receiver: null));
+        var (instanceSym, runtimeArgItems, read) = ResolveGenericInstance(templateSym, g, argItems, argScope: this);
+        return FoldIfComptimeOnly(this, instanceSym, BuildCall(instanceSym, runtimeArgItems, receiver: null, read));
     }
 
     /// <summary>Instances whose declared return type is <c>comptime_int</c> (<c>std.math.maxInt</c>,
@@ -389,7 +389,7 @@ internal sealed partial class ZigLowering
     /// type-returning generic's. Returns the instance and the runtime argument items for the CALLER to
     /// lower in its own <see cref="BuildCall"/>, or null when <paramref name="sym"/> is not a generic
     /// template here (an ordinary function — the caller calls it directly).</summary>
-    internal (Symbol Instance, IReadOnlyList<Item> RuntimeArgs)? TryResolveExportedGenericInstance(
+    internal ResolvedCall? TryResolveExportedGenericInstance(
         Symbol sym, IReadOnlyList<Item> argItems, ZigLowering caller)
         => _genericFns.TryGetValue(sym, out var g) ? ResolveGenericInstance(sym, g, argItems, caller) : null;
 
@@ -400,7 +400,7 @@ internal sealed partial class ZigLowering
     /// rest are read in <paramref name="caller"/> as for any exported generic. Returns the instance and the
     /// runtime argument items AFTER the receiver (the caller passes the receiver itself, adjusted to the
     /// instance's first parameter), or null when <paramref name="name"/> is not a generic function here.</summary>
-    internal (Symbol Instance, IReadOnlyList<Item> RuntimeArgs)? TryResolveFileStructGenericMethod(
+    internal ResolvedCall? TryResolveFileStructGenericMethod(
         string name, Item receiverItem, IReadOnlyList<Item> argItems, ZigLowering caller)
     {
         if (_fileContainer is null || FileStructFnSymbol(name) is not { } sym || !_genericFns.TryGetValue(sym, out var g))
@@ -414,8 +414,8 @@ internal sealed partial class ZigLowering
         }
         var all = new List<Item>(argItems.Count + 1) { receiverItem };
         all.AddRange(argItems);
-        var (instance, runtimeArgs) = ResolveGenericInstance(sym, g, all, caller);
-        return (instance, runtimeArgs.Skip(1).ToList());
+        var resolved = ResolveGenericInstance(sym, g, all, caller);
+        return resolved with { RuntimeArgs = resolved.RuntimeArgs.Skip(1).ToList() };
     }
 
     /// <summary>The body of <see cref="InstantiateGeneric"/>: resolve (or reuse) the instance a call
@@ -423,7 +423,7 @@ internal sealed partial class ZigLowering
     /// expression is read in <paramref name="argScope"/> — this module for a local call, the calling
     /// module for one reached through the module graph — while everything the template itself spells
     /// (parameter types, the return type) is read here.</summary>
-    private (Symbol Instance, IReadOnlyList<Item> RuntimeArgs) ResolveGenericInstance(
+    private ResolvedCall ResolveGenericInstance(
         Symbol templateSym, GenericFnInfo g, IReadOnlyList<Item> argItems, ZigLowering argScope)
     {
         if (argItems.Count != g.Params.Count)
@@ -463,6 +463,15 @@ internal sealed partial class ZigLowering
         // `comptime` integer params taken as ordinary ones (task #171): see the ComptimeValue case.
         var interpretedParams = new HashSet<string>(System.StringComparer.Ordinal);
 
+        // Each `anytype` argument is lowered once, in the caller's scope, for every question about it below, and for the
+        // call when it can stand (LowerArgument).
+        var read = new Dictionary<Item, ReadArgument>(ReferenceEqualityComparer.Instance);
+        ReadArgument Read(Item arg)
+        {
+            if (!read.TryGetValue(arg, out var known)) { read[arg] = known = argScope.ReadAhead(arg); }
+            return known;
+        }
+
         // Phase 1 — resolve each comptime TYPE arg in the CALLER's environment (a type-arg spelled as an
         // alias resolves to its aliased type, so it keys the same instance as the underlying type), and
         // INFER each `anytype` arg's type from the actual argument (`T := @TypeOf(arg)`, wall-plan W5).
@@ -482,7 +491,7 @@ internal sealed partial class ZigLowering
                 // An `anytype` bound to a `comptime_int` (`log2(pos_max)` in std.math.IntFittingRange) is comptime:
                 // zig instantiates per VALUE, and `@TypeOf(x)` is `comptime_int`, so it is a value seed here.
                 // Evaluated ONCE: the argument may run a comptime call, which must not be lowered twice.
-                case ParamKind.AnyType when argScope.ComptimeIntAnytypeArg(argItems[i]) is { } ctIntArg:
+                case ParamKind.AnyType when argScope.ComptimeIntAnytypeArg(argItems[i], Read(argItems[i])) is { } ctIntArg:
                     if (ctIntArg >= long.MinValue && ctIntArg <= long.MaxValue) { comptimeIntArgs[g.Params[i].Name] = (long)ctIntArg; }
                     else { wideComptimeIntArgs[g.Params[i].Name] = ctIntArg; }
                     anytypeSeeds.Add((g.Params[i].Name, CType.ComptimeInt));
@@ -498,9 +507,9 @@ internal sealed partial class ZigLowering
                     anytypeSeeds.Add((g.Params[i].Name, tupleArg.type));
                     break;
                 case ParamKind.AnyType:
-                    anytypeSeeds.Add((g.Params[i].Name, argScope.InferArgType(argItems[i])));
+                    anytypeSeeds.Add((g.Params[i].Name, argScope.InferArgType(argItems[i], Read(argItems[i]))));
                     // The argument's declared width, where its value carries one (road-to-zig-std G3).
-                    if (argScope.DeclaredBitsOfArgument(argItems[i]) is { } argBits) { anytypeBits[g.Params[i].Name] = argBits; }
+                    if (argScope.DeclaredBitsOfArgument(argItems[i], Read(argItems[i])) is { } argBits) { anytypeBits[g.Params[i].Name] = argBits; }
                     // A tuple literal's per-element widths (std.fmt's `.{42}`: `@field(args, "0")` is an `int`, 32 bits).
                     if (argScope.TupleLiteralElemBits(argItems[i]) is { } tupleBits) { anytypeTupleBits[g.Params[i].Name] = tupleBits; }
                     // A pointer argument's spelled size class (task #119: std.Random.init's `pointer: anytype`).
@@ -873,7 +882,7 @@ internal sealed partial class ZigLowering
         // The runtime arguments are the CALLER's expressions — lowered (in BuildCall) in the restored
         // caller type env, coercing to the instance's now-concrete parameter types. An `anytype`
         // argument is among them (a runtime slot), coerced to its inferred parameter type.
-        return (instanceSym, runtimeArgItems);
+        return new ResolvedCall(instanceSym, runtimeArgItems, read);
     }
 
     /// <summary>True for a byte slice or byte array type (<c>[]const u8</c>, <c>[N]u8</c>) — the declared
@@ -912,15 +921,14 @@ internal sealed partial class ZigLowering
     /// fails loudly instead of sharing an instance (see <see cref="MangleComptimeString"/>).</summary>
     private readonly Dictionary<string, string> _stringInstanceKeys = new(System.StringComparer.Ordinal);
 
-    /// <summary>Infer an <c>anytype</c> argument's type at a call site (wall-plan W5) — Zig's
-    /// <c>@TypeOf(actual arg)</c>. Lowers the argument expression into a THROWAWAY hoist buffer (like
-    /// <see cref="TypeOfBuiltin"/>) purely to read its synthesized <see cref="CType"/>; the real
-    /// argument is lowered AGAIN in <see cref="BuildCall"/> for the runtime call, so any side effect is
-    /// emitted exactly once (the inference lowering here is discarded).</summary>
-    private CType InferArgType(Item argItem)
+    /// <summary>Infer an <c>anytype</c> argument's type at a call site (wall-plan W5): Zig's
+    /// <c>@TypeOf(actual arg)</c>, the synthesized <see cref="CType"/> of <paramref name="read"/>, the
+    /// argument lowered ahead of the call. The call takes that lowering or makes its own
+    /// (<see cref="LowerArgument"/>), never both, so any side effect is emitted exactly once.</summary>
+    private CType InferArgType(Item argItem, ReadArgument read)
     {
-        using var _ = EnterThrowawayHoist();   // the inference lowering is discarded
-        var lowered = LowerExpr(argItem);
+        read.Failure?.Throw();
+        var lowered = read.Value ?? throw new System.InvalidOperationException("an argument read ahead has neither a value nor a failure");
         // An arithmetic argument is its operands' peer type (`f / 25` over a `comptime f: u11` is a `u11`, task #163), which C's
         // promotion widened to `int` in the lowered expression.
         var type = (PeerTypeOfValue(argItem) ?? lowered.Type
@@ -937,14 +945,13 @@ internal sealed partial class ZigLowering
     private readonly HashSet<Symbol> _comptimeIntLocals = new();
 
     /// <summary>The comptime_int VALUE of an <c>anytype</c> argument (a literal, an untyped const, or a
-    /// comptime_int-typed expression) at full 128-bit width, or null for any other argument.</summary>
-    private System.Int128? ComptimeIntAnytypeArg(Item argItem)
+    /// comptime_int-typed expression) at full 128-bit width, or null for any other argument.
+    /// <paramref name="read"/> is the argument lowered ahead of the call.</summary>
+    private System.Int128? ComptimeIntAnytypeArg(Item argItem, ReadArgument read)
     {
-        if (argItem.Content is Zig.Grouped g) { return ComptimeIntAnytypeArg(g.Arg1); }
-        using var _ = EnterThrowawayHoist();
-        CExpr lowered;
-        try { lowered = LowerExpr(argItem); }
-        catch (IrUnsupportedException) { return null; }
+        while (argItem.Content is Zig.Grouped g) { argItem = g.Arg1; }
+        if (read.Value is not { } lowered) { return null; }
+        while (lowered is Paren p) { lowered = p.Inner; }
         var untypedConst = argItem.Content is Zig.Ident { Arg0: var constTok } && _symbols.Resolve(Tok(constTok)) is { } constSym
                            && _comptimeIntLocals.Contains(constSym);
         if (argItem.Content is not Zig.IntLit && !untypedConst && lowered.Type?.Unqualified is not CType.Prim { IsComptimeInt: true })
