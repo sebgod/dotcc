@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 
 namespace DotCC.Ir;
@@ -649,6 +650,79 @@ internal static class StmtTree
         DeferGuard dg => [dg.Body, dg.Cleanup],
         _ => [],
     };
+
+    /// <summary>Visit every expression in <paramref name="s"/>, nested ones included: the wat
+    /// backend's frame layout looks ahead at a function's calls with it, and GotoScopeNormalizer
+    /// asks which locals a statement names. An <see cref="ArrayDecl.CountExpr"/> is not visited.
+    /// <paramref name="unknown"/> is called for a node the walk does not look into (the Zig-only
+    /// ones, a backend's own statements), which may hold anything.</summary>
+    internal static void ForEachExpr(CStmt s, Action<CExpr> visit, Action? unknown = null)
+    {
+        void E(CExpr? e) => VisitExpr(e, visit, unknown);
+        void Init(CExpr? init)
+        {
+            if (init is DefaultLit) { return; }
+            if (init is StructInit si) { foreach (var m in si.Members) { Init(m.Value); } }
+            else if (init is ArrayValue av) { foreach (var x in av.Elems) { Init(x); } }
+            else { E(init); }
+        }
+        void S(CStmt? st)
+        {
+            switch (st)
+            {
+                case null: break;
+                case Block b: foreach (var x in b.Stmts) { S(x); } break;
+                case Seq q: foreach (var x in q.Stmts) { S(x); } break;
+                // A declaration's own brace initializer is stored into the declared object's slot,
+                // so only what is inside it is looked at.
+                case DeclStmt d: foreach (var ld in d.Decls) { Init(ld.Init); } break;
+                case ArrayDecl ad: if (ad.Inits is { } inits) { foreach (var x in inits) { Init(x); } } break;
+                case ExprStmt es: E(es.Expr); break;
+                case If i: E(i.Cond); S(i.Then); S(i.Else); break;
+                case While w: E(w.Cond); S(w.Body); break;
+                case DoWhile dw: S(dw.Body); E(dw.Cond); break;
+                case For f: S(f.Init); E(f.Cond); E(f.Post); S(f.Body); break;
+                case Return r: E(r.Value); break;
+                case Switch sw: E(sw.Subject); foreach (var sec in sw.Sections) { foreach (var x in sec.Body) { S(x); } } break;
+                case Labeled lab: S(lab.Body); break;
+                case CaseLabelStmt cl: S(cl.Body); break;
+                case SetjmpGuard sj: E(sj.Env); S(sj.TryBody); S(sj.CatchBody); break;
+                case SetjmpCapture sc: E(sc.Env); E(sc.Target); S(sc.Body); break;
+                case Break or Continue or Goto or FallthroughMarker: break;
+                default: unknown?.Invoke(); break;
+            }
+        }
+        S(s);
+    }
+
+    /// <summary>Visit <paramref name="e"/> and every expression nested in it (but not the
+    /// statements around it): the expression half of <see cref="ForEachExpr"/>.</summary>
+    internal static void VisitExpr(CExpr? e, Action<CExpr> visit, Action? unknown = null)
+    {
+        if (e is null) { return; }
+        visit(e);
+        switch (e)
+        {
+            case Paren p: VisitExpr(p.Inner, visit, unknown); break;
+            case Unary u: VisitExpr(u.Operand, visit, unknown); break;
+            case Binary b: VisitExpr(b.Left, visit, unknown); VisitExpr(b.Right, visit, unknown); break;
+            case Assign a: VisitExpr(a.Target, visit, unknown); VisitExpr(a.Value, visit, unknown); break;
+            case Cast c: VisitExpr(c.Operand, visit, unknown); break;
+            case CondExpr ce: VisitExpr(ce.Cond, visit, unknown); VisitExpr(ce.Then, visit, unknown); VisitExpr(ce.Else, visit, unknown); break;
+            case Index ix: VisitExpr(ix.Base, visit, unknown); VisitExpr(ix.Idx, visit, unknown); break;
+            case Member m: VisitExpr(m.Base, visit, unknown); break;
+            case Call c: foreach (var a in c.Args) { VisitExpr(a, visit, unknown); } break;
+            case IndirectCall ic: VisitExpr(ic.Callee, visit, unknown); foreach (var a in ic.Args) { VisitExpr(a, visit, unknown); } break;
+            case CommaOp co: foreach (var a in co.Items) { VisitExpr(a, visit, unknown); } break;
+            case CommaSeq cs: foreach (var a in cs.Items) { VisitExpr(a, visit, unknown); } break;
+            case StructInit si: foreach (var m in si.Members) { VisitExpr(m.Value, visit, unknown); } break;
+            case ArrayValue av: foreach (var x in av.Elems) { VisitExpr(x, visit, unknown); } break;
+            case VaArgGet va: VisitExpr(va.Ap, visit, unknown); break;
+            case LitInt or LitBool or LitFloat or LitStr or LitU16Str or LitU32Str or VarRef or EnumConstRef
+                or SizeOfExpr or OffsetOf or DefaultLit or NullPtr or NameRef or StackNew: break;
+            default: unknown?.Invoke(); break;
+        }
+    }
 }
 
 // ---- declarations / translation unit ------------------------------------

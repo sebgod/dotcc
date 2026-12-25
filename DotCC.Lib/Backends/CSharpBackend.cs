@@ -1335,7 +1335,10 @@ internal sealed partial class CSharpBackend
     /// the labeled tail is HOISTED out of the switch into the enclosing block — a
     /// plain <c>goto L</c> then reaches it from anywhere — guarded by a skip-goto so
     /// normal switch exit doesn't fall into it.</item>
-    /// </list></summary>
+    /// </list>
+    /// What moves out is <see cref="GotoScopeNormalizer.MovesOutOfSwitch"/>'s answer. The normalizer has
+    /// already taken out of the switch every label these two cannot serve: one a goto in a nested switch
+    /// cannot see, and one whose moved tail would not compile outside.</summary>
     private void RenderSwitch(StringBuilder sb, Switch sw, int ind, string pad)
     {
         // C's switch is int-semantic. An enum subject / enumerator case label decays
@@ -1348,20 +1351,13 @@ internal sealed partial class CSharpBackend
         // EFFECTIVE statement list (the block's contents when it's a lone block, else
         // the body itself) — see-through unwrap for analysis + hoisting, while the
         // braces are restored in rendering to keep the case's block scope.
-        IReadOnlyList<CStmt> Eff(SwitchSection s) =>
-            s.Body is [Block b] ? b.Stmts : s.Body;
+        IReadOnlyList<CStmt> Eff(SwitchSection s) => GotoScopeNormalizer.Effective(s);
 
-        // Per-section TOP-LEVEL labels (the granularity we can hoist / `goto case`),
-        // plus the case-value a section-start label maps to.
-        var labelSection = new Dictionary<string, int>(StringComparer.Ordinal);
+        // The case-value a section-start label maps to.
         var startLabel = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var si = 0; si < sw.Sections.Count; si++)
         {
             var eff = Eff(sw.Sections[si]);
-            for (var p = 0; p < eff.Count; p++)
-            {
-                if (eff[p] is Labeled l) { labelSection[l.Name] = si; }
-            }
             if (eff.Count > 0 && eff[0] is Labeled lb0)
             {
                 var first = sw.Sections[si].Labels[0];
@@ -1369,18 +1365,9 @@ internal sealed partial class CSharpBackend
             }
         }
 
-        // A non-start label targeted from a DIFFERENT section must be hoisted.
-        var hoist = new HashSet<string>(StringComparer.Ordinal);
-        for (var si = 0; si < sw.Sections.Count; si++)
-        {
-            foreach (var tgt in GotoTargets(sw.Sections[si].Body))
-            {
-                if (labelSection.TryGetValue(tgt, out var ds) && ds != si && !startLabel.ContainsKey(tgt))
-                {
-                    hoist.Add(tgt);
-                }
-            }
-        }
+        // What leaves the switch: the shared handlers, and the sections they fall into.
+        var moves = GotoScopeNormalizer.MovesOutOfSwitch(sw);
+        var relocWhole = moves.Whole;
 
         var saved = _gotoCaseMap;
         _gotoCaseMap = startLabel.Count > 0 ? startLabel : null;
@@ -1389,43 +1376,10 @@ internal sealed partial class CSharpBackend
         var savedBreak = _breakAsGoto;
         _breakAsGoto = null;
 
-        // First index of a hoisted shared-handler label in a section's body (or -1).
-        int FirstHoistCut(IReadOnlyList<CStmt> e)
-        {
-            for (var p = 0; p < e.Count; p++)
-            {
-                if (e[p] is Labeled lp && hoist.Contains(lp.Name)) { return p; }
-            }
-            return -1;
-        }
-
-        // A hoisted tail that doesn't END control flow falls THROUGH (in C) into the
-        // next case. C# forbids falling from the out-of-switch hoisted region back
-        // into a case, so the successor section(s) — up to and including the first
-        // that ends control flow — are relocated WHOLESALE into the post-switch region
-        // right after the tail, their in-switch case redirected to a `goto`. (Lua's
-        // shared handlers all terminate, so this is inert there; chibi's
-        // `call_error_handler:` falls through into `case SEXP_OP_RAISE` — without this
-        // the raise/error-handler logic is skipped and the VM runs on corrupt.)
-        var relocWhole = new HashSet<int>();
-        for (var si = 0; si < sw.Sections.Count; si++)
-        {
-            var cut0 = FirstHoistCut(Eff(sw.Sections[si]));
-            if (cut0 < 0) { continue; }
-            var tail0 = Eff(sw.Sections[si]).Skip(cut0).ToList();
-            if (tail0.Count > 0 && Terminates(tail0[^1])) { continue; }
-            for (var t = si + 1; t < sw.Sections.Count; t++)
-            {
-                if (!relocWhole.Add(t)) { break; }
-                var te = Eff(sw.Sections[t]);
-                if (te.Count > 0 && Terminates(te[^1])) { break; }
-            }
-        }
-
         // The post-switch region is non-empty exactly when some label is hoisted (a
         // hoisted label lives in some section, so that section gets a cut). Allocate
         // the skip-target id only then, so non-hoisting switches keep stable output.
-        var pastId = hoist.Count > 0 ? _switchPastSeq++ : -1;
+        var pastId = moves.Cuts.Count > 0 ? _switchPastSeq++ : -1;
         var past = $"__sw_past_{pastId}";
         string RelocLabel(int s) => $"__sw_reloc_{pastId}_{s}";
 
@@ -1463,7 +1417,7 @@ internal sealed partial class CSharpBackend
             // Split the section at the first hoisted shared-handler label: the head
             // renders in place + a `goto L` to reach the handler; the tail (label +
             // the rest of the section) moves out after the switch.
-            var cut = FirstHoistCut(eff);
+            var cut = moves.Cuts.GetValueOrDefault(si, -1);
             var head = cut < 0 ? eff : eff.Take(cut).ToList();
             // Body indent: one deeper inside the restored braces.
             var bodyInd = wrapped ? inner + 2 : inner + 1;
@@ -1523,31 +1477,6 @@ internal sealed partial class CSharpBackend
         _breakAsGoto = savedBreak;
     }
 
-    /// <summary>All <c>goto</c> targets reachable within a section body, descending
-    /// through ordinary nested statements but NOT into a nested <c>switch</c> (whose
-    /// labels belong to its own scope).</summary>
-    private static IEnumerable<string> GotoTargets(IReadOnlyList<CStmt> body)
-    {
-        var acc = new List<string>();
-        foreach (var s in body) { CollectGotos(s, acc); }
-        return acc;
-    }
-
-    private static void CollectGotos(CStmt s, List<string> acc)
-    {
-        switch (s)
-        {
-            case Goto g: acc.Add(g.Label); break;
-            case Labeled l: CollectGotos(l.Body, acc); break;
-            case Block b: foreach (var x in b.Stmts) { CollectGotos(x, acc); } break;
-            case If f: CollectGotos(f.Then, acc); if (f.Else is { } e) { CollectGotos(e, acc); } break;
-            case While w: CollectGotos(w.Body, acc); break;
-            case DoWhile d: CollectGotos(d.Body, acc); break;
-            case For fr: CollectGotos(fr.Body, acc); break;
-            default: break;   // Switch: a goto inside it targets its own labels
-        }
-    }
-
     // Render a sub-statement of if/while/for: a block keeps the parent indent; a
     // single statement indents one level. If that statement HOISTED comma side
     // effects (emitting preceding statements), it's wrapped in a block so they don't
@@ -1579,7 +1508,7 @@ internal sealed partial class CSharpBackend
 
     /// <summary>True when a statement provably ends control flow at its end, so a
     /// switch section ending in it needs no synthetic fall-through jump.</summary>
-    private static bool Terminates(CStmt s) => s switch
+    internal static bool Terminates(CStmt s) => s switch
     {
         Break or Continue or Return or Goto or ZigErrorThrow => true,
         // `unreachable()` (C23) lowers to a `throw` (see the ExprStmt emit), so a

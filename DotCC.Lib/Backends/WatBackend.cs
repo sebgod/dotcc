@@ -146,7 +146,7 @@ internal sealed partial class WatBackend
         {
             foreach (var s in fn.Body.Stmts)
             {
-                ForEachExpr(s, e => found |= e is Call c && ThreadPrimitives.Contains(c.Callee) && !_defined.Contains(c.Callee));
+                StmtTree.ForEachExpr(s, e => found |= e is Call c && ThreadPrimitives.Contains(c.Callee) && !_defined.Contains(c.Callee));
             }
         }
         return found;
@@ -871,7 +871,7 @@ internal sealed partial class WatBackend
         // each aggregate argument (the callee may change its parameter) and the result's.
         foreach (var s in fn.Body.Stmts)
         {
-            ForEachExpr(s, e =>
+            StmtTree.ForEachExpr(s, e =>
             {
                 int PlaceTemp(CType t)
                 {
@@ -1676,72 +1676,6 @@ internal sealed partial class WatBackend
         }
         EmitExpr(value);
         EmitConvert(value.Type, _currentRet);
-    }
-
-    /// <summary>Visit every expression in <paramref name="s"/>, nested ones included, for the
-    /// frame layout's look ahead at a function's calls (see <see cref="_callTemps"/>). A node it
-    /// does not look into is one the backend refuses anyway.</summary>
-    private static void ForEachExpr(CStmt s, Action<CExpr> visit)
-    {
-        void E(CExpr? e) => VisitExpr(e, visit);
-        void Init(CExpr? init)
-        {
-            if (init is DefaultLit) { return; }
-            if (init is StructInit si) { foreach (var m in si.Members) { Init(m.Value); } }
-            else if (init is ArrayValue av) { foreach (var x in av.Elems) { Init(x); } }
-            else { E(init); }
-        }
-        void S(CStmt? st)
-        {
-            switch (st)
-            {
-                case null: break;
-                case Block b: foreach (var x in b.Stmts) { S(x); } break;
-                case Seq q: foreach (var x in q.Stmts) { S(x); } break;
-                // A declaration's own brace initializer is stored into the declared object's slot,
-                // so only what is inside it is looked at.
-                case DeclStmt d: foreach (var ld in d.Decls) { Init(ld.Init); } break;
-                case ArrayDecl ad: if (ad.Inits is { } inits) { foreach (var x in inits) { Init(x); } } break;
-                case ExprStmt es: E(es.Expr); break;
-                case If i: E(i.Cond); S(i.Then); S(i.Else); break;
-                case While w: E(w.Cond); S(w.Body); break;
-                case DoWhile dw: S(dw.Body); E(dw.Cond); break;
-                case For f: S(f.Init); E(f.Cond); E(f.Post); S(f.Body); break;
-                case Return r: E(r.Value); break;
-                case Switch sw: E(sw.Subject); foreach (var sec in sw.Sections) { foreach (var x in sec.Body) { S(x); } } break;
-                case Labeled lab: S(lab.Body); break;
-                case CaseLabelStmt cl: S(cl.Body); break;
-                case SetjmpGuard sj: E(sj.Env); S(sj.TryBody); S(sj.CatchBody); break;
-                case SetjmpCapture sc: E(sc.Env); E(sc.Target); S(sc.Body); break;
-            }
-        }
-        S(s);
-    }
-
-    /// <summary>Visit <paramref name="e"/> and every expression nested in it (but not the
-    /// statements around it): the expression half of <see cref="ForEachExpr"/>.</summary>
-    private static void VisitExpr(CExpr? e, Action<CExpr> visit)
-    {
-        if (e is null) { return; }
-        visit(e);
-        switch (e)
-        {
-            case Paren p: VisitExpr(p.Inner, visit); break;
-            case Unary u: VisitExpr(u.Operand, visit); break;
-            case Binary b: VisitExpr(b.Left, visit); VisitExpr(b.Right, visit); break;
-            case Assign a: VisitExpr(a.Target, visit); VisitExpr(a.Value, visit); break;
-            case Cast c: VisitExpr(c.Operand, visit); break;
-            case CondExpr ce: VisitExpr(ce.Cond, visit); VisitExpr(ce.Then, visit); VisitExpr(ce.Else, visit); break;
-            case Index ix: VisitExpr(ix.Base, visit); VisitExpr(ix.Idx, visit); break;
-            case Member m: VisitExpr(m.Base, visit); break;
-            case Call c: foreach (var a in c.Args) { VisitExpr(a, visit); } break;
-            case IndirectCall ic: VisitExpr(ic.Callee, visit); foreach (var a in ic.Args) { VisitExpr(a, visit); } break;
-            case CommaOp co: foreach (var a in co.Items) { VisitExpr(a, visit); } break;
-            case CommaSeq cs: foreach (var a in cs.Items) { VisitExpr(a, visit); } break;
-            case StructInit si: foreach (var m in si.Members) { VisitExpr(m.Value, visit); } break;
-            case ArrayValue av: foreach (var x in av.Elems) { VisitExpr(x, visit); } break;
-            case VaArgGet va: VisitExpr(va.Ap, visit); break;
-        }
     }
 
     /// <summary>The wasm instruction a <c>&lt;math.h&gt;</c> function is, exactly, with its
