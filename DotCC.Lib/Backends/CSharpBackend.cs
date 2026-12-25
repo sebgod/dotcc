@@ -2683,6 +2683,12 @@ internal sealed partial class CSharpBackend
                 var elem = Cs(abr.Element.Unqualified);
                 return ($"ZigAlloc.CopyArrayResult<{elem}>({Expr(abr.Source)}, {abr.Count})", PPostfix);
             }
+            // An array of pointers the runtime has no slice of (function pointers, `*anyopaque`, a pointer to a pointer; C#
+            // takes none as a type argument, CS0306) is copied as the pointer-sized words it is.
+            case ZigMemCall { Method: "CopyForwards", Args: [SliceNew to, SliceNew from] } words
+                when words.Element.IsPointerLowered && CSharpTarget.PtrSliceTarget(words.Element.Unqualified) is null:
+                return ($"ZigMem.CopyForwards<nint>(new Slice<nint>((nint*){Sub(to.Ptr, PUnary)}, {Coerced(to.Len, CType.ULong)}), "
+                    + $"new ConstSlice<nint>((nint*){Sub(from.Ptr, PUnary)}, {Coerced(from.Len, CType.ULong)}))", PPostfix);
             // A curated `std.mem` helper / `@memcpy` / `@memset` → `ZigMem.{Method}<{elem}>(args)`.
             // The frontend fixes the method + element type + args; the backend supplies the C# element
             // name and renders the args (slice fat pointers, a value, or a sentinel pointer).

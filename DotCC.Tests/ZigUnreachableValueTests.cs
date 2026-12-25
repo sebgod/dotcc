@@ -135,6 +135,11 @@ public sealed class ZigUnreachableValueTests
         => Should.Throw<IrUnsupportedException>(() => EmitZig("pub fn main() u8 { const y: [3]u8 = .{ 1, 2, 3 }; const x: [3:0]u8 = y; return x[0]; }\n"));
 
     [Fact]
+    public void An_array_of_function_pointers_is_copied_as_words()
+        => EmitZig("fn f() u8 { return 1; }\npub fn main() u8 { const u = [_]*const fn () u8{&f}; var t = blk: { break :blk u; }; _ = &t; const h = t[0]; return h(); }\n")
+            .ShouldContain("ZigMem.CopyForwards<nint>(new Slice<nint>((nint*)t, ");
+
+    [Fact]
     public void A_store_through_a_string_literal_is_refused()
         => Should.Throw<CompileException>(() => EmitZig("pub fn main() u8 { const s = \"abc\"; var k: usize = 0; _ = &k; s.*[k] = 'x'; return s[k]; }\n"));
 }
