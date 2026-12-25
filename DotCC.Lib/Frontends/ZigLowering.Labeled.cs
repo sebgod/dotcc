@@ -149,6 +149,7 @@ internal sealed partial class ZigLowering
             ?? throw new IrUnsupportedException(
                 $"`break :{label}` has no enclosing labeled block ':{label}'");
         var value = target.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
+        if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
         target.Meet(value.Type, IsUntypedNumber(valueItem, value));
         var resultType = target.ResultType ?? value.Type;
         var tref = new VarRef(target.Temp) { Type = resultType, IsLValue = true };

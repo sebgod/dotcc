@@ -2053,6 +2053,8 @@ internal sealed partial class ZigLowering
             default:
             {
                 var lowered = LowerExpr(expr);
+                // An `unreachable` is no value to coerce: it stands as it is at any sink (a slice, an optional, an error union).
+                if (IsUnreachableCallExpr(lowered)) { return lowered; }
                 RejectIntegerNarrowing(expr, sink, lowered);
                 // An array, a pointer to one, or a slice at a SIMD-vector sink is loaded (T5).
                 if (sink?.Unqualified is CType.Vector vectorSink && TryCoerceToVector(lowered, vectorSink) is { } loaded)
@@ -2155,8 +2157,14 @@ internal sealed partial class ZigLowering
     private static CExpr? RetypeFloatOperand(CExpr e, CType type, IReadOnlyDictionary<Symbol, CExpr>? floatConsts)
         => e is LitInt ? e : RetypeFloatLiteralTree(e, type, floatConsts);
 
-    /// <summary>True for a lowered <c>unreachable</c> (the void call the backend renders as a throw).</summary>
-    private static bool IsUnreachableCallExpr(CExpr e) => e is Call { Callee: "__dotcc_unreachable" };
+    /// <summary>True for a lowered <c>unreachable</c> (the void call the backend renders as a throw), parenthesized or
+    /// not, as the backend's own test sees it.</summary>
+    private static bool IsUnreachableCallExpr(CExpr e) => e switch
+    {
+        Paren p => IsUnreachableCallExpr(p.Inner),
+        Call { Callee: "__dotcc_unreachable" } => true,
+        _ => false,
+    };
 
     /// <summary>A zig float math builtin over <paramref name="operand"/> (an f64, f32 or f128): the matching System.Math /
     /// System.MathF call at the operand's type (the runtime's <c>Float128</c> for an f128, task #214), or ZigMath's where

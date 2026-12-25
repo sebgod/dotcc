@@ -1,0 +1,62 @@
+#nullable enable
+
+using System;
+using System.Diagnostics;
+using System.IO;
+using Shouldly;
+using Xunit;
+
+namespace DotCC.FunctionalTests;
+
+/// <summary>
+/// End-to-end runs of zig <c>unreachable</c> standing where a value may (GH #480): after <c>orelse</c>, in an arm of a
+/// value <c>if</c> / <c>switch</c> / <c>catch</c>, as a value loop's <c>else</c>, at a slice sink and as a call argument.
+/// The emitted program is compiled and run in-process (<see cref="FixtureRunner"/>), so no zig is needed; the emit pins
+/// alone do not prove that the C# compiles. Every program returns 42, as zig does (the same programs are the
+/// <c>unreachable_value_*</c> rows of <see cref="ZigOracleTests"/>).
+/// </summary>
+public class ZigOptionalRunTests
+{
+    private static (string stdout, int exit) Run(string source, bool onThisThread = false)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dotcc-zigopt-{Guid.NewGuid():N}.zig");
+        File.WriteAllText(path, source);
+        try
+        {
+            var cs = Compiler.EmitCSharp(new[] { path }, emit: EmitMode.File);
+            if (onThisThread)
+            {
+                // The program runs `main` on a thread of its own, where a trap ends the process (as a zig panic does),
+                // so a test that expects one runs the entry on the calling thread.
+                cs.ShouldContain("__dotccThread.Start();");
+                cs = cs.Replace("__dotccThread.Start();", "__DotCcEntry();").Replace("__dotccThread.Join();", "");
+            }
+            return FixtureRunner.CompileAndRunCapturingExit(cs, Array.Empty<string>());
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [MemberData(nameof(ZigUnreachableValuePrograms.All), MemberType = typeof(ZigUnreachableValuePrograms))]
+    public void A_program_with_unreachable_as_a_value_returns_42(string name, string source)
+    {
+        name.ShouldNotBeNullOrEmpty();
+        Run(source).exit.ShouldBe(42);
+    }
+
+    [Fact]
+    public void Orelse_unreachable_over_null_throws()
+    {
+        Should.Throw<UnreachableException>(() => Run(
+            "fn o() ?u8 { return null; }\n" +
+            "pub fn main() u8 { return o() orelse unreachable; }\n", onThisThread: true));
+    }
+
+    [Fact]
+    public void An_unreachable_call_argument_that_is_reached_throws()
+    {
+        Should.Throw<UnreachableException>(() => Run(
+            "fn twice(x: u8) u8 { return x * 2; }\n" +
+            "pub fn main() u8 { var k: u8 = 0; _ = &k; if (k == 0) return twice(unreachable); return 1; }\n", onThisThread: true));
+    }
+}

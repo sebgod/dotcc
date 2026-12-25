@@ -1,0 +1,111 @@
+#nullable enable
+
+using System;
+using System.IO;
+using Shouldly;
+using Xunit;
+
+namespace DotCC.Tests;
+
+/// <summary>
+/// Emit pins for zig <c>unreachable</c> standing where a value may (GH #480), one per shape: after <c>orelse</c>, in an
+/// arm of a value <c>if</c> / <c>switch</c> / <c>catch</c>, as a value loop's <c>else</c>, at a slice sink and as a call
+/// argument. The backend writes the trap as a C# throw (statement or throw expression), or, where C# takes no throw
+/// expression, as a typed conditional; no temp is ever assigned it. That the emitted C# compiles and runs is
+/// <c>ZigOptionalRunTests</c>' job.
+/// </summary>
+[Collection("ZigFrontend")]
+public sealed class ZigUnreachableValueTests
+{
+    private const string Throw = "throw new System.Diagnostics.UnreachableException(\"unreachable() reached\")";
+
+    private const string Prelude = """
+        const C = enum { red, green };
+        const S = struct { v: u8 };
+        const U = union(enum) { a: u8, b: void };
+        const P = struct { x: u8, y: u8 };
+        fn o(x: u8) ?u8 { return x; }
+        fn o5(x: u5) ?u5 { return x; }
+        fn of(x: f32) ?f32 { return x; }
+        fn ob(x: bool) ?bool { return x; }
+        fn oc(x: C) ?C { return x; }
+        fn os(x: u8) ?S { return .{ .v = x }; }
+        fn ou(x: u8) ?U { return .{ .a = x }; }
+        fn ot(x: u8) ?struct { u8, u8 } { return .{ x, x }; }
+        fn str(x: u8) ?[]const u8 { return if (x == 0) null else "abc"; }
+        fn id(comptime T: type, x: T) ?T { return x; }
+        fn dbl(x: u8) u8 { return x * 2; }
+        fn e(x: u8) !u8 { if (x == 9) return error.N; return x; }
+        fn es(x: u8) ![]const u8 { if (x == 9) return error.N; return "abcd"; }
+
+        """;
+
+    /// <summary>The user part of the program <paramref name="body"/> emits (the runtime block, which names the helper,
+    /// left out), asserting that no temp and no expression holds the bare call.</summary>
+    private static string EmitZig(string body)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dotcc-zigunr-{Guid.NewGuid():N}.zig");
+        File.WriteAllText(path, Prelude + body);
+        try
+        {
+            var cs = Compiler.EmitCSharp(new[] { path });
+            var user = cs[..cs.IndexOf("class Libc", StringComparison.Ordinal)];
+            user.ShouldNotContain("?? __dotcc_unreachable()");
+            user.ShouldNotContain("= __dotcc_unreachable()");
+            user.ShouldNotContain("(__dotcc_unreachable())");
+            return user;
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("const a = o(1) orelse unreachable; return a;")]
+    [InlineData("const a = o5(1) orelse unreachable; return a;")]
+    [InlineData("const a = of(1.5) orelse unreachable; return @intFromFloat(a);")]
+    [InlineData("const a = ob(true) orelse unreachable; return @intFromBool(a);")]
+    [InlineData("const a = oc(.red) orelse unreachable; return @intFromEnum(a);")]
+    [InlineData("return (os(1) orelse unreachable).v;")]
+    [InlineData("return switch (ou(1) orelse unreachable) { .a => |q| q, .b => 0 };")]
+    [InlineData("const a, const b = ot(1) orelse unreachable; return a + b;")]
+    [InlineData("const s = str(1) orelse unreachable; return @intCast(s.len);")]
+    [InlineData("return id(u8, 7) orelse unreachable;")]
+    [InlineData("return dbl(o(1) orelse unreachable);")]
+    [InlineData("const p = P{ .x = o(1) orelse unreachable, .y = 2 }; return p.x;")]
+    [InlineData("var a: u8 = 0; a = o(1) orelse unreachable; a += o(1) orelse unreachable; return a;")]
+    [InlineData("_ = o(1) orelse unreachable; return 0;")]
+    [InlineData("var w: u8 = 3; while (o(w) orelse unreachable > 0) w -= 1; return w;")]
+    [InlineData("return o(1) orelse (unreachable);")]
+    [InlineData("return o(0) orelse (o(1) orelse unreachable);")]
+    public void Orelse_unreachable_throws_on_the_right_of_the_coalesce(string main)
+        => EmitZig($"pub fn main() u8 {{ {main} }}\n").ShouldContain("?? " + Throw);
+
+    [Theory]
+    [InlineData("return if (o(1)) |x| x else unreachable;")]
+    [InlineData("return if (o(1)) |_| unreachable else 2;")]
+    [InlineData("return if (e(1)) |x| x else |_| unreachable;")]
+    [InlineData("return if (e(1)) |_| unreachable else |_| 2;")]
+    [InlineData("const c: u8 = if (o(1)) |x| x else unreachable; return c;")]
+    [InlineData("const s: []const u8 = if (o(1)) |_| \"ab\" else unreachable; return @intCast(s.len);")]
+    public void A_capture_if_arm_traps_as_a_statement(string main)
+        => EmitZig($"pub fn main() u8 {{ {main} }}\n").ShouldContain(Throw + ";");
+
+    [Theory]
+    [InlineData("var k: u8 = 1; _ = &k; const s: []const u8 = if (k == 1) \"ab\" else unreachable; return @intCast(s.len);")]
+    [InlineData("var k: u8 = 1; _ = &k; const s: []const u8 = switch (k) { 1 => \"ab\", else => unreachable }; return @intCast(s.len);")]
+    [InlineData("const s: []const u8 = es(1) catch unreachable; return @intCast(s.len);")]
+    [InlineData("const s: []const u8 = str(1) orelse unreachable; return @intCast(s.len);")]
+    public void A_slice_sink_takes_the_trap_as_it_is(string main)
+        => EmitZig($"pub fn main() u8 {{ {main} }}\n").ShouldContain(Throw);
+
+    [Theory]
+    [InlineData("const arr = [_]u8{ 1, 2 }; const g = for (arr) |x| { if (x == 2) break x; } else unreachable; return g;")]
+    [InlineData("var i: u8 = 0; const h = while (i < 9) : (i += 1) { if (i == 5) break i; } else unreachable; return h;")]
+    public void A_value_loops_else_traps_as_a_statement(string main)
+        => EmitZig($"pub fn main() u8 {{ {main} }}\n").ShouldContain(Throw + ";");
+
+    [Theory]
+    [InlineData("var k: u8 = 1; _ = &k; if (k == 0) return dbl(unreachable); return 0;")]
+    [InlineData("var k: u8 = 1; _ = &k; const f: *const fn (u8) u8 = &dbl; if (k == 0) return f(unreachable); return 0;")]
+    public void An_unreachable_call_argument_is_a_typed_conditional(string main)
+        => EmitZig($"pub fn main() u8 {{ {main} }}\n").ShouldContain($"(true ? {Throw} : default(byte))");
+}

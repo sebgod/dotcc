@@ -213,7 +213,8 @@ internal sealed partial class ZigLowering
         // The `else` value supplies the result on NORMAL completion. A `break v` jumped to `endLabel`,
         // skipping this. A `break` may have fixed the type that a literal here takes.
         var elseVal = target.Hint is { } sk ? LowerExprSink(elseItem, sk) : LowerExpr(elseItem);
-        target.Meet(elseVal.Type, IsUntypedNumber(elseItem, elseVal));
+        // An `else unreachable` supplies no type: the `break`s do.
+        if (!IsUnreachableCallExpr(elseVal)) { target.Meet(elseVal.Type, IsUntypedNumber(elseItem, elseVal)); }
         if (target.IsUntyped) { _untypedTemps.Add(temp); }
         var resultType = target.ResultType ?? elseVal.Type;
         temp.Type = resultType;
@@ -222,7 +223,7 @@ internal sealed partial class ZigLowering
         {
             new DeclStmt(new List<LocalDecl> { new(temp, new DefaultLit { Type = resultType }) }),
             loop,
-            new ExprStmt(new Assign(null, LvRef(target), elseVal) { Type = resultType }),
+            FillFromArm(LvRef(target), elseVal, resultType),
         };
         if (target.BreakUsed) { stmts.Add(new Labeled(endLabel, new Block(new List<CStmt>()))); }
         stmts.Add(consume(temp));
@@ -246,6 +247,7 @@ internal sealed partial class ZigLowering
     private CStmt BuildLoopBreakValue(LoopValueTarget target, Item valueItem)
     {
         var value = target.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
+        if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
         target.Meet(value.Type, IsUntypedNumber(valueItem, value));
         target.BreakUsed = true;
         return new Block(new List<CStmt>
@@ -261,9 +263,6 @@ internal sealed partial class ZigLowering
     /// The first branch lowered fixes <see cref="SuppliedValue.ResultType"/>.</summary>
     private CStmt FillValueTemp(Item valueItem, ValueTempTarget rt)
     {
-        // An `unreachable` prong (`error.CodepointTooLarge => unreachable` in std.unicode's utf16LeToUtf8Impl, task #188) has
-        // no value to store: it is the trap, as a statement. (Assigned, its `void` call was CS0029.)
-        if (IsUnreachableItem(valueItem)) { return new ExprStmt(LowerExpr(valueItem)); }
         // A value loop (`=> for (…) |m| { … break .other; } else .tuple,`, std's zig/Ast/Render.zig) fills its own temp.
         if (valueItem.Content is Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr)
         {
@@ -282,8 +281,10 @@ internal sealed partial class ZigLowering
             });
         }
         var value = rt.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
-        rt.Meet(value.Type, IsUntypedNumber(valueItem, value));
-        return new ExprStmt(new Assign(null, RtRef(rt), value) { Type = rt.ResultType ?? value.Type });
+        // An `unreachable` prong (`error.CodepointTooLarge => unreachable` in std.unicode's utf16LeToUtf8Impl, task #188)
+        // supplies no type, and no value to store (assigned, its `void` call was CS0029).
+        if (!IsUnreachableCallExpr(value)) { rt.Meet(value.Type, IsUntypedNumber(valueItem, value)); }
+        return FillFromArm(RtRef(rt), value, rt.ResultType ?? value.Type);
     }
     /// <summary>An lvalue reference to a value-control-flow result temp at its (now-resolved) type.
     /// Only called after a branch has fixed <see cref="SuppliedValue.ResultType"/>, so it is non-null.</summary>
