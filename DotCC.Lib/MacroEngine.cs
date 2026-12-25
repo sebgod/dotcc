@@ -493,14 +493,11 @@ internal sealed class MacroEngine
         return output;
     }
 
-    /// <summary><paramref name="token"/> hidden from <paramref name="hide"/> as well as from what it is hidden from
-    /// already; the token itself when that is nothing new.</summary>
-    private static Item Hidden(Item token, HideSet hide)
-    {
-        if (token is not HiddenItem own) { return new HiddenItem(token, hide); }
-        var joined = own.Hide.Union(hide);
-        return ReferenceEquals(joined, own.Hide) ? token : new HiddenItem(token, joined);
-    }
+    /// <summary><paramref name="token"/> as it stands in a replacement: hidden from <paramref name="hide"/> as well as from
+    /// what it is hidden from already. Always a token of its own, because a body can use a parameter twice and the parser
+    /// writes its state on each token it gets.</summary>
+    private static HiddenItem Hidden(Item token, HideSet hide) =>
+        new(token, token is HiddenItem own ? own.Hide.Union(hide) : hide);
 
     /// <summary>An argument's tokens fully macro-replaced (C11 6.10.3.1): <paramref name="raw"/> itself, not to be changed,
     /// when no token in it could be replaced.</summary>
