@@ -15,7 +15,22 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- longPathAware: see app.manifest. -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!--
+      A compile lasts a second or so and allocates quickly: tokens and trees that
+      die with their unit. Collecting them took 40 % of the native build's time,
+      because next to a concurrent collector the young generation is kept to 6 MB,
+      so most of a unit's tree was still in use at each collection and was copied.
+      Without one it may grow, here to 64 MB: a quarter less time for up to 50 MB
+      more memory (GH #428).
+    -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- For the JIT build: too short a run to profit from the profile it would collect. -->
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="67108864" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="System.CommandLine" />
