@@ -533,7 +533,8 @@ public static unsafe partial class Libc
     // `fprintf(stdout, ...)`. `puts` is `fputs(s, stdout)` plus a newline.
     // PrintfBuilder binds a TextWriter, which the FILE supplies (WriterFor), so
     // it is FILE-agnostic. ScanfReader reads the FILE itself, byte by byte as
-    // fgetc does, so the end-of-file indicator and the position stay right. (stdin/stdout/stderr live in FileLib.cs alongside the FILE type.)
+    // fgetc does, so the end-of-file indicator and the position stay right.
+    // (stdin/stdout/stderr live in FileLib.cs alongside the FILE type.)
     // ---------------------------------------------------------------------
 
     /// <summary>

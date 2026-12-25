@@ -141,6 +141,97 @@ public sealed unsafe class LibcScanfStreamTests
         fclose(f);
     }
 
+    [Theory]
+    [InlineData(0, '\n')]
+    [InlineData(1, 'X')]
+    [InlineData(-2, '1')]
+    public void a_relative_fseek_after_a_scan_counts_from_ftell(long offset, char expected)
+    {
+        FILE* f = FileOf("12\nXYZ");
+        int a = 0;
+        fscanf(f, L("%d\0"u8)).Read(&a).Done().ShouldBe(1);
+        ftell(f).ShouldBe(2);
+        fseek(f, offset, SEEK_CUR).ShouldBe(0);
+        ftell(f).ShouldBe(2 + offset);
+        fgetc(f).ShouldBe(expected);
+        fclose(f);
+    }
+
+    [Fact]
+    public void a_relative_lseek_after_a_scan_counts_from_ftell()
+    {
+        FILE* f = FileOf("12\nXYZ");
+        int a = 0;
+        fscanf(f, L("%d\0"u8)).Read(&a).Done().ShouldBe(1);
+        lseek(fileno(f), 0, SEEK_CUR).ShouldBe(2);
+        lseek(fileno(f), 1, SEEK_CUR).ShouldBe(3);
+        fgetc(f).ShouldBe('X');
+        fclose(f);
+    }
+
+    /// <summary>A scan that gives back a pushed byte while an earlier scan's is still waiting holds both;
+    /// a seek drops both.</summary>
+    [Fact]
+    public void a_seek_drops_every_byte_a_scan_gave_back()
+    {
+        FILE* f = FileOf("12 34");
+        int a = 0;
+        fscanf(f, L("%d\0"u8)).Read(&a).Done().ShouldBe(1);
+        ungetc('Q', f).ShouldBe('Q');
+        fscanf(f, L("%d\0"u8)).Read(&a).Done().ShouldBe(0);
+        rewind(f);
+        fgetc(f).ShouldBe('1');
+        ftell(f).ShouldBe(1);
+        fclose(f);
+    }
+
+    /// <summary>What the old stream left to be read is not the new one's: the unit that ended a scan, a
+    /// byte from <c>ungetc</c>, one from <c>ungetwc</c>, and the rest of a character half read.</summary>
+    [Theory]
+    [InlineData("scan")]
+    [InlineData("ungetc")]
+    [InlineData("ungetwc")]
+    [InlineData("half")]
+    public void freopen_on_stdin_starts_at_the_new_file(string left)
+    {
+        var path = Path.Combine(Path.GetTempPath(), "dotcc_reopen_" + Guid.NewGuid().ToString("N") + ".txt");
+        File.WriteAllText(path, "first line\nsecond\n");
+        var p = (byte*)Marshal.StringToCoTaskMemUTF8(path);
+        try
+        {
+            WithStdin(new StringReader(left == "half" ? "é" : "5\n"), () =>
+            {
+                int n = 0;
+                switch (left)
+                {
+                    case "scan": scanf(L("%d\0"u8)).Read(&n).Done().ShouldBe(1); break;
+                    case "ungetc": ungetc('Q', stdin).ShouldBe('Q'); break;
+                    case "ungetwc": ungetwc('Q', stdin).ShouldBe('Q'); break;
+                    default: getchar().ShouldBe(0xC3); break;
+                }
+                try
+                {
+                    (freopen(p, L("r\0"u8), stdin) == stdin).ShouldBeTrue();
+                    fgetwc(stdin).ShouldBe('f');
+                    byte* line = stackalloc byte[32];
+                    (fgets(line, 32, stdin) == line).ShouldBeTrue();
+                    Utf8(line).ShouldBe("irst line\n");
+                }
+                finally
+                {
+                    // Closes the file and leaves fd 0 on the console, for the tests after this one.
+                    close(0);
+                    if (ScanSlot(stdin) is { } slot) { slot.Kind = FileSlot.K.In; }
+                }
+            });
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem((nint)p);
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void two_scans_go_over_one_line_of_stdin() =>
         WithStdin(new StringReader("12x34\nrest"), () =>

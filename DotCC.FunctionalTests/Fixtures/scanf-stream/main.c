@@ -53,5 +53,20 @@ int main(void) {
     n = fscanf(t, "%31s", word);
     printf("after the end: %d\n", n);
     fclose(t);
+
+    /* A relative seek counts from where ftell says the stream is, not from the byte read too far. */
+    t = holding("12\nXYZ");
+    n = fscanf(t, "%d", &a);
+    at = ftell(t);
+    fseek(t, 1, SEEK_CUR);
+    next = fgetc(t);
+    printf("seek 1: %d a=%d ftell=%ld then '%c'\n", n, a, at, next);
+    rewind(t);
+    n = fscanf(t, "%d", &a);
+    fseek(t, 0, SEEK_CUR);
+    at = ftell(t);
+    next = fgetc(t);
+    printf("seek 0: %d a=%d ftell=%ld then %d\n", n, a, at, next);
+    fclose(t);
     return 0;
 }

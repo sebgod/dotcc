@@ -401,6 +401,28 @@ public sealed unsafe class LibcScanfTests
         }
     }
 
+    /// <summary>A wrong target throws when the input has nothing to match, or nothing at all, just as it
+    /// does when the input matches.</summary>
+    [Theory]
+    [InlineData("%d", "x")]
+    [InlineData("%d", "")]
+    [InlineData("%p", "x")]
+    [InlineData("%f", "x")]
+    [InlineData("%ls", "")]
+    public void a_wrong_target_throws_whatever_the_input(string format, string input)
+    {
+        fixed (byte* f = System.Text.Encoding.UTF8.GetBytes(format + "\0"))
+        fixed (byte* s = System.Text.Encoding.UTF8.GetBytes(input + "\0"))
+        {
+            nint fp = (nint)f, sp = (nint)s;
+            Should.Throw<FormatException>(() =>
+            {
+                short target = 0;
+                sscanf((byte*)sp, (byte*)fp).Read((long*)&target).Done();
+            });
+        }
+    }
+
     // ---- emitted shape ----------------------------------------------------
 
     [Fact]
