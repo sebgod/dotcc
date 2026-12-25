@@ -147,6 +147,7 @@ int-types
 inttypes-format
 iso646-operators
 json-pretty
+jump-past-declaration
 keyword-true-false-ident
 layout-enum-members
 libc-frexp-ldexp-strcoll-ungetc

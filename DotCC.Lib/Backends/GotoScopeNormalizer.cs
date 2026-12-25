@@ -329,43 +329,11 @@ internal static class GotoScopeNormalizer
         /// <summary>Move the top-level declarations of a split head out to the enclosing list, since
         /// the tail that leaves the head's block may read them (unicodeobject.c's
         /// <c>{ Py_UCS4 ch; restart: ch = …; }</c>). Each takes a name no other local has, since the
-        /// enclosing block may declare the same one; an initializer stays where it ran, as an
-        /// assignment (<see cref="ArrayStore"/> for an array's). Returns the head's remaining statements.</summary>
+        /// enclosing block may declare the same one. Returns the head's remaining statements.</summary>
         private List<CStmt> HoistDecls(IEnumerable<CStmt> head)
         {
             var kept = new List<CStmt>();
-            foreach (var st in head)
-            {
-                switch (st)
-                {
-                    case DeclStmt ds:
-                        foreach (var d in ds.Decls)
-                        {
-                            Rename(d.Sym);
-                            _hoisted.Add(new DeclStmt(new[] { new LocalDecl(d.Sym, null) }) { MaybeUnused = ds.MaybeUnused, Pos = ds.Pos });
-                            if (d.Init is { } init)
-                            {
-                                var target = new VarRef(d.Sym) { Type = d.Sym.Type, IsLValue = true };
-                                kept.Add(new ExprStmt(new Assign(null, target, init) { Type = d.Sym.Type }) { Pos = ds.Pos });
-                            }
-                        }
-                        break;
-                    case ArrayDecl ad:
-                        Rename(ad.Sym);
-                        _hoisted.Add(ad with { Inits = null });
-                        if (ad is { Inits: { } elems, CountExpr: LitInt { Value: { } count } })
-                        {
-                            kept.Add(new ArrayStore(ad.Sym, ad.Element, count, elems) { Pos = ad.Pos });
-                        }
-                        break;
-                    case Seq q:
-                        kept.AddRange(HoistDecls(q.Stmts));
-                        break;
-                    default:
-                        kept.Add(st);
-                        break;
-                }
-            }
+            foreach (var st in head) { SplitDecl(st, _ => _hoisted, kept, Rename); }
             return kept;
         }
 
@@ -603,70 +571,201 @@ internal static class GotoScopeNormalizer
         _ => false,
     };
 
-    /// <summary>
-    /// A goto may jump forward past a declaration: the variable exists at the label with
-    /// an indeterminate value (pythonrun.c's <c>goto done;</c> before <c>PyObject *dict =
-    /// …</c>, with <c>done:</c> reading <c>dict</c> only when it was set). C# requires the
-    /// variable definitely assigned there (CS0165), so in each block, a declaration that
-    /// follows a statement containing a <c>goto</c> is declared at the top of the block,
-    /// defaulted, and its initializer stays where it ran as an assignment. A block whose
-    /// declarations all come before its gotos (the usual cleanup shape) is untouched.
-    /// </summary>
-    private static Block DeclareBeforeGotos(Block body) => (Block)DeclareBeforeGotos((CStmt)body);
-
-    private static CStmt DeclareBeforeGotos(CStmt s) => s switch
+    /// <summary>Split a declaration into its storage and what runs where it stood. A declarator for which
+    /// <paramref name="storageFor"/> names a list gets its storage there (defaulted), and its initializer stays in
+    /// <paramref name="kept"/> as an assignment (<see cref="ArrayStore"/> for an array's). A <c>constexpr</c> variable is
+    /// its value and keeps it with the storage. A variable-length array stays where it is, since C forbids a jump into
+    /// its scope (C11 6.8.6.1). Every other statement goes to <paramref name="kept"/> unchanged.</summary>
+    private static void SplitDecl(CStmt st, Func<Symbol, List<CStmt>?> storageFor, List<CStmt> kept, Action<Symbol>? rename = null)
     {
-        Block b => b with { Stmts = DeclareListBeforeGotos(b.Stmts) },
-        Seq q => q with { Stmts = q.Stmts.Select(DeclareBeforeGotos).ToList() },
-        Labeled l => l with { Body = DeclareBeforeGotos(l.Body) },
-        If f => f with { Then = DeclareBeforeGotos(f.Then), Else = f.Else is { } e ? DeclareBeforeGotos(e) : null },
-        While w => w with { Body = DeclareBeforeGotos(w.Body) },
-        DoWhile dw => dw with { Body = DeclareBeforeGotos(dw.Body) },
-        For fo => fo with { Body = DeclareBeforeGotos(fo.Body) },
-        CaseLabelStmt cl => cl with { Body = DeclareBeforeGotos(cl.Body) },
+        switch (st)
+        {
+            case DeclStmt ds when ds.Decls.Any(d => storageFor(d.Sym) is not null):
+                foreach (var d in ds.Decls)
+                {
+                    if (storageFor(d.Sym) is not { } storage)
+                    {
+                        kept.Add(ds with { Decls = new[] { d } });
+                        continue;
+                    }
+                    rename?.Invoke(d.Sym);
+                    var keeps = d.Sym.IsConstexpr ? d.Init : null;
+                    storage.Add(new DeclStmt(new[] { new LocalDecl(d.Sym, keeps) }) { MaybeUnused = ds.MaybeUnused, Pos = ds.Pos });
+                    if (d.Init is { } init && !d.Sym.IsConstexpr)
+                    {
+                        var target = new VarRef(d.Sym) { Type = d.Sym.Type, IsLValue = true };
+                        kept.Add(new ExprStmt(new Assign(null, target, init) { Type = d.Sym.Type }) { Pos = ds.Pos });
+                    }
+                }
+                break;
+            case ArrayDecl ad when !ad.IsVariableLength && (ad.Inits is null || ad.CountExpr is LitInt) && storageFor(ad.Sym) is { } into:
+                rename?.Invoke(ad.Sym);
+                into.Add(ad with { Inits = null });
+                if (ad is { Inits: { } elems, CountExpr: LitInt { Value: { } count } })
+                {
+                    kept.Add(new ArrayStore(ad.Sym, ad.Element, count, elems) { Pos = ad.Pos });
+                }
+                break;
+            case Seq q:
+                foreach (var x in q.Stmts) { SplitDecl(x, storageFor, kept, rename); }
+                break;
+            default:
+                kept.Add(st);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// In C a variable exists from the moment control enters its block, however control gets to a use of it
+    /// (C11 6.2.4p6): a <c>goto</c> may jump past its declaration (pythonrun.c's <c>goto done;</c> before
+    /// <c>PyObject *dict = …</c>), and a <c>switch</c> may enter at a later case. C# requires it definitely
+    /// assigned there (CS0165), so the storage of such a variable goes ahead of the jump, defaulted, and its
+    /// initializer stays where it ran (<see cref="SplitDecl"/>). The storage goes to the start of the block, so that
+    /// no jump back runs it again while the block lives. A declaration with no jump before it is untouched.
+    /// </summary>
+    private static Block DeclareBeforeGotos(Block body) => (Block)Declare(body, []);
+
+    /// <summary><see cref="DeclareBeforeGotos(Block)"/> over one statement. <paramref name="storage"/> gathers what goes
+    /// to the start of the block around <paramref name="s"/>.</summary>
+    private static CStmt Declare(CStmt s, List<CStmt> storage) => s switch
+    {
+        Block b => DeclareBlock(b),
+        Seq q => q with { Stmts = q.Stmts.Select(x => Declare(x, storage)).ToList() },
+        Labeled l => l with { Body = Declare(l.Body, storage) },
+        If f => f with { Then = Declare(f.Then, storage), Else = f.Else is { } e ? Declare(e, storage) : null },
+        While w => w with { Body = Declare(w.Body, storage) },
+        DoWhile dw => dw with { Body = Declare(dw.Body, storage) },
+        For fo => fo with { Body = Declare(fo.Body, storage) },
+        CaseLabelStmt cl => cl with { Body = Declare(cl.Body, storage) },
         SetjmpGuard sj => sj with
         {
-            TryBody = sj.TryBody is { } tb ? DeclareBeforeGotos(tb) : null,
-            CatchBody = sj.CatchBody is { } cb ? DeclareBeforeGotos(cb) : null,
+            TryBody = sj.TryBody is { } tb ? Declare(tb, storage) : null,
+            CatchBody = sj.CatchBody is { } cb ? Declare(cb, storage) : null,
         },
-        SetjmpCapture sc => sc with { Body = DeclareBeforeGotos(sc.Body) },
-        Switch sw => sw with
-        {
-            Sections = sw.Sections.Select(sec => sec with { Body = DeclareListBeforeGotos(sec.Body) }).ToList(),
-        },
+        SetjmpCapture sc => DeclareCapture(sc, storage),
+        Switch sw => DeclareSwitch(sw, null),
         _ => s,
     };
 
-    /// <summary><see cref="DeclareBeforeGotos(Block)"/> over one statement list. A declaration moves
-    /// only to the start of its label-delimited segment (just after the nearest label above it), so
-    /// it stays with that label's tail, which RenderSwitch may move out of its switch (ceval's
-    /// <c>PREDICTED(op)</c> tail declares the case's locals).</summary>
-    private static List<CStmt> DeclareListBeforeGotos(IReadOnlyList<CStmt> list)
+    /// <summary>A block with its storage at its start.</summary>
+    private static Block DeclareBlock(Block b)
+    {
+        var storage = new List<CStmt>();
+        var afterGoto = false;
+        var stmts = DeclareList(b.Stmts, storage, ref afterGoto);
+        return b with { Stmts = [.. storage, .. stmts] };
+    }
+
+    /// <summary>A setjmp capture's body runs again after a <c>longjmp</c>, and it is no block of its own in C (it is the rest
+    /// of one, or the <c>switch</c> on the value), so its storage goes to the block around it: declared inside, a variable
+    /// would be reset on the second run.</summary>
+    private static CStmt DeclareCapture(SetjmpCapture sc, List<CStmt> storage)
+    {
+        switch (sc.Body)
+        {
+            case Block b:
+                var afterGoto = false;
+                return sc with { Body = b with { Stmts = DeclareList(b.Stmts, storage, ref afterGoto) } };
+            case Switch sw:
+                return sc with { Body = DeclareSwitch(sw, storage) };
+            default:
+                return sc with { Body = Declare(sc.Body, storage) };
+        }
+    }
+
+    /// <summary>One statement list: a declaration that follows a statement holding a <c>goto</c> puts its storage in
+    /// <paramref name="storage"/>. <paramref name="alsoAhead"/> names a list for a variable that needs its storage
+    /// elsewhere whether or not a <c>goto</c> precedes it.</summary>
+    private static List<CStmt> DeclareList(IEnumerable<CStmt> list, List<CStmt> storage, ref bool afterGoto,
+        Func<Symbol, List<CStmt>?>? alsoAhead = null)
     {
         var result = new List<CStmt>();
-        var insertAt = 0;
-        var afterGoto = false;
         foreach (var st in list)
         {
-            if (afterGoto && st is DeclStmt ds)
+            var jumped = afterGoto;
+            var next = st;
+            // `L: int x = 1;` (C23): the label stays, the declaration is split like any other.
+            while (next is Labeled { Body: DeclStmt or ArrayDecl or Seq } l)
             {
-                foreach (var d in ds.Decls)
-                {
-                    result.Insert(insertAt++, new DeclStmt(new[] { new LocalDecl(d.Sym, null) }) { MaybeUnused = ds.MaybeUnused, Pos = ds.Pos });
-                    if (d.Init is { } init)
-                    {
-                        var target = new VarRef(d.Sym) { Type = d.Sym.Type, IsLValue = true };
-                        result.Add(new ExprStmt(new Assign(null, target, init) { Type = d.Sym.Type }) { Pos = ds.Pos });
-                    }
-                }
-                continue;
+                result.Add(Mark(l.Name));
+                next = l.Body;
             }
-            result.Add(DeclareBeforeGotos(st));
-            if (st is Labeled) { insertAt = result.Count; }
+            if (next is DeclStmt or ArrayDecl or Seq)
+            {
+                SplitDecl(next, sym => alsoAhead?.Invoke(sym) ?? (jumped ? storage : null), result);
+            }
+            else
+            {
+                result.Add(Declare(next, storage));
+            }
             afterGoto |= ContainsGoto(st);
         }
         return result;
     }
+
+    /// <summary>A switch's case sections. A variable declared directly in a section and named in a later one (C# sees the
+    /// name, but not that it is assigned) puts its storage ahead of the switch. So does nothing else unless a section
+    /// needs it, since a dispatch switch runs often. Storage for a jump inside a section stays in the part that holds
+    /// the declaration, after the label it starts with: <c>RenderSwitch</c> may move a labelled tail out of the switch
+    /// (ceval's <c>PREDICTED(op)</c>), and the tail keeps its locals. <paramref name="around"/> takes the storage that
+    /// goes ahead of the switch; when null, the switch gets a block of its own for it.</summary>
+    private static CStmt DeclareSwitch(Switch sw, List<CStmt>? around)
+    {
+        var ahead = new List<CStmt>();
+        var moves = MovesOutOfSwitch(sw);
+        var sections = new List<SwitchSection>(sw.Sections.Count);
+        for (var si = 0; si < sw.Sections.Count; si++)
+        {
+            var sec = sw.Sections[si];
+            var wrapped = sec.Body is [Block only] ? only : null;
+            var eff = Effective(sec);
+            // Only a bare section's declarations are visible to the sections after it.
+            var later = wrapped is null ? sw.Sections.Skip(si + 1).SelectMany(x => x.Body).ToList() : [];
+            List<CStmt>? NamedLater(Symbol sym)
+            {
+                var one = new HashSet<Symbol>(ReferenceEqualityComparer.Instance) { sym };
+                return later.Any(x => MayName(x, one)) ? ahead : null;
+            }
+            var cut = moves.Whole.Contains(si) ? 0 : moves.Cuts.GetValueOrDefault(si, 0);
+            var afterGoto = false;
+            var body = DeclarePart(eff.Take(cut).ToList(), ahead, ref afterGoto, NamedLater);
+            body.AddRange(DeclarePart(eff.Skip(cut).ToList(), ahead, ref afterGoto, NamedLater));
+            sections.Add(sec with { Body = wrapped is null ? body : new List<CStmt> { wrapped with { Stmts = body } } });
+        }
+        var result = sw with { Sections = sections };
+        if (around is not null)
+        {
+            around.AddRange(ahead);
+            return result;
+        }
+        return ahead.Count == 0 ? result : new Block([.. ahead, result]) { Pos = sw.Pos };
+    }
+
+    /// <summary>One part of a case section (all of it, or what stays or moves when its tail leaves the switch). Its storage
+    /// goes to its start, after the label it starts with. When the part jumps back to that label, the storage would run
+    /// again, so it goes ahead of the switch.</summary>
+    private static List<CStmt> DeclarePart(List<CStmt> part, List<CStmt> ahead, ref bool afterGoto,
+        Func<Symbol, List<CStmt>?> namedLater)
+    {
+        if (part.Count == 0) { return part; }
+        var label = part[0] is Labeled first ? first.Name : null;
+        var jumpsBack = label is not null && part.Any(x => JumpsTo(x, label));
+        var storage = new List<CStmt>();
+        var inner = part;
+        if (part[0] is Labeled lead) { inner = [lead.Body, .. part.Skip(1)]; }
+        var result = DeclareList(inner, jumpsBack ? ahead : storage, ref afterGoto, namedLater);
+        if (label is null) { return [.. storage, .. result]; }
+        // The label's statement stays under it when nothing has to come between them.
+        if (storage.Count == 0 && part[0] is Labeled { Body: not (DeclStmt or ArrayDecl or Seq) } && result.Count > 0)
+        {
+            result[0] = new Labeled(label, result[0]) { Pos = part[0].Pos };
+            return result;
+        }
+        return [Mark(label), .. storage, .. result];
+    }
+
+    /// <summary>A label on an empty statement.</summary>
+    private static CStmt Mark(string label) => new Labeled(label, new Block(Array.Empty<CStmt>()));
 
     /// <summary>Whether a statement contains a <c>goto</c> anywhere.</summary>
     private static bool ContainsGoto(CStmt? s) => s switch
@@ -721,7 +820,6 @@ internal static class GotoScopeNormalizer
         var top = $"__loop{n}_top";
         var cont = $"__loop{n}_cont";
         var end = $"__loop{n}_end";
-        static CStmt Mark(string label) => new Labeled(label, new Block(Array.Empty<CStmt>()));
         CStmt ExitUnless(CExpr cond) => new If(new Unary(UnOp.LogNot, cond) { Type = CType.Int }, new Goto(end), null);
         var stmts = new List<CStmt>();
         CStmt body;
