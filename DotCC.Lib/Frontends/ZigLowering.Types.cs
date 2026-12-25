@@ -1373,6 +1373,11 @@ internal sealed partial class ZigLowering
         return inner.Unqualified is CType.Pointer or CType.Func ? inner : new CType.Optional(inner);
     }
 
+    /// <summary>True for a type whose null is its own "no value": a pointer to data, or a function pointer (the bare
+    /// <see cref="CType.Func"/>). <see cref="LowerOptional"/> wraps neither, so <c>orelse</c> and a payload capture test
+    /// such an optional against null.</summary>
+    private static bool IsNullablePointer(CType type) => type.Unqualified is CType.Pointer or CType.Func;
+
     /// <summary>Form a pointer to <paramref name="pointee"/>, collapsing a pointer-to-FUNCTION to
     /// the bare <see cref="CType.Func"/> (Milestone W, part 1a). In dotcc's IR a function pointer
     /// is a bare <c>Func</c> rendered as a <c>delegate*&lt;…&gt;</c> (the C-frontend convention), so

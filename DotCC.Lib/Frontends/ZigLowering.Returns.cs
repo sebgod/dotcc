@@ -442,7 +442,7 @@ internal sealed partial class ZigLowering
             test = new Unary(UnOp.LogNot, new Member(lhsRef, "HasValue", false) { Type = CType.Bool }) { Type = CType.Int };
             payload = new Member(lhsRef, "Value", false) { Type = opt.Inner };
         }
-        else if (ct is CType.Pointer)
+        else if (IsNullablePointer(ct))
         {
             // A niche optional pointer (`?*T` → bare `T*`): none is null, the unwrapped value is the
             // pointer itself.
