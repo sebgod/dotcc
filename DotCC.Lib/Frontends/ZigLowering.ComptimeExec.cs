@@ -71,8 +71,7 @@ internal sealed partial class ZigLowering
             throw new IrUnsupportedException(
                 $"`comptime var {name}` initializer must be a compile-time-known integer constant");
         }
-        var sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = ctype });
-        _comptimeVars[sym] = (v, ctype);
+        DeclareValueSeed(new ValueSeed(name, v, ctype, Declared: declared is not null || !IsUntypedInteger(initItem, initExpr)));
     }
     /// <summary>Lower a <c>comptime { … }</c> block statement (Milestone T, part 3): EXECUTE the block
     /// at lowering time, folding its comptime-value statements (var/const decls, assignments to comptime
@@ -169,14 +168,14 @@ internal sealed partial class ZigLowering
                 // Inside a comptime block every declaration is a compile-time value.
                 TrackComptimeVar(s);
                 break;
-            case Zig.StmtAssign { Arg1.Content: Zig.AopAssign } a:   // lhs = rhs (a compound one is the default's cut)
-                ExecuteComptimeAssign(a.Arg0, a.Arg2);
+            case Zig.StmtAssign a:   // lhs AssignOp rhs
+                ExecuteComptimeAssign(a.Arg0, a.Arg1, a.Arg2);
                 break;
             // A comptime `while (cond) : (cont) body` / `while (cond) body` — interpreted (the cont or
             // the body mutates the counter). `inline while` here would unroll-to-IR (wrong in a comptime
             // block); the plain `while` IS the comptime loop.
             case Zig.WhileStmt { Arg4: null, Arg7: null, Arg5.Content: Zig.WhileContAssign wa } w:
-                ExecuteComptimeWhile(w.Arg2, (wa.Arg2, wa.Arg4), w.Arg6);
+                ExecuteComptimeWhile(w.Arg2, wa, w.Arg6);
                 break;
             case Zig.WhileStmt { Arg4: null, Arg5: null, Arg7: null } w:
                 ExecuteComptimeWhile(w.Arg2, null, w.Arg6);
@@ -292,10 +291,10 @@ internal sealed partial class ZigLowering
         Zig.Field f => Tok(f.Arg2),
         _ => null,
     };
-    /// <summary>Apply a comptime assignment <c>lhs = rhs</c> inside a <c>comptime { … }</c> block: the
+    /// <summary>Apply a comptime assignment <c>lhs op rhs</c> inside a <c>comptime { … }</c> block: the
     /// target must resolve to a tracked comptime var (its bare name, NOT substituted), the value folds
     /// (with comptime vars substituted), and the result is stored back.</summary>
-    private void ExecuteComptimeAssign(Item lhsItem, Item rhsItem)
+    private void ExecuteComptimeAssign(Item lhsItem, Item opItem, Item rhsItem)
     {
         if (lhsItem.Content is not Zig.Ident id
             || _symbols.Resolve(Tok(id.Arg0)) is not { } sym
@@ -304,17 +303,16 @@ internal sealed partial class ZigLowering
             throw new IrUnsupportedException(
                 "comptime block: an assignment target must be a `comptime var` (no runtime store at comptime)");
         }
-        if (_ir.ConstEval(LowerExpr(rhsItem)) is not { } v)
+        if (!StepComptimeVar(sym, opItem, rhsItem))
         {
             throw new IrUnsupportedException("comptime block: assignment value must be compile-time-known");
         }
-        _comptimeVars[sym] = (v, _comptimeVars[sym].Type);
     }
     /// <summary>Interpret a comptime <c>while</c> at lowering time: fold the condition each round (with
     /// comptime vars substituted), execute the body's comptime statements, then apply the optional
     /// continue-expression — until the condition is false. Step-capped (a non-terminating comptime
     /// condition otherwise loops forever).</summary>
-    private void ExecuteComptimeWhile(Item condItem, (Item Lhs, Item Rhs)? cont, Item bodyItem)
+    private void ExecuteComptimeWhile(Item condItem, Zig.WhileContAssign? cont, Item bodyItem)
     {
         var steps = 0;
         while (true)
@@ -330,7 +328,7 @@ internal sealed partial class ZigLowering
                     $"comptime block: `while` exceeded {InlineUnrollCap} iterations — a non-terminating comptime condition?");
             }
             ExecuteComptimeStmt(bodyItem);
-            if (cont is { } c) { ExecuteComptimeAssign(c.Lhs, c.Rhs); }
+            if (cont is not null) { ExecuteComptimeAssign(cont.Arg2, cont.Arg3, cont.Arg4); }
         }
     }
     /// <summary>The literal a <c>comptime var</c> reference substitutes to — its current value at the

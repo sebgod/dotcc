@@ -439,15 +439,15 @@ internal sealed partial class ZigLowering
         {
             type = v >= int.MinValue && v <= int.MaxValue ? CType.Int : CType.Long;
         }
-        var sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = type });
-        _comptimeVars[sym] = (v, type);
-        _typeBodyValueLocals?.Add((name, v, type));
+        var seed = new ValueSeed(name, v, type, Declared: declared is not null);
+        DeclareValueSeed(seed);
+        _typeBodyValueLocals?.Add(seed);
     }
 
     /// <summary>The comptime VALUE locals of the type body being walked (<c>const min = field_values[0];</c> in
     /// std.enums.EnumIndexer), which the returned struct's consts and methods read after the walk: they join the instance's
     /// value seeds. Null outside a walk.</summary>
-    private List<(string Name, long Value, CType Type)>? _typeBodyValueLocals;
+    private List<ValueSeed>? _typeBodyValueLocals;
 
     /// <summary>The comptime AGGREGATE locals of the type body being walked (<c>var field_values</c>, <c>const keys =
     /// valuesFromFields(…)</c>), joining the instance's aggregate seeds the same way. Null outside a walk.</summary>

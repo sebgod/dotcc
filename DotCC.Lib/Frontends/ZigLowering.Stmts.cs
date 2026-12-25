@@ -398,7 +398,7 @@ internal sealed partial class ZigLowering
     /// .print's scan): executed NOW, at lowering time, updating the value later references substitute; it
     /// emits nothing. A runtime value is a loud error (zig rejects storing one into a comptime var). Null
     /// when the target is not a comptime var.</summary>
-    private CStmt? TryAssignComptimeVar(Item targetItem, BinOp? op, Item valueItem)
+    private CStmt? TryAssignComptimeVar(Item targetItem, BinOp? op, Item valueItem, bool saturates = false)
     {
         if (targetItem.Content is not Zig.Ident id || _symbols.Resolve(Tok(id.Arg0)) is not { } sym) { return null; }
         // A comptime STRING var: `literal = literal ++ fmt[start..end];` folds to its new value.
@@ -412,20 +412,38 @@ internal sealed partial class ZigLowering
             _comptimeStringVars[sym] = newStr;
             return new Seq(new List<CStmt>());
         }
-        if (!_comptimeVars.TryGetValue(sym, out var cur)) { return null; }
-        CExpr value;
+        if (!_comptimeVars.ContainsKey(sym)) { return null; }
+        return StepComptimeVar(sym, op, valueItem, saturates)
+            ? new Seq(new List<CStmt>())
+            : throw new IrUnsupportedException($"zig: `comptime var {sym.Name}` can only be assigned a compile-time-known value");
+    }
+    /// <summary>Give the <c>comptime var</c> <paramref name="sym"/> its next value, by the <c>AssignOp</c>
+    /// <paramref name="opItem"/>, or null for a plain <c>=</c>.</summary>
+    private bool StepComptimeVar(Symbol sym, Item? opItem, Item valueItem) =>
+        opItem is not null && SaturatingOpOf(opItem) is { } saturating ? StepComptimeVar(sym, saturating, valueItem, saturates: true)
+            : StepComptimeVar(sym, opItem is null ? null : CompoundOpOf(opItem), valueItem);
+    /// <summary>Give the <c>comptime var</c> <paramref name="sym"/> its next value, that of <c>x op= value</c> or, without an
+    /// operator, of <c>x = value</c>. The value stays in the variable's type: a saturating operator stops at its bounds and a
+    /// wrapping one wraps, while zig says of every other that its result fits. False when the compiler does not know the
+    /// value.</summary>
+    private bool StepComptimeVar(Symbol sym, BinOp? op, Item valueItem, bool saturates = false)
+    {
+        var (current, type) = _comptimeVars[sym];
+        var declared = _annotatedLocals.Contains(sym) ? IntegerTypeOf(type) : null;
+        CExpr? value;
         using (EnterThrowawayHoist()) { value = LowerExpr(valueItem); }
         if (op is { } bop)
         {
-            value = new Binary(bop, new LitInt(cur.Value.ToString(CultureInfo.InvariantCulture), cur.Value) { Type = cur.Type }, value)
-            { Type = CType.Long };
+            var left = ComptimeVarLit(current, type);
+            value = saturates ? TryFoldSaturating(bop, left, value, declared)
+                : new Binary(bop, left, value) { Type = declared is { Bits: > 64 } ? type : CType.Long };
         }
-        if (_ir.ConstEval(value) is not { } next)
-        {
-            throw new IrUnsupportedException($"zig: `comptime var {sym.Name}` can only be assigned a compile-time-known value");
-        }
-        _comptimeVars[sym] = (next, cur.Type);
-        return new Seq(new List<CStmt>());
+        if (value is null || _ir.ConstEval128(value) is not { } next) { return false; }
+        if (declared is not null) { next = declared.Wrap(next); }
+        // What does not fit the 64 bits that hold it is a `u64`, held as its bit pattern (ComptimeVarLit), or not supported.
+        if ((next < long.MinValue || next > long.MaxValue) && !(declared is not null && IsUnsigned64(type))) { return false; }
+        _comptimeVars[sym] = (unchecked((long)next), type);
+        return true;
     }
     /// <summary>The <c>Assign</c> CExpr for <c>target op= value</c> (a non-null <see cref="BinOp"/>) —
     /// the core shared by the statement form (wrapped in an <see cref="ExprStmt"/>) and the
@@ -503,10 +521,7 @@ internal sealed partial class ZigLowering
         Zig.AopAddWrap => CompoundAssignExpr(lhsItem, BinOp.Add, rhsItem),
         Zig.AopSubWrap => CompoundAssignExpr(lhsItem, BinOp.Sub, rhsItem),
         Zig.AopMulWrap => CompoundAssignExpr(lhsItem, BinOp.Mul, rhsItem),
-        Zig.AopAddSat  => SatCompoundAssignExpr(lhsItem, "SatAdd", rhsItem),
-        Zig.AopSubSat  => SatCompoundAssignExpr(lhsItem, "SatSub", rhsItem),
-        Zig.AopMulSat  => SatCompoundAssignExpr(lhsItem, "SatMul", rhsItem),
-        Zig.AopShlSat  => SatCompoundAssignExpr(lhsItem, "SatShl", rhsItem),
+        _ when SaturatingOpOf(opItem) is { } op => SatCompoundAssignExpr(lhsItem, op, rhsItem),
         _ => throw new IrUnsupportedException(
             $"unexpected while-continue assignment operator: {opItem.Content?.GetType().Name ?? "null"}"),
     };
@@ -932,10 +947,7 @@ internal sealed partial class ZigLowering
         // prong body is `Expr (AssignOp Expr)?` and a loop's brace-less body is an Expr (write `{ sum += x; }`).
         _ when IsControlFlowExpr(lhs) => throw new CompileException("zig: invalid left-hand side to assignment"),
         Zig.AopAssign => LowerAssignStmt(lhs, rhs),
-        Zig.AopAddSat => SatCompoundAssign(lhs, "SatAdd", rhs),
-        Zig.AopSubSat => SatCompoundAssign(lhs, "SatSub", rhs),
-        Zig.AopMulSat => SatCompoundAssign(lhs, "SatMul", rhs),
-        Zig.AopShlSat => SatCompoundAssign(lhs, "SatShl", rhs),
+        _ when SaturatingOpOf(opItem) is { } op => SatCompoundAssign(lhs, op, rhs),
         _ when CompoundOpOf(opItem) is { } op => CompoundAssign(lhs, op, rhs),
         _ => throw new IrUnsupportedException("zig: assignment operator " + (opItem.Content?.GetType().Name ?? "null")),
     };

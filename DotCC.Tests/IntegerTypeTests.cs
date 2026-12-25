@@ -51,8 +51,6 @@ public sealed class IntegerTypeTests
         U(21).ShouldBe(U(21));
         U(21).ShouldNotBe(I(21));
         U(21).ShouldNotBe(U(32));
-        U(21).SameStorage(U(32)).ShouldBeTrue();
-        U(21).SameStorage(I(32)).ShouldBeFalse();
         U(21).Name.ShouldBe("u21");
         CType.UnsignedOf(I(21)).ShouldBe(U(21));
         CType.UnsignedOf((CType.Prim)CType.LongLong).ShouldBe(CType.ULongLong);
@@ -116,6 +114,41 @@ public sealed class IntegerTypeTests
             U(64).Wrap(v).ShouldBe(unchecked((ulong)v));
         }
         U(0).Wrap(7).ShouldBe(0);
+    }
+
+    [Fact]
+    public void A_checked_operator_stops_at_the_nearest_value_or_says_that_it_wrapped()
+    {
+        foreach (var t in TypesUpTo(5))
+        {
+            var values = ValuesOf(t);
+            var (min, max) = (values.Min(), values.Max());
+            foreach (var (a, b) in values.SelectMany(a => values.Select(b => (a, b))))
+            {
+                foreach (var (op, exact) in new[] { (BinOp.Add, a + b), (BinOp.Sub, a - b), (BinOp.Mul, a * b), (BinOp.Shl, a << (b & 7)) })
+                {
+                    var right = op == BinOp.Shl ? b & 7 : b;
+                    t.Saturated(op, a, right).ShouldBe(Math.Clamp(exact, min, max), $"{t.Name} {a} {op} {right}");
+                    t.WithOverflow(op, a, right).ShouldBe((t.Wrap(exact), !values.Contains(exact)), $"{t.Name} {a} {op} {right}");
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void A_checked_operator_is_exact_where_its_result_is_past_an_Int128()
+    {
+        U(64).Saturated(BinOp.Mul, ulong.MaxValue, ulong.MaxValue).ShouldBe(ulong.MaxValue);
+        U(64).WithOverflow(BinOp.Mul, ulong.MaxValue, ulong.MaxValue).ShouldBe((1, true));
+        U(64).Saturated(BinOp.Shl, 1, uint.MaxValue).ShouldBe(ulong.MaxValue);
+        U(64).Saturated(BinOp.Shl, 0, uint.MaxValue).ShouldBe(0);
+        I(128).Saturated(BinOp.Add, Int128.MaxValue, 1).ShouldBe(Int128.MaxValue);
+        I(128).WithOverflow(BinOp.Add, Int128.MaxValue, 1).ShouldBe((Int128.MinValue, true));
+        U(128).WithOverflow(BinOp.Mul, Int128.One << 100, Int128.One << 101).ShouldBe((0, true));
+        // The upper half of a u128 is out of reach, and no answer is better than a wrong one.
+        U(128).Saturated(BinOp.Add, Int128.MaxValue, 1).ShouldBeNull();
+        U(128).WithOverflow(BinOp.Sub, 1, 2).ShouldBeNull();
+        U(128).WithOverflow(BinOp.Add, Int128.MinValue, 1).ShouldBeNull();   // how a u128 of 2^127 reads in an Int128
     }
 
     [Fact]

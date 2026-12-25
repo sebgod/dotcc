@@ -925,7 +925,7 @@ internal sealed partial class ZigLowering
             }
             if (pre.Count == 0)
             {
-                value = FoldConstant(value);
+                value = OfDeclaredType(FoldConstant(value), vc.typeItem is null ? null : sink);
                 // As for a container const: under the comptime interpreter an `&.{ … }` is comptime memory.
                 if (ownType && _loweringForComptimeEval == 0 && IsStaticInitializer(value)) { _lazyConstValues[name] = value; }
                 return value;
@@ -2281,7 +2281,7 @@ internal sealed partial class ZigLowering
             }
             var ownType = typeItem is not null || useSink is null;
             if (ownType && _containerConstValues.TryGetValue((container, name), out var known)) { return known; }
-            var value = FoldConstant(LowerExprSink(rhs, sink));
+            var value = OfDeclaredType(FoldConstant(LowerExprSink(rhs, sink)), typeItem is null ? null : sink);
             // Under the comptime interpreter an `&.{ … }` is comptime memory, not the static a later reader needs.
             if (ownType && _loweringForComptimeEval == 0 && IsStaticInitializer(value)) { _containerConstValues[(container, name)] = value; }
             return value;

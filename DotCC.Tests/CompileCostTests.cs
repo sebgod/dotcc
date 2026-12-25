@@ -120,9 +120,9 @@ public sealed class CompileCostTests
                 const three: u8 = 3;
                 pub const small = three * three + three;
                 """));
-        cs.ShouldContain("(System.Int128)1099511627777UL");
-        cs.ShouldContain("sink(-5);");
-        cs.ShouldContain("sink(8);");
+        cs.ShouldContain("sink(1099511627777L);");
+        cs.ShouldContain("sink(-5L);");
+        cs.ShouldContain("sink(8u);");
         cs.ShouldContain("return 12;");
     }
 

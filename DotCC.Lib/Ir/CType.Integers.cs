@@ -2,12 +2,13 @@
 
 using System;
 using System.Globalization;
+using BigInteger = System.Numerics.BigInteger;
 
 namespace DotCC.Ir;
 
-/// <summary>The integer types and their rules, in one place: which values a type holds and what a conversion makes of the
-/// others, when two types are the same, and which type two operands meet at. C and zig share the types, their values and
-/// the conversions. They differ in how operands widen, so each has its own rules for that.</summary>
+/// <summary>The integer types and their rules, in one place: which widths are one type, which values a type holds and what a
+/// conversion makes of the others, and which type two operands meet at. C and zig share the types, their values and the
+/// conversions. They differ in how operands widen, so each has its own rules for that.</summary>
 public abstract partial record CType
 {
     // ---- the types -------------------------------------------------------
@@ -72,13 +73,40 @@ public abstract partial record CType
             return Signed && (low >> (Bits - 1)) != 0 ? unchecked(low - (System.Int128.One << Bits)) : low;
         }
 
-        // ---- when two integer types are the same -----------------------------
+        /// <summary>What <c>a op b</c> comes to in this type when it stops at the nearest value the type has, as zig's
+        /// <c>+|</c>, <c>-|</c>, <c>*|</c> and <c>&lt;&lt;|</c> do. Null when that is in the upper half of a <c>u128</c>, which
+        /// is out of an <see cref="System.Int128"/>'s reach.</summary>
+        public System.Int128? Saturated(BinOp op, System.Int128 a, System.Int128 b) =>
+            Exact(op, a, b) is { } exact && !(IsUInt128 && exact > System.Int128.MaxValue)
+                ? (System.Int128)BigInteger.Clamp(exact, Range.Min, Range.Max)
+                : null;
 
-        /// <summary>Whether the two are one type to the machine, the same size and sign in memory, though they may be two
-        /// to the language: C's <c>char</c> and <c>unsigned char</c>, or zig's <c>u5</c> and <c>u8</c>. A value of the one
-        /// is stored as the other as it stands. Whether they are one type to the language is
-        /// <see cref="object.Equals(object)"/>.</summary>
-        public bool SameStorage(Prim other) => Integer == other.Integer && Bytes == other.Bytes && Signed == other.Signed;
+        /// <summary>What <c>a op b</c> comes to in this type when it wraps around, and whether it had to, as zig's
+        /// <c>@addWithOverflow</c> and its kin report. Null as for <see cref="Saturated"/>.</summary>
+        public (System.Int128 Value, bool Overflowed)? WithOverflow(BinOp op, System.Int128 a, System.Int128 b)
+        {
+            if (Exact(op, a, b) is not { } exact) { return null; }
+            var low = (System.UInt128)(exact & System.UInt128.MaxValue);
+            if (IsUInt128 && low > (System.UInt128)System.Int128.MaxValue) { return null; }
+            var wrapped = Wrap(unchecked((System.Int128)low));
+            return (wrapped, wrapped != exact);
+        }
+
+        /// <summary><c>a op b</c> with no type to hold it, since a product of two 64-bit values can be past an
+        /// <see cref="System.Int128"/>. Null for a negative operand of an unsigned type, which is what the upper half of a
+        /// <c>u128</c> looks like, and for a negative shift count.</summary>
+        private BigInteger? Exact(BinOp op, System.Int128 a, System.Int128 b) => !Signed && a < 0 || (!Signed || op == BinOp.Shl) && b < 0 ? null : op switch
+        {
+            BinOp.Add => (BigInteger)a + b,
+            BinOp.Sub => (BigInteger)a - b,
+            BinOp.Mul => (BigInteger)a * b,
+            BinOp.Shl => (BigInteger)a << (int)System.Int128.Min(b, 128),   // more takes any value but 0 out of every type, as 128 do
+            _ => null,
+        };
+
+        /// <summary>Whether this is the 128-bit type whose upper half is out of an <see cref="System.Int128"/>'s reach, in which
+        /// the compiler works.</summary>
+        public bool IsUInt128 => Integer && !Signed && Bits == 128;
     }
 
     // ---- how operands widen: C -------------------------------------------
@@ -160,7 +188,7 @@ public abstract partial record CType
     public static bool? OnlyAnswer(BinOp op, System.Int128 known, Prim type)
     {
         var (min, max) = type.Range;
-        if (type is { Signed: false, Bits: 128 } && known >= 0) { return null; }   // its greatest value is out of reach
+        if (type.IsUInt128 && known >= 0) { return null; }   // its greatest value is out of reach
         bool? Alike(bool atMin, bool atMax) => atMin == atMax ? atMin : null;
         return op switch
         {

@@ -283,18 +283,12 @@ internal sealed partial class ZigLowering
                 }
                 copies.Add(trimmed is Block ? trimmed : new Block(new List<CStmt> { trimmed }));
                 if (jump is Break) { break; }
-                if (contSym is null || contLhsItem is not { } lhsItem || contRhsItem is not { } rhsItem) { continue; }
-                // Advance the counter: fold the continue-expr (with the current value), store it back.
-                CExpr step = LowerExpr(rhsItem);
-                if (contOpItem is not null && CompoundOpOf(contOpItem) is { } op)
-                {
-                    step = new Binary(op, LowerExpr(lhsItem), step) { Type = CType.Long };
-                }
-                if (_ir.ConstEval(step) is not { } next)
+                if (contSym is null || contRhsItem is not { } rhsItem) { continue; }
+                // Advance the counter: work the continue-expression out with the current value, and store it back.
+                if (!StepComptimeVar(contSym, contOpItem, rhsItem))
                 {
                     throw new IrUnsupportedException("`inline while` continue-expression must be compile-time-known");
                 }
-                _comptimeVars[contSym] = (next, _comptimeVars[contSym].Type);
             }
         }
         finally

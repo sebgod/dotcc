@@ -50,9 +50,9 @@ internal sealed partial class ZigLowering
             case Zig.SubWrap a: return WrapBin(BinOp.Sub, a.Arg0, a.Arg2);
             case Zig.MulWrap a: return WrapBin(BinOp.Mul, a.Arg0, a.Arg2);
             // saturating arithmetic (Milestone P) — clamp to the operand-type range via ZigMath
-            case Zig.AddSat a:  return SatBin("SatAdd", a.Arg0, a.Arg2);
-            case Zig.SubSat a:  return SatBin("SatSub", a.Arg0, a.Arg2);
-            case Zig.MulSat a:  return SatBin("SatMul", a.Arg0, a.Arg2);
+            case Zig.AddSat a:  return SatBin(BinOp.Add, a.Arg0, a.Arg2);
+            case Zig.SubSat a:  return SatBin(BinOp.Sub, a.Arg0, a.Arg2);
+            case Zig.MulSat a:  return SatBin(BinOp.Mul, a.Arg0, a.Arg2);
             case Zig.ShlSat a:  return SatShl(a.Arg0, a.Arg2);
             case Zig.DivOp a:   return Bin(BinOp.Div, a.Arg0, a.Arg2);
             case Zig.ModOp a:   return Bin(BinOp.Mod, a.Arg0, a.Arg2);

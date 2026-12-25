@@ -197,6 +197,15 @@ internal sealed partial class ZigLowering
         Zig.AopBitXor => BinOp.BitXor,
         _ => null,
     };
+    /// <summary>The operator of a saturating assignment (<c>x +|= y</c>), or null for any other.</summary>
+    private static BinOp? SaturatingOpOf(Item opItem) => opItem.Content switch
+    {
+        Zig.AopAddSat => BinOp.Add,
+        Zig.AopSubSat => BinOp.Sub,
+        Zig.AopMulSat => BinOp.Mul,
+        Zig.AopShlSat => BinOp.Shl,
+        _ => null,
+    };
     /// <summary>Lower a <c>switch</c> statement, counting it as a barrier for an unlabeled <c>break</c>
     /// in its prongs (<see cref="LoopBreakTarget"/>).</summary>
     private CStmt LowerSwitchStmt(Item subjectItem, Item prongsItem)
