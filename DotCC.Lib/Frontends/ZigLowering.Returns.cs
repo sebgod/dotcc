@@ -229,9 +229,7 @@ internal sealed partial class ZigLowering
         }
         var temp = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = payload });
         var target = new VarRef(temp) { Type = payload, IsLValue = true };
-        fallbackHoisted.Add(IsUnreachableCallExpr(fallback)
-            ? new ExprStmt(fallback)
-            : new ExprStmt(new Assign(null, target, fallback) { Type = payload }));
+        fallbackHoisted.Add(FillFromArm(target, fallback, payload));
         pre.Add(new DeclStmt(new List<LocalDecl> { new(temp, null) }));
         pre.Add(new If(isErr, new Block(fallbackHoisted),
             new Block(new List<CStmt> { new ExprStmt(new Assign(null, target, value) { Type = payload }) })));

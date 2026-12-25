@@ -1052,10 +1052,7 @@ internal sealed partial class CSharpBackend
                 // any non-statement-position use.)
                 if (IsUnreachableCall(inner))
                 {
-                    // A trap that says why (task #63: a function compiled as a trap carries its reason as one plain string
-                    // segment, already free of quotes and backslashes); the bare form is C23's `unreachable()`.
-                    var reason = inner is Call { Args: [LitStr { Segments: [var segment] }] } ? segment : "\"unreachable() reached\"";
-                    sb.Append(pad).Append("throw new System.Diagnostics.UnreachableException(").Append(reason).Append(");\n");
+                    sb.Append(pad).Append(UnreachableThrow(inner)).Append(";\n");
                     break;
                 }
                 if (inner is CondExpr { Type.Unqualified: CType.VoidType } ct)
@@ -1616,6 +1613,17 @@ internal sealed partial class CSharpBackend
         return e is Call { Callee: "__dotcc_unreachable" };
     }
 
+    /// <summary>The C# <c>throw</c> an <c>unreachable</c> (<see cref="IsUnreachableCall"/>) is written as: a statement,
+    /// or the throw expression of a ternary arm, a switch arm or the right side of <c>??</c>. A trap that says why
+    /// (task #63: a function compiled as a trap carries its reason as one plain string segment, already free of quotes
+    /// and backslashes) keeps its reason; the bare form is C23's <c>unreachable()</c> and zig's <c>unreachable</c>.</summary>
+    private static string UnreachableThrow(CExpr e)
+    {
+        while (e is Paren p) { e = p.Inner; }
+        var reason = e is Call { Args: [LitStr { Segments: [var segment] }] } ? segment : "\"unreachable() reached\"";
+        return $"throw new System.Diagnostics.UnreachableException({reason})";
+    }
+
     // Render a try/catch body for a SetjmpGuard. C# requires a braced block here
     // (`try stmt;` is invalid), so a single (braceless) C statement is wrapped, and
     // a null body (the no-recovery swallow shape) becomes an empty `{ }`.
@@ -1993,8 +2001,11 @@ internal sealed partial class CSharpBackend
         for (var i = 0; i < ic.Args.Count; i++)
         {
             var arg = ic.Args[i];
-            if (IsVoidParam(arg.Type)) { continue; }
-            if (ic.ParamTypes is not { } pts)
+            var trap = IsUnreachableCall(arg);   // a `void` call that stands for a value: not an erased argument
+            if (IsVoidParam(arg.Type) && !trap) { continue; }
+            // The zig front end names no parameter types; an `unreachable` argument takes them from the pointer's own.
+            var paramTypes = ic.ParamTypes ?? (trap && ic.Callee.Type.Unqualified is CType.Func signature ? signature.Params : null);
+            if (paramTypes is not { } pts)
             {
                 parts.Add(Sub(arg, PAssign));
                 continue;
@@ -2075,6 +2086,14 @@ internal sealed partial class CSharpBackend
         text = "";
         var tgt = target.Unqualified;
         var src = value.Type.Unqualified;
+
+        // zig's `unreachable` where C# takes no throw expression (a call argument, a struct field initializer): a
+        // conditional whose other arm gives it the target's type, a pointer included.
+        if (IsUnreachableCall(value) && tgt is not CType.VoidType)
+        {
+            text = $"(true ? {UnreachableThrow(value)} : default({Cs(tgt)}))";
+            return true;
+        }
 
         // C's null pointer constant — an integer constant 0 — becomes C# `null`
         // where a POINTER is expected (C# won't convert int 0 to a pointer).
@@ -2521,7 +2540,11 @@ internal sealed partial class CSharpBackend
             // lazy right). The right is coerced to the payload type so `maybe_u8 orelse 0`
             // is `a ?? (byte)0`, not a `byte?`/`int` mismatch. Parenthesized → safe anywhere.
             case NullCoalesce nc:
-                return ($"({Sub(nc.Left, PUnary)} ?? {Coerced(nc.Right, nc.Type)})", PPrimary);
+            {
+                // zig's `x orelse unreachable`: a throw expression is legal on the right of `??` whatever the payload.
+                var right = IsUnreachableCall(nc.Right) ? UnreachableThrow(nc.Right) : Coerced(nc.Right, nc.Type);
+                return ($"({Sub(nc.Left, PUnary)} ?? {right})", PPrimary);
+            }
             // Zig error unions (Milestone B2). `return e;` in a `!T` fn → ErrUnion<P>.Ok(e);
             // a `!void` success carries no payload (`return;` / fall-off) → Ok(default). The
             // payload type rides on the node's CType.ErrorUnion, so the backend reads it back.
@@ -2925,7 +2948,7 @@ internal sealed partial class CSharpBackend
                     // test) is a C# throw expression: the void call has no value to give the other arm's type.
                     string ArmValue(CExpr a) =>
                         IsUnreachableCall(a)
-                            ? "throw new System.Diagnostics.UnreachableException(\"unreachable() reached\")"
+                            ? UnreachableThrow(a)
                             : cboolMismatch && CBoolRendered(a)
                             ? CoercionCast(a, Cs(t.Type))
                             : t.Type.IsArithmetic && a.Type.IsArithmetic && Cs(a.Type.Unqualified) != Cs(t.Type)
@@ -2976,7 +2999,7 @@ internal sealed partial class CSharpBackend
                         // An `unreachable` arm (std.fmt.digitToChar's `else => unreachable`) is a throw expression:
                         // the void call has no value of the switch's type, as in the ternary's arms.
                         var val = IsUnreachableCall(a.Value)
-                            ? "throw new System.Diagnostics.UnreachableException(\"unreachable() reached\")"
+                            ? UnreachableThrow(a.Value)
                             : Coerced(a.Value, sw.Type);
                         return a.Labels is null
                             ? $"_ => {val}"
@@ -4166,7 +4189,7 @@ internal sealed partial class CSharpBackend
         var temp = $"__ct{_condTemps++}";
         _pending.Add($"{Cs(t.Type)} {temp}");
         string Arm(CExpr arm) => Branch(() => IsUnreachableCall(arm)
-            ? "throw new System.Diagnostics.UnreachableException(\"unreachable() reached\")"
+            ? UnreachableThrow(arm)
             : $"{temp} = {armValue(arm)}");
         _pending.Add($"if ({cond}) {Arm(t.Then)} else {Arm(t.Else)}");
         return temp;

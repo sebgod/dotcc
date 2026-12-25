@@ -1,0 +1,144 @@
+#nullable enable
+
+using System.Collections.Generic;
+using System.Linq;
+
+namespace DotCC.FunctionalTests;
+
+/// <summary>The zig programs of GH #480, each returning 42 under zig: run by <see cref="ZigOptionalRunTests"/> and
+/// compared with zig by the <c>unreachable_value_*</c> rows of <see cref="ZigOracleTests"/>.</summary>
+public static class ZigUnreachableValuePrograms
+{
+    /// <summary>The programs as (name, source).</summary>
+    public static readonly (string Name, string Source)[] Programs =
+    [
+        ("unreachable_value_orelse_scalars", """
+            const C = enum { red, green };
+            fn o(x: u8) ?u8 { return x; }
+            fn o5(x: u5) ?u5 { return x; }
+            fn of(x: f32) ?f32 { return x; }
+            fn ob(x: bool) ?bool { return x; }
+            fn oc(x: C) ?C { return x; }
+            pub fn main() u8 {
+                const a = o(1) orelse unreachable;
+                const b = (o(2) orelse unreachable) + 2;
+                const c = o5(3) orelse unreachable;
+                const f = of(1.5) orelse unreachable;
+                const t = ob(true) orelse unreachable;
+                const e = oc(.green) orelse unreachable;
+                const p = (o(4) orelse (unreachable));
+                const n = o(5) orelse (o(6) orelse unreachable);
+                var r: u8 = a + b + c + p + n;
+                if (f == 1.5) r += 1;
+                if (t) r += 1;
+                if (e == .green) r += 1;
+                var x: u8 = 0;
+                x = o(10) orelse unreachable;
+                x += o(12) orelse unreachable;
+                _ = o(1) orelse unreachable;
+                var w: u8 = 3;
+                while (o(w) orelse unreachable > 0) w -= 1;
+                return r + x + w;
+            }
+            """),
+        ("unreachable_value_orelse_aggregates", """
+            const S = struct { v: u8 };
+            const U = union(enum) { a: u8, b: void };
+            const P = struct { x: u8, y: u8 };
+            fn o(x: u8) ?u8 { return x; }
+            fn os(x: u8) ?S { return .{ .v = x }; }
+            fn ou(x: u8) ?U { return .{ .a = x }; }
+            fn ot(x: u8) ?struct { u8, u8 } { return .{ x, x + 1 }; }
+            fn str(x: u8) ?[]const u8 { return if (x == 0) null else "abc"; }
+            fn id(comptime T: type, x: T) ?T { return x; }
+            fn dbl(x: u8) u8 { return x * 2; }
+            fn op(p: *u8) ?*u8 { return p; }
+            pub fn main() u8 {
+                const sv = (os(3) orelse unreachable).v;
+                const uv = switch (ou(4) orelse unreachable) { .a => |q| q, .b => 0 };
+                const a, const b = ot(5) orelse unreachable;
+                const s = str(1) orelse unreachable;
+                const g = id(u8, 7) orelse unreachable;
+                const d = dbl(o(2) orelse unreachable);
+                const h = P{ .x = o(1) orelse unreachable, .y = 2 };
+                var z: u8 = 7;
+                const pz = op(&z) orelse unreachable;
+                const len: u8 = @intCast(s.len);
+                return sv + uv + a + b + len + g + d + h.x + h.y + pz.*;
+            }
+            """),
+        ("unreachable_value_capture_if", """
+            fn o(x: u8) ?u8 { return x; }
+            fn no() ?u8 { return null; }
+            fn e(x: u8) !u8 { if (x == 9) return error.N; return x; }
+            fn s(x: u8) ?[]const u8 { _ = x; return "xy"; }
+            fn ret(x: u8) u8 { return if (o(x)) |v| v else unreachable; }
+            pub fn main() u8 {
+                const a = (if (o(1)) |x| x else unreachable) + 2;
+                const b = if (o(2)) |x| x else unreachable;
+                const c: u8 = if (o(3)) |x| x else unreachable;
+                const d = if (e(4)) |x| x else |_| unreachable;
+                const f = if (o(0)) |_| @as(u8, 5) else unreachable;
+                const g = if (no()) |_| unreachable else s(1).?;
+                const h = if (e(9)) |_| unreachable else |_| @as(u8, 6);
+                const i: u8 = if (no()) |_| unreachable else 7;
+                const j: []const u8 = if (o(1)) |_| "hello" else unreachable;
+                const k: []const u8 = if (no()) |_| unreachable else "ab";
+                const glen: u8 = @intCast(g.len);
+                const jlen: u8 = @intCast(j.len);
+                const klen: u8 = @intCast(k.len);
+                return a + b + c + d + f + glen + h + i + jlen + klen + ret(3);
+            }
+            """),
+        ("unreachable_value_sinks_and_loops", """
+            const P = struct { x: u8, y: u8 };
+            fn e(x: u8) ![]const u8 { if (x == 9) return error.N; return "abcd"; }
+            fn s(x: u8) ?[]const u8 { return if (x == 0) null else "abc"; }
+            fn twice(x: u8) u8 { return x * 2; }
+            fn err(k: u8) !u8 { return if (k == 1) 0 else unreachable; }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                const a: []const u8 = if (k == 1) "abc" else unreachable;
+                const b: []const u8 = switch (k) { 1 => "ab", else => unreachable };
+                const d: []const u8 = e(1) catch unreachable;
+                const f: []const u8 = s(1) orelse unreachable;
+                const arr = [_]u8{ 1, 2, 3 };
+                const g = for (arr) |x| { if (x == 3) break x; } else unreachable;
+                var i: u8 = 0;
+                const h = while (i < 10) : (i += 1) { if (i == 5) break i; } else unreachable;
+                if (k == 0) _ = twice(unreachable);
+                const fp: *const fn (u8) u8 = &twice;
+                if (k == 0) _ = fp(unreachable);
+                const m: u8 = switch (k) { 1 => 20, else => unreachable };
+                const n = if (k == 1) @as(u8, 2) else unreachable;
+                const q = P{ .x = 0, .y = if (k == 1) 0 else unreachable };
+                const z = err(k) catch unreachable;
+                const alen: u8 = @intCast(a.len);
+                const blen: u8 = @intCast(b.len);
+                const dlen: u8 = @intCast(d.len);
+                const flen: u8 = @intCast(f.len);
+                return alen + blen + dlen + flen + g + h + m + n + q.y + z;
+            }
+            """),
+        ("unreachable_value_issue_programs", """
+            const S = struct { v: u8 };
+            fn o(x: u8) ?u8 { return x; }
+            fn o5(x: u5) ?u5 { return x; }
+            fn os(x: u8) ?S { return .{ .v = x }; }
+            fn e(x: u8) !u8 { if (x == 9) return error.N; return x; }
+            pub fn main() u8 {
+                const a = o(1) orelse unreachable;
+                const c = o5(1) orelse unreachable;
+                const x = (o(1) orelse unreachable) + 2;
+                const y = (if (o(1)) |v| v else unreachable) + 2;
+                const z = (os(1) orelse unreachable).v + 2;
+                const w = (e(1) catch unreachable) + 2;
+                return (a + 2) + (c + 2) + x + y + z + w + 24;
+            }
+            """),
+    ];
+
+    /// <summary><see cref="Programs"/> as theory rows.</summary>
+    public static IEnumerable<object[]> All => Programs.Select(p => new object[] { p.Name, p.Source });
+}

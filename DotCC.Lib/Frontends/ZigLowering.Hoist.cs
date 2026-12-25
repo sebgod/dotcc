@@ -153,6 +153,13 @@ internal sealed partial class ZigLowering
     private CType HoistedResultType(CType? sink, CType fallback, params IReadOnlyList<(Item Item, CExpr Value)> arms) =>
         sink is null ? PeerOfArms(arms) : sink.IsArithmetic && sink.Unqualified != CType.Bool ? sink : fallback;
 
+    /// <summary>The statement that fills a result temp from one arm of a value <c>if</c>, switch, block or loop: the arm's
+    /// value stored in <paramref name="target"/>, or, when the arm is <c>unreachable</c> (which has no value), the trap
+    /// run where it stands. A temp is never assigned an <c>unreachable</c>.</summary>
+    private static CStmt FillFromArm(CExpr target, CExpr value, CType type) => IsUnreachableCallExpr(value)
+        ? new ExprStmt(value)
+        : new ExprStmt(new Assign(null, target, value) { Type = type });
+
     /// <summary>A value <c>if</c> an arm of which hoisted statements (<see cref="LowerArmIsolated"/>): no longer a ternary,
     /// but a statement <c>if</c> hoisted ahead of the enclosing statement, each branch running its arm's statements and
     /// filling one result temp, which is the value. <paramref name="savedImpure"/> is the watermark before the condition
@@ -171,9 +178,8 @@ internal sealed partial class ZigLowering
         }
         var temp = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = type });
         var target = new VarRef(temp) { Type = type, IsLValue = true };
-        // An `unreachable` arm has no value to store: it traps where it stands.
-        thenPre.Add(IsUnreachableCallExpr(then) ? new ExprStmt(then) : new ExprStmt(new Assign(null, target, then) { Type = type }));
-        elsePre.Add(IsUnreachableCallExpr(otherwise) ? new ExprStmt(otherwise) : new ExprStmt(new Assign(null, target, otherwise) { Type = type }));
+        thenPre.Add(FillFromArm(target, then, type));
+        elsePre.Add(FillFromArm(target, otherwise, type));
         buf.Add(new DeclStmt(new List<LocalDecl> { new(temp, null) }));
         buf.Add(new If(cond, new Block(thenPre), new Block(elsePre)));
         return new VarRef(temp) { Type = type };
@@ -221,10 +227,10 @@ internal sealed partial class ZigLowering
         {
             var body = new List<CStmt>(armHoists[i]);
             var value = arms[i].Value;
-            // An `unreachable` arm (or a void result) has no value to store.
-            body.Add(temp is null || IsUnreachableCallExpr(value)
+            // A void result has no value to store.
+            body.Add(temp is null
                 ? new ExprStmt(value)
-                : new ExprStmt(new Assign(null, new VarRef(temp) { Type = type, IsLValue = true }, value) { Type = type }));
+                : FillFromArm(new VarRef(temp) { Type = type, IsLValue = true }, value, type));
             if (!EndsInJump(body)) { body.Add(new Break()); }
             sections.Add(new SwitchSection(arms[i].Labels ?? new List<SwitchLabel> { new SwitchLabel(null) },
                 new List<CStmt> { new Block(body) }));

@@ -394,8 +394,8 @@ internal sealed partial class ZigLowering
         _hoistImpureSeen = savedImpure;   // the construct's internals are sequenced into the buffer
         buf.Add(new DeclStmt(new List<LocalDecl> { new(resSym, new DefaultLit { Type = resultType }) }));
         var resRef = new VarRef(resSym) { Type = resultType, IsLValue = true };
-        thenStmts.Add(new ExprStmt(new Assign(null, resRef, thenVal) { Type = resultType }));
-        elseStmts.Add(new ExprStmt(new Assign(null, resRef, elseVal) { Type = resultType }));
+        thenStmts.Add(FillFromArm(resRef, thenVal, resultType));
+        elseStmts.Add(FillFromArm(resRef, elseVal, resultType));
         buf.Add(new If(test, new Block(thenStmts), new Block(elseStmts)));
         return new VarRef(resSym) { Type = resultType };
     }

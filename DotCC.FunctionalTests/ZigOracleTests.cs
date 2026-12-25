@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using DotCC;
 using Shouldly;
 using Xunit;
@@ -12601,7 +12602,7 @@ public sealed class ZigOracleTests
             true true 2
             true false true true true true
             """ },
-    };
+    }.Concat(ZigUnreachableValuePrograms.Programs.Select(p => new object[] { p.Name, p.Source, 42, "" }));
 
     private static string Norm(string s) => s.ReplaceLineEndings("\n").TrimEnd('\n');
 
