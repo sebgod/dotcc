@@ -96,10 +96,13 @@ public sealed class ConstexprTests
         finally { File.Delete(src); }
     }
 
-    [Fact]
-    public void Value_not_representable_in_the_declared_type_is_rejected()
+    [Theory]
+    [InlineData("constexpr unsigned char b = 300;")]
+    [InlineData("constexpr signed char b = -129;")]
+    [InlineData("constexpr bool b = 5;")]   // one bit: 0 and 1
+    public void Value_not_representable_in_the_declared_type_is_rejected(string declaration)
     {
-        var src = WriteTemp("constexpr unsigned char b = 300; int main(void) { return b; }");
+        var src = WriteTemp(declaration + " int main(void) { return b; }");
         try
         {
             Should.Throw<CompileException>(() => Emit(src))

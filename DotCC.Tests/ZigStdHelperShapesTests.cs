@@ -709,7 +709,7 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #82: `comptime first: { … }` runs in the comptime interpreter (arrays `++`-joined element by element) into
         // a static, and a shift amount takes a cast builtin's type.
-        cs.ShouldContain("__ctblk0 = Libc.GlobalArrayFrom<byte>(new byte[]{ (byte)240, (byte)240, (byte)240, (byte)240, (byte)241, (byte)241, (byte)241, (byte)241 });");
+        cs.ShouldContain("__ctblk0 = Libc.GlobalArrayFrom<byte>(new byte[]{ 240, 240, 240, 240, 241, 241, 241, 241 });");
     }
 
     [Fact]
@@ -955,7 +955,7 @@ public sealed class ZigStdHelperShapesTests
         // its slice becomes a pinned static. Two silent miscompiles: lowered as runtime code it returned a slice over the
         // frame's `stackalloc` (dangling), and the interpreter had skipped the `const final = result;` array copy (all zeros).
         cs.ShouldMatch(@"return new ConstSlice<byte>\(comptime__anon\d+, 3UL\);");
-        cs.ShouldContain("Libc.GlobalArrayFrom<byte>(new byte[]{ (byte)10, (byte)12, (byte)14 });");
+        cs.ShouldContain("Libc.GlobalArrayFrom<byte>(new byte[]{ 10, 12, 14 });");
         cs.ShouldContain("new Color[]{ (Color)(byte)2, (Color)(byte)9 }");
         cs.ShouldNotContain("stackalloc Color");
     }
@@ -2378,7 +2378,7 @@ public sealed class ZigStdHelperShapesTests
         // statement at a time, each statement's locals published as comptime values for the next one's lowering, and a
         // tuple is iterated by unrolling with `kv.@"0"` read by position. zig returns 45.
         cs.ShouldMatch(@"counts = comptime__anon\d+, len = 7u, peak = 6u, label_len = 15u");
-        cs.ShouldContain("Libc.GlobalArrayFrom<byte>(new byte[]{ (byte)1, (byte)2, (byte)3, (byte)4, (byte)5, (byte)6, (byte)7 });");
+        cs.ShouldContain("Libc.GlobalArrayFrom<byte>(new byte[]{ 1, 2, 3, 4, 5, 6, 7 });");
     }
 
     [Fact]
@@ -2461,7 +2461,7 @@ public sealed class ZigStdHelperShapesTests
         // the helper iterating it is called only from the comptime block, so zig accepts it. `return .{ … }` at a `?Entry`
         // result is the optional's payload. zig returns 58.
         cs.ShouldMatch(@"values = comptime__anon\d+, len = 3u, longest = 5u");
-        cs.ShouldContain("Libc.GlobalArrayFrom<byte>(new byte[]{ (byte)1, (byte)3, (byte)10 });");
+        cs.ShouldContain("Libc.GlobalArrayFrom<byte>(new byte[]{ 1, 3, 10 });");
         cs.ShouldContain("public static Table small = Table_init__ct");
         cs.ShouldContain("public static Table other = Table_init__ct");
         cs.ShouldContain("return new Entry { key = k, value = t.values[i] };");

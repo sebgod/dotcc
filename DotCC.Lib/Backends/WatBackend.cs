@@ -3159,7 +3159,7 @@ internal sealed partial class WatBackend
             else
             {
                 EmitExpr(a.Value);
-                EmitConvert(a.Value.Type, vr.Type);
+                EmitConvert(a.Value.Type, a.StoreType);
             }
             Line($"local.tee ${LocalName(vr.Sym)}");
             return;
@@ -3192,7 +3192,7 @@ internal sealed partial class WatBackend
             ReleaseScratch("addr");
             return;
         }
-        var tt = a.Target.Type;
+        var tt = a.StoreType;
 
         // A scratch holds a value or an address while another operand is evaluated; that
         // operand acquires its own (see AcquireScratch), so it cannot overwrite this one.
@@ -3273,6 +3273,26 @@ internal sealed partial class WatBackend
         }
         EmitExpr(c.Operand);
         EmitConvert(c.Operand.Type, c.Target);
+        // A type narrower than its storage (zig's u5) wraps at its own width.
+        if (!c.InRange && c.Target.Unqualified is CType.Prim { Integer: true, FillsStorage: false } to) { EmitWrap(to); }
+    }
+
+    /// <summary>Bring the integer on the stack into the range of <paramref name="to"/>, a type with fewer bits than its
+    /// storage: the low bits, masked out, or for a signed type shifted up to the sign bit and back.</summary>
+    private void EmitWrap(CType.Prim to)
+    {
+        var vt = ValType(to);
+        if (!to.Signed)
+        {
+            Line($"{vt}.const {to.Range.Max}");
+            Line($"{vt}.and");
+            return;
+        }
+        foreach (var shift in (ReadOnlySpan<string>)["shl", "shr_s"])
+        {
+            Line($"{vt}.const {(vt == "i64" ? 64 : 32) - to.Bits}");
+            Line($"{vt}.{shift}");
+        }
     }
 
     private void EmitConvert(CType from, CType to)

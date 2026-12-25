@@ -34,7 +34,7 @@ public enum TypeQual
 /// diagnostics, <see cref="Describe"/> gives a source-C spelling. Qualifiers ride
 /// along via <see cref="Quals"/>.
 /// </summary>
-public abstract record CType
+public abstract partial record CType
 {
     /// <summary>Qualifiers applied to this type (const/volatile/_Atomic/restrict).</summary>
     public TypeQual Quals { get; init; } = TypeQual.None;
@@ -108,10 +108,12 @@ public abstract record CType
     // ---- the kinds -------------------------------------------------------
 
     /// <summary>A scalar (arithmetic) type — integer or floating. <see cref="Name"/>
-    /// is the canonical C spelling, doubling as the stable identity a backend's
-    /// type-mapper keys on; <see cref="Signed"/> distinguishes signedness for
-    /// integer conversions and <see cref="Bytes"/> gives the width.</summary>
-    public sealed record Prim(string Name, int Bytes, bool Integer, bool Signed) : CType
+    /// is the canonical C spelling (zig's for a width C has no type of, <c>u21</c>), doubling as the
+    /// stable identity a backend's type-mapper keys on: C tells types of one width apart by it
+    /// (<c>long</c> and <c>long long</c>). <see cref="Signed"/> and <see cref="Bits"/> say which values
+    /// an integer type has, and <see cref="Bytes"/> the memory one takes. The rules of the integer
+    /// types are in <c>CType.Integers.cs</c>.</summary>
+    public sealed partial record Prim(string Name, int Bits, bool Integer, bool Signed) : CType
     {
         /// <summary>Zig's <c>comptime_int</c> (see <see cref="ComptimeInt"/>): an <c>__int128</c> carrier that
         /// compares unequal to a plain <c>i128</c>, so <c>@typeInfo</c> and generic keys can tell them apart.</summary>
@@ -416,9 +418,9 @@ public abstract record CType
     public static readonly CType Bool = new Prim("_Bool", 1, true, false);
     /// <summary>Plain <c>char</c>, whose sign C leaves to the implementation (C11 6.2.5p15): dotcc's is unsigned, on every
     /// target and in <c>&lt;limits.h&gt;</c> (a C# <c>byte</c>).</summary>
-    public static readonly CType Char = new Prim("char", 1, true, false);
-    public static readonly CType SChar = new Prim("signed char", 1, true, true);
-    public static readonly CType UChar = new Prim("unsigned char", 1, true, false);
+    public static readonly CType Char = new Prim("char", 8, true, false);
+    public static readonly CType SChar = new Prim("signed char", 8, true, true);
+    public static readonly CType UChar = new Prim("unsigned char", 8, true, false);
 
     /// <summary>C23 <c>char8_t</c> (<c>&lt;uchar.h&gt;</c>) — an unsigned 8-bit UTF-8
     /// code unit (<c>unsigned char</c>). dotcc lowers it to C# <c>byte</c>, exactly
@@ -427,16 +429,16 @@ public abstract record CType
     /// no new machinery. A distinct Prim (not <see cref="Char"/> / <see cref="UChar"/>)
     /// purely for type fidelity (<c>_Generic</c>, diagnostics); it renders to
     /// <c>byte</c>, so every byte-coercion rule applies unchanged.</summary>
-    public static readonly CType Char8 = new Prim("char8_t", 1, true, false);
-    public static readonly CType Short = new Prim("short", 2, true, true);
-    public static readonly CType UShort = new Prim("unsigned short", 2, true, false);
+    public static readonly CType Char8 = new Prim("char8_t", 8, true, false);
+    public static readonly CType Short = new Prim("short", 16, true, true);
+    public static readonly CType UShort = new Prim("unsigned short", 16, true, false);
 
     /// <summary>C11 <c>char16_t</c> (<c>&lt;uchar.h&gt;</c>) — an unsigned 16-bit code
     /// unit (<c>uint_least16_t</c>). dotcc lowers it to C# <c>char</c> (also a 16-bit
     /// UTF-16 code unit), so <c>char16_t*</c> arithmetic walks 2 bytes and <c>u"…"</c>
     /// carries real UTF-16. A distinct Prim (not <see cref="UShort"/>) so the backend
     /// can spell it <c>char</c> while keeping the unsigned-16-bit arithmetic identity.</summary>
-    public static readonly CType Char16 = new Prim("char16_t", 2, true, false);
+    public static readonly CType Char16 = new Prim("char16_t", 16, true, false);
 
     /// <summary>C <c>wchar_t</c> (<c>&lt;wchar.h&gt;</c>). dotcc commits to the
     /// <em>MSVC-shaped</em> wchar_t — an unsigned 16-bit UTF-16 code unit — so it
@@ -446,7 +448,7 @@ public abstract record CType
     /// A <em>distinct</em> Prim (not <see cref="Char16"/>) for type fidelity in
     /// diagnostics/<c>sizeof</c>; the backend renders both to <c>char</c>, so every
     /// <c>char</c>-coercion rule applies unchanged.</summary>
-    public static readonly CType WChar = new Prim("wchar_t", 2, true, false);
+    public static readonly CType WChar = new Prim("wchar_t", 16, true, false);
 
     /// <summary>C11 <c>char32_t</c> (<c>&lt;uchar.h&gt;</c>) — an unsigned 32-bit code
     /// unit (<c>uint_least32_t</c>). dotcc lowers it to C# <c>uint</c> (a plain 32-bit
@@ -457,29 +459,29 @@ public abstract record CType
     /// A distinct Prim (not <see cref="UInt"/>) so the backend keeps type fidelity for
     /// diagnostics/<c>sizeof</c>; it renders to <c>uint</c>, which is already a fully
     /// wired C# integer type (no coercion-table entry needed, unlike <c>char</c>).</summary>
-    public static readonly CType Char32 = new Prim("char32_t", 4, true, false);
-    public static readonly CType Int = new Prim("int", 4, true, true);
-    public static readonly CType UInt = new Prim("unsigned int", 4, true, false);
-    public static readonly CType Long = new Prim("long", 8, true, true);
-    public static readonly CType ULong = new Prim("unsigned long", 8, true, false);
-    public static readonly CType LongLong = new Prim("long long", 8, true, true);
-    public static readonly CType ULongLong = new Prim("unsigned long long", 8, true, false);
+    public static readonly CType Char32 = new Prim("char32_t", 32, true, false);
+    public static readonly CType Int = new Prim("int", 32, true, true);
+    public static readonly CType UInt = new Prim("unsigned int", 32, true, false);
+    public static readonly CType Long = new Prim("long", 64, true, true);
+    public static readonly CType ULong = new Prim("unsigned long", 64, true, false);
+    public static readonly CType LongLong = new Prim("long long", 64, true, true);
+    public static readonly CType ULongLong = new Prim("unsigned long long", 64, true, false);
 
     /// <summary>The 128-bit integer types — GCC's <c>__int128</c> / <c>unsigned __int128</c> in C,
     /// Zig's <c>i128</c> / <c>u128</c>. Both lower to C# <see cref="System.Int128"/> /
     /// <see cref="System.UInt128"/> (BCL primitives — all arithmetic comes for free). 16 bytes;
     /// <see cref="UsualArithmetic"/> ranks them above <c>long</c> structurally on <c>Bytes</c>.</summary>
-    public static readonly CType Int128 = new Prim("__int128", 16, true, true);
-    public static readonly CType UInt128 = new Prim("unsigned __int128", 16, true, false);
+    public static readonly CType Int128 = new Prim("__int128", 128, true, true);
+    public static readonly CType UInt128 = new Prim("unsigned __int128", 128, true, false);
 
     /// <summary>Zig's <c>comptime_int</c>, the type of an untyped integer known at compile time. It renders as
     /// <see cref="Int128"/> (the carrier every comptime-only computation already uses) but is a distinct value,
     /// so <c>@typeInfo(@TypeOf(x))</c> answers <c>.comptime_int</c> and an <c>anytype</c> parameter bound to one
     /// becomes a comptime VALUE parameter, instantiated per value, as in zig.</summary>
-    public static readonly CType ComptimeInt = new Prim("__int128", 16, true, true) { IsComptimeInt = true };
-    public static readonly CType Float = new Prim("float", 4, false, true);
-    public static readonly CType Double = new Prim("double", 8, false, true);
-    public static readonly CType LongDouble = new Prim("long double", 8, false, true);
+    public static readonly CType ComptimeInt = new Prim("__int128", 128, true, true) { IsComptimeInt = true };
+    public static readonly CType Float = new Prim("float", 32, false, true);
+    public static readonly CType Double = new Prim("double", 64, false, true);
+    public static readonly CType LongDouble = new Prim("long double", 64, false, true);
 
     /// <summary>C <c>size_t</c> — dotcc lowers it to C# <c>ulong</c>.</summary>
     public static readonly CType SizeT = ULong;
@@ -497,67 +499,4 @@ public abstract record CType
 
     /// <summary>The decayed type of a string literal: <c>char*</c> (i.e. <c>byte*</c>).</summary>
     public static CType CharPtr => new Pointer(Char);
-
-    // ---- conversions ----------------------------------------------------
-
-    /// <summary>
-    /// C's usual arithmetic conversions (§6.3.1.8): the common type two
-    /// arithmetic operands are converted to before a binary <c>+ - * / %</c>,
-    /// bitwise <c>&amp; | ^</c>, or relational/equality operator applies. Derived
-    /// structurally from operand width (<see cref="Prim.Bytes"/>) and signedness
-    /// (<see cref="Prim.Signed"/>) — there is no per-type table. For a
-    /// non-arithmetic operand the result is meaningless; callers resolve those
-    /// (pointer arithmetic, the relational <c>int</c> result) before calling
-    /// this, so it falls back to <see cref="Int"/>.
-    /// </summary>
-    /// <summary>C's integer promotions (§6.3.1.1): an integer type of rank below
-    /// <c>int</c> — <c>char</c>/<c>short</c>/<c>_Bool</c> and their unsigned
-    /// twins — promotes to <c>int</c> (all its values fit). Anything else passes
-    /// through. The type of unary <c>+ - ~</c>, and the first step of
-    /// <see cref="UsualArithmetic"/>.</summary>
-    public static CType IntegerPromote(CType t) =>
-        OperandType(t) is var o && o.Unqualified is Prim { Integer: true, Bytes: < 4 } ? Int : o;
-
-    /// <summary>The type that an operand of type <paramref name="t"/> has in an arithmetic
-    /// expression, before any promotion: an enum is its underlying integer (C11 6.7.2.2p4), any
-    /// other type itself.</summary>
-    public static CType OperandType(CType t) => t.Unqualified is Enum e ? e.Underlying : t;
-
-    public static CType UsualArithmetic(CType a, CType b)
-    {
-        (a, b) = (OperandType(a), OperandType(b));
-        // A binary128 operand outranks every other arithmetic type (C23's `_Float128`, zig's `f128`).
-        if ((a.Unqualified is Float128Type && b.Unqualified.IsArithmetic) || (b.Unqualified is Float128Type && a.Unqualified.IsArithmetic))
-        {
-            return Float128;
-        }
-        if (a.Unqualified is not Prim pa || b.Unqualified is not Prim pb) { return Int; }
-
-        // Either operand floating → the wider floating operand wins (double
-        // outranks float); an integer operand doesn't participate further.
-        if (!pa.Integer || !pb.Integer)
-        {
-            if (pa.Integer) { return pb; }
-            if (pb.Integer) { return pa; }
-            // C 6.3.1.8: long double outranks double (both 8 bytes here), so rank by name first.
-            if (pa.Name == "long double") { return pa; }
-            if (pb.Name == "long double") { return pb; }
-            return pa.Bytes >= pb.Bytes ? pa : pb;
-        }
-
-        // Integer promotion: a type of rank below `int` promotes to `int` (every
-        // such type — byte/sbyte/short/ushort — is representable in int).
-        static Prim Promote(Prim p) => p.Bytes < 4 ? (Prim)Int : p;
-        var x = Promote(pa);
-        var y = Promote(pb);
-
-        // Same signedness → the higher rank (wider) type.
-        if (x.Signed == y.Signed) { return x.Bytes >= y.Bytes ? x : y; }
-
-        // Mixed signedness: the unsigned operand wins unless the signed operand's
-        // rank is strictly greater (a wider signed type represents every value of
-        // the narrower unsigned type, so C keeps the result signed).
-        var (uns, sig) = x.Signed ? (y, x) : (x, y);
-        return sig.Bytes > uns.Bytes ? sig : uns;
-    }
 }

@@ -316,7 +316,7 @@ public sealed class ZigConstStorageTests
             pub fn main() u8 { return field().*; }
             """);
         cs.ShouldContain("ref root__anon0.k[0]))[1];");
-        cs.ShouldContain("__o->x = (byte)5;");
+        cs.ShouldContain("__o->x = 5;");
         cs.ShouldContain("CopyBlockUnaligned(__o->k, L(\"\\x15\\x16\\x17\"u8), 3 * (uint)sizeof(byte));");
     }
 

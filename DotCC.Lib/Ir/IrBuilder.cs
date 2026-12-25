@@ -632,16 +632,10 @@ internal sealed partial class IrBuilder
     }
 
     /// <summary>C23 §6.7.1p6: a constexpr initializer must be exactly representable
-    /// in the object's type. Derived from <see cref="CType.Prim"/>'s width +
-    /// signedness; 8-byte types accept any <c>long</c> bit pattern, and non-Prim
+    /// in the object's type. A 64-bit type accepts any <c>long</c> bit pattern, and non-Prim
     /// integer types (enum) skip the check.</summary>
-    private static bool ConstexprRepresentable(long v, CType t) => t.Unqualified switch
-    {
-        CType.Prim { Bytes: 8 } => true,
-        CType.Prim { Signed: true, Bytes: var b } => v >= -(1L << (b * 8 - 1)) && v < 1L << (b * 8 - 1),
-        CType.Prim { Signed: false, Bytes: var b } => v >= 0 && v < 1L << (b * 8),
-        _ => true,
-    };
+    private static bool ConstexprRepresentable(long v, CType t) =>
+        t.Unqualified is not CType.Prim p || p.Bits >= 64 || p.Holds(v);
 
     /// <summary>Walk a DECLARATION's <c>AttrList</c> collecting the attributes that
     /// stick to the declared function symbol: `noreturn` (a bare ID pre-C23; the

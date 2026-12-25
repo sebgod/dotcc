@@ -1723,6 +1723,8 @@ internal sealed partial class CSharpBackend
     private bool IsCSharpCompound(Assign a, BinOp op)
     {
         var target = a.Target.Type.Unqualified;
+        // A type narrower than the C# one that carries it (zig's u5) wraps at its own width, which C# does not know.
+        if (target is CType.Prim { Integer: true, FillsStorage: false }) { return op is not (BinOp.Add or BinOp.Sub or BinOp.Mul or BinOp.Shl); }
         // A pointer steps in both languages, and a complex has the runtime type's operators.
         if (a.OpType is not { } common || !target.IsArithmetic) { return true; }
         // Storing into a _Bool tests the result against 0, and C# has no such operators on an enum.
@@ -1743,9 +1745,9 @@ internal sealed partial class CSharpBackend
     {
         var (target, again) = EvaluatedOnce(a.Target);
         var type = a.Target.Type.Unqualified;
-        var common = (a.OpType ?? (type.IsArithmetic ? CType.UsualArithmetic(type, type) : type)).Unqualified;
+        var common = (a.OpType ?? (type is CType.Prim { Integer: true } integer ? integer.Computed : type.IsArithmetic ? CType.UsualArithmetic(type, type) : type)).Unqualified;
         CExpr value = new Binary(op, _module?.Promoted(again) ?? again, a.Value) { Type = common, UsualConversions = op is not (BinOp.Shl or BinOp.Shr), Pos = a.Pos };
-        if (Cs(common) != Cs(type)) { value = new Cast(type, value) { Type = type, Pos = a.Pos }; }
+        if (Cs(common) != Cs(type) || common != type && type is CType.Prim { FillsStorage: false }) { value = new Cast(type, value) { Type = type, Pos = a.Pos }; }
         return a with { CompoundOp = null, OpType = null, Target = target, Value = value };
     }
 
@@ -1883,7 +1885,7 @@ internal sealed partial class CSharpBackend
         Paren p => BareLValue(p.Inner),
         VarRef v => GlobalName(v.Sym),
         Member m => $"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}{DotCC.EmitHelpers.Id(m.Field)}",
-        Index ix => $"{Sub(ix.Base, PPostfix)}[{Expr(DecayEnum(ix.Idx))}]",
+        Index ix => $"{Sub(ix.Base, PPostfix)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]",
         Unary { Op: UnOp.Deref } u => $"*{Sub(u.Operand, PUnary)}",
         _ => Expr(e),
     };
@@ -2083,6 +2085,12 @@ internal sealed partial class CSharpBackend
         // Integer narrowing / sign change C# won't do implicitly.
         if (src is CType.Prim { Integer: true } && tgt is CType.Prim { Integer: true })
         {
+            // A typed constant (zig's `@as(u8, 5)`) stores as the bare number wherever C# converts that.
+            if (value is Cast { InRange: true, Operand: LitInt { Value: { } typed } number } && number.Type.Unqualified == CType.Int && ConstFitsTarget(typed, Cs(tgt)))
+            {
+                text = Expr(number);
+                return true;
+            }
             var s = Cs(src);
             var t2 = Cs(tgt);
             if (s == t2 || !IsIntegerCs(s) || !IsIntegerCs(t2)) { return false; }
@@ -2099,6 +2107,7 @@ internal sealed partial class CSharpBackend
             {
                 _convGate.Narrowing(s, t2, _currentFnName, value.Pos.Line);
             }
+            value = Promoted(value);
             var cast = $"({t2})({Expr(value)})";
             // An out-of-range CONSTANT cast is CS0221 unless wrapped in unchecked. As RenderCast and CoercionCast rule, a constant
             // EXPRESSION not proven to fit is wrapped too: `unsigned char b = 250u + 10u;` is 260, C's 4, and C# rejected it.
@@ -2293,7 +2302,7 @@ internal sealed partial class CSharpBackend
             case Paren p: return FoldConst(p.Inner, out v);
             case ComptimeFold { Resolved: { } r }: return FoldConst(r, out v);
             case Cast c when FoldConst(c.Operand, out v):
-                if (c.Target.Unqualified is CType.Prim { Integer: true } tp) { v = TruncateTo(v, tp); }
+                if (c.Target.Unqualified is CType.Prim { Integer: true } tp) { v = unchecked((long)tp.Wrap(v)); }
                 return true; // pointer (and other reinterpret) casts preserve the value
             case Unary u when FoldConst(u.Operand, out v):
                 switch (u.Op)
@@ -2332,14 +2341,6 @@ internal sealed partial class CSharpBackend
         CType.Enum e => e.SizeOf,
         CType.Array { Count: { } n } a when ConstantSizeOf(a.Element) is { } element => n * element,
         _ => null,
-    };
-
-    private static long TruncateTo(long v, CType.Prim p) => p.Bytes switch
-    {
-        1 => p.Signed ? (sbyte)v : (byte)v,
-        2 => p.Signed ? (short)v : (ushort)v,
-        4 => p.Signed ? (int)v : (uint)v,
-        _ => v,
     };
 
     /// <summary>Render a declaration in statement position: its variables in order, neighbours of one C# type in one C#
@@ -2743,7 +2744,7 @@ internal sealed partial class CSharpBackend
                 {
                     return ($"{Sub(ix.Base, PAdd)} + {Sub(DecayEnum(ix.Idx), PMul)} * {FlatCount(ix.Type)}", PAdd);
                 }
-                var t = $"{Sub(ix.Base, PPostfix)}[{Expr(DecayEnum(ix.Idx))}]";
+                var t = $"{Sub(ix.Base, PPostfix)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]";
                 return QualifiedRead(ix, t, PPostfix);
             }
             // A `void` field is omitted from its struct (StructText), so reading one is the void value itself.
@@ -3020,7 +3021,7 @@ internal sealed partial class CSharpBackend
                 {
                     // Plain `=` coerces the value to the target type (C narrowing /
                     // sign / pointer conversions C# requires explicitly).
-                    var rhs = TryCoerceCast(a.Value, a.Target.Type, out var ct) ? ct : Sub(a.Value, PAssign);
+                    var rhs = TryCoerceCast(a.Value, a.StoreType, out var ct) ? ct : Sub(a.Value, PAssign);
                     return ($"{Sub(a.Target, PUnary)} = {rhs}", PAssign);
                 }
             case Unary u: return RenderUnary(u);
@@ -3034,7 +3035,7 @@ internal sealed partial class CSharpBackend
     /// <c>++x</c>.</summary>
     private string Signed(char sign, CExpr operand)
     {
-        var text = Sub(DecayEnum(operand), PUnary);
+        var text = Sub(Promoted(DecayEnum(operand)), PUnary);
         return text.StartsWith(sign) ? $"{sign}({text})" : $"{sign}{text}";
     }
 
@@ -3073,7 +3074,7 @@ internal sealed partial class CSharpBackend
             case UnOp.Neg when Cs(u.Operand.Type.Unqualified) is "uint":
                 return ($"unchecked(0u - {Sub(DecayEnum(u.Operand), PUnary)})", PPrimary);
             case UnOp.Neg: return (Signed('-', u.Operand), PUnary);
-            case UnOp.BitNot: return ($"~{Sub(DecayEnum(u.Operand), PUnary)}", PUnary);
+            case UnOp.BitNot: return ($"~{Sub(Promoted(DecayEnum(u.Operand)), PUnary)}", PUnary);
             // &fn where fn is a function already decays to `&fn` in the VarRef
             // case — don't emit a second `&`.
             case UnOp.AddrOf when u.Operand is VarRef { Sym.Kind: SymKind.Func }: return Render(u.Operand);
@@ -3133,6 +3134,7 @@ internal sealed partial class CSharpBackend
         // C treats an enum operand as its underlying integer in every binary
         // context; C# allows few enum operators, so decay each operand first.
         b = b with { Left = DecayEnum(b.Left), Right = DecayEnum(b.Right) };
+        if (b.Op is BinOp.Shl or BinOp.Shr) { b = b with { Left = Promoted(b.Left), Right = Promoted(b.Right) }; }
         switch (b.Op)
         {
             case BinOp.Eq or BinOp.Ne or BinOp.Lt or BinOp.Gt or BinOp.Le or BinOp.Ge:
@@ -3235,7 +3237,7 @@ internal sealed partial class CSharpBackend
         var op = negate ? "==" : "!=";
         return e.Type.Unqualified switch
         {
-            CType.Prim { Name: not "_Bool" } => ($"{Sub(e, PEq)} {op} 0", PEq),
+            CType.Prim { Name: not "_Bool" } => ($"{Sub(Promoted(e), PEq)} {op} 0", PEq),
             CType.Pointer => ($"{Sub(e, PEq)} {op} null", PEq),
             CType.Func when !UnparenIsFunc(e) => ($"{Sub(e, PEq)} {op} null", PEq),
             _ => Not(($"Cond.B({Expr(e)})", PPostfix)),
@@ -3295,6 +3297,7 @@ internal sealed partial class CSharpBackend
     /// it for free — so signed-only and float pairs stay untouched.</summary>
     private (string Left, string Right) ReconcileOperands(CExpr left, CExpr right, int lp, int rp)
     {
+        if (CType.UsualArithmetic(left.Type, right.Type) == CType.Int) { (left, right) = (Promoted(left), Promoted(right)); }
         if (left.Type.Unqualified is CType.Prim { Integer: true } lt
             && right.Type.Unqualified is CType.Prim { Integer: true } rt
             && CType.UsualArithmetic(lt, rt) is CType.Prim common)
@@ -3304,6 +3307,15 @@ internal sealed partial class CSharpBackend
         }
         return (Sub(left, lp), Sub(right, rp));
     }
+
+    /// <summary>An operand that C# promotes to <c>int</c>, without a cast that only gave it its narrow type back
+    /// (<see cref="Cast.UndoesPromotion"/>): <c>(byte)(a + b) * c</c> is <c>(a + b) * c</c>.</summary>
+    private static CExpr Promoted(CExpr e) => e switch
+    {
+        Cast { UndoesPromotion: true } c => c.Operand,
+        Paren p when Promoted(p.Inner) is var inner && !ReferenceEquals(inner, p.Inner) => p with { Inner = inner, Type = inner.Type },
+        _ => e,
+    };
 
     /// <summary>True when <paramref name="t"/> is a function pointer: in dotcc's IR a
     /// fn-ptr is a bare <see cref="CType.Func"/> (rendered as a <c>delegate*&lt;…&gt;</c>),
@@ -3345,6 +3357,7 @@ internal sealed partial class CSharpBackend
     /// must be wrapped in <c>unchecked</c>. Cast binds at PUnary — no outer parens.</summary>
     private string CoercionCast(CExpr e, string to)
     {
+        e = Promoted(e);
         var text = $"({to})({Sub(e, PUnary)})";
         return IsIntegerCs(to) && IsConstExpr(e) && (HasPromotingUnary(e) || !ConstProvenToFit(e, to))
             ? $"unchecked({text})"
@@ -3393,6 +3406,11 @@ internal sealed partial class CSharpBackend
                 : ($"({Cs(c.Target)}){Sub(c.Operand, PPostfix)}.Real", PUnary);
         }
         if (IsNativeToManagedFnPtr(c.Target, c.Operand)) { return (FnPtrConversion(c.Target.Unqualified, c.Operand), PUnary); }
+        if (!c.InRange && c.Target.Unqualified is CType.Prim { Integer: true, FillsStorage: false } narrow && RenderWrap(c.Operand, narrow) is { } wrapped)
+        {
+            return wrapped;
+        }
+        if (c.Target.Unqualified is CType.Prim) { c = c with { Operand = Promoted(c.Operand) }; }
         var operandText = Sub(c.Operand, PUnary);
         var targetText = Cs(c.Target);
         // `(System.UInt128)*a` parses as a MULTIPLICATION in C#: a cast to a NON-keyword type followed by a unary
@@ -3410,6 +3428,43 @@ internal sealed partial class CSharpBackend
             return ($"unchecked({text})", PPrimary);
         }
         return (text, PUnary);
+    }
+
+    /// <summary>A conversion to an integer type narrower than the C# type that carries it (zig's <c>u5</c> in a
+    /// <c>byte</c>), which wraps at its own width: the low bits, masked out, or for a signed type shifted up to the sign bit
+    /// of what C# computes in and back. Null when the type of <paramref name="value"/> or the constant it is says that it
+    /// fits, so a plain cast does.</summary>
+    private (string, int)? RenderWrap(CExpr value, CType.Prim to)
+    {
+        if (value.Type.Unqualified is not CType.Prim { Integer: true } own || CType.Widens(own, to)) { return null; }
+        value = Promoted(value);
+        var from = value.Type;
+        if (TryConstInt(value, out var k) || TryConstIntExact(value, out k))
+        {
+            return to.Holds(k) ? null : ($"({Cs(to)}){to.Wrap(k)}", PUnary);
+        }
+        var (inv, computed) = (System.Globalization.CultureInfo.InvariantCulture, to.Computed);
+        // The operand in the type C# computes in. A mask below `int` applies to any type, and the cast to the carrier follows.
+        string Operand(int prec) => Cs(from) == Cs(computed) || !to.Signed && to.Bytes < 4 ? Sub(value, prec) : $"({Cs(computed)}){Sub(value, PUnary)}";
+        string text;
+        int textPrec;
+        if (to.Signed)
+        {
+            var shift = (computed.Bits - to.Bits).ToString(inv);
+            (text, textPrec) = ($"{Operand(PShift)} << {shift} >> {shift}", PShift);
+        }
+        else
+        {
+            var mask = to.Bits switch
+            {
+                < 32 => to.Range.Max.ToString(inv) + (Cs(from) == "System.UInt128" ? "u" : ""),
+                < 64 => to.Range.Max.ToString(inv) + "UL",
+                _ => $"((System.UInt128.One << {to.Bits.ToString(inv)}) - 1)",
+            };
+            (text, textPrec) = ($"{Operand(PBitAnd)} & {mask}", PBitAnd);
+        }
+        if (IsConstExpr(value)) { (text, textPrec) = ($"unchecked({text})", PPrimary); }
+        return to.Bytes < 4 ? ($"({Cs(to)}){(textPrec < PUnary ? $"({text})" : text)}", PUnary) : (text, textPrec);
     }
 
     /// <summary>A conversion to or from the runtime's binary128 <c>Float128</c> that its C# conversion operators would get

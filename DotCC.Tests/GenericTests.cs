@@ -52,6 +52,31 @@ public sealed class GenericTests
     }
 
     [Fact]
+    public void A_sum_of_long_and_long_long_has_the_higher_rank()
+    {
+        // C11 6.3.1.8: of two types as wide the one of higher rank, and beside an unsigned one of lower rank its unsigned twin.
+        var src = WriteTemp("""
+            int pick(long l, long long ll, unsigned long ul) {
+                int a = _Generic(l + ll, long: 1, long long: 2, default: 3);
+                int b = _Generic(ll + l, long: 1, long long: 2, default: 3);
+                int c = _Generic(ul * ll, unsigned long: 4, unsigned long long: 5, default: 6);
+                int d = _Generic(1 ? l : ll, long: 7, long long: 8, default: 9);
+                return a + b + c + d;
+            }
+            int main(void) { return pick(1, 2, 3); }
+            """);
+        try
+        {
+            var emitted = Compiler.EmitCSharp(new[] { src });
+            emitted.ShouldContain("int a = 2;");
+            emitted.ShouldContain("int b = 2;");
+            emitted.ShouldContain("int c = 5;");
+            emitted.ShouldContain("int d = 8;");
+        }
+        finally { File.Delete(src); }
+    }
+
+    [Fact]
     public void Controlling_expression_is_not_evaluated()
     {
         // C11 §6.5.1.1p3: the controlling expression of a generic selection is

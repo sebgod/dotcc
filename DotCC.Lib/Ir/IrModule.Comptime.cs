@@ -766,7 +766,7 @@ internal sealed partial class IrModule
             if (i.Type.Unqualified is CType.Prim { Integer: true, Signed: false, Bytes: < 4 } && fast is { } small)
             {
                 var intLit = new LitInt(i.Value.ToString(CultureInfo.InvariantCulture), small) { Type = CType.Int };
-                return new Cast(i.Type, intLit) { Type = i.Type };
+                return new Cast(i.Type, intLit) { Type = i.Type, InRange = true, UndoesPromotion = true };
             }
             return new LitInt(i.Value.ToString(CultureInfo.InvariantCulture), fast) { Type = i.Type };
         }
@@ -1230,7 +1230,7 @@ internal sealed partial class IrModule
         // `uint` (no cast below 4 bytes' promotion), whose exact 128-bit sum had folded 0xFFFFFFFF +% 2 to 2^32 + 1, not 1.
         // That is C's unsigned modulo and C#'s unchecked overflow too. A comptime_int stays exact.
         return combined is CtInt { Value: var exact } && b.Type?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false } wrapAt
-            ? new CtInt(WrapToWidth(exact, wrapAt), ((CtInt)combined).Type)
+            ? new CtInt(wrapAt.Wrap(exact), ((CtInt)combined).Type)
             : combined;
     }
 
@@ -1273,7 +1273,7 @@ internal sealed partial class IrModule
             BinOp.Shl => new CtInt(c >= 128 ? System.Int128.Zero : unchecked(a << (int)c), ty),
             // A right shift sees the left operand at its own width: an unsigned one is never sign-extended, so
             // `~@as(u64, 0) >> 42` (std.bit_set's last_item_mask) keeps its 22 low bits, not 128 bits of ones.
-            BinOp.Shr => new CtInt(ShiftRightSaturating(TypeOf(l).Unqualified is CType.Prim { Integer: true } lp ? WrapToWidth(a, lp) : a, c), ty),
+            BinOp.Shr => new CtInt(ShiftRightSaturating(TypeOf(l).Unqualified is CType.Prim { Integer: true } lp ? lp.Wrap(a) : a, c), ty),
             BinOp.BitAnd => new CtInt(a & c, ty),
             BinOp.BitOr => new CtInt(a | c, ty),
             BinOp.BitXor => new CtInt(a ^ c, ty),
@@ -1386,7 +1386,7 @@ internal sealed partial class IrModule
                 "ZigMath.SubWithOverflow" => unchecked(oa.Value - ob.Value),
                 _ => unchecked(oa.Value * ob.Value),
             };
-            var wrappedOv = WrapToWidth(exactOv, ovPrim);
+            var wrappedOv = ovPrim.Wrap(exactOv);
             return new CtStruct(new Dictionary<string, ComptimeValue>(System.StringComparer.Ordinal)
             {
                 ["0"] = new CtInt(wrappedOv, ovElem),
@@ -1610,16 +1610,6 @@ internal sealed partial class IrModule
         return null;
     }
 
-    /// <summary><paramref name="value"/> wrapped to the width of the 1-, 2-, 4- or 8-byte integer <paramref name="p"/>
-    /// (sign-extended when it is signed). A <c>_Bool</c>, <c>comptime_int</c> or 128-bit carrier keeps the value.</summary>
-    private static System.Int128 WrapToWidth(System.Int128 value, CType.Prim p)
-    {
-        if (p.IsComptimeInt || p.Name == "_Bool" || p.Bytes is not (1 or 2 or 4 or 8)) { return value; }
-        var bits = p.Bytes * 8;
-        var low = value & ((System.Int128.One << bits) - 1);
-        return p.Signed && (low >> (bits - 1)) != 0 ? low - (System.Int128.One << bits) : low;
-    }
-
     /// <summary>What a place of type <paramref name="t"/> holds once <paramref name="v"/> is stored in it: a number at that
     /// type, and a struct or an array as a COPY, so a later write to the original does not show through (<c>const t = s;
     /// s.n = 5;</c>) and the two are different memory.</summary>
@@ -1653,7 +1643,7 @@ internal sealed partial class IrModule
     {
         if (v is not (CtInt or CtFloat or CtBool) || CType.OperandType(t).Unqualified is not CType.Prim p) { return v; }
         if (p.Name == "_Bool") { return new CtBool(Truthy(v)); }
-        if (p.Integer) { return new CtInt(WrapToWidth(v is CtFloat f ? (System.Int128)f.Value : ToInt128(v), p), t); }
+        if (p.Integer) { return new CtInt(p.Wrap(v is CtFloat f ? (System.Int128)f.Value : ToInt128(v)), t); }
         if (p.Bytes != sizeof(float)) { return new CtFloat(ToDouble(v), t); }
         return new CtFloat(v is CtInt i ? (float)i.Value : (float)ToDouble(v), t);   // rounded once
     }
