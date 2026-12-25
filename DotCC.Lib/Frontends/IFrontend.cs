@@ -56,7 +56,7 @@ internal sealed record FrontendRequest(
 /// <see cref="MainArguments"/> names the functions the program's entry calls for the arguments
 /// of a <c>main</c> that takes them (argc, then argv), which the front end binds with the rest.
 /// </summary>
-internal sealed record SourceLibrary(Func<string, string?> Unit, Func<string, string?> Header)
+internal sealed record SourceLibrary(Func<string, ReadOnlyMemory<byte>?> Unit, Func<string, ReadOnlyMemory<byte>?> Header)
 {
     /// <summary>The library's functions that give <c>main</c> its argc and argv, or none.</summary>
     public IReadOnlyList<string> MainArguments { get; init; } = [];

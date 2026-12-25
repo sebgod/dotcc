@@ -334,13 +334,13 @@ public static partial class Compiler
         IReadOnlyList<string>? defines = null,
         CDialect? dialect = null)
     {
-        var resolver = BuildIncludeResolver(includeDirs);
+        var resolver = BuildIncludeResolver(includeDirs, severalUnits: inputPaths.Count > 1);
         var lexerTable = C.BuildLexer();
         var seededDefines = SeedDialectDefines(dialect ?? CDialect.Default, defines);
         foreach (var unitPath in inputPaths)
         {
             output.WriteLine($"# {unitPath}");
-            var source = SpliceLineContinuations(File.ReadAllText(unitPath));
+            var source = ReadSource(unitPath);
             var pre = new CPreprocessor(lexerTable, resolver, seededDefines);
             pre.SetActiveFile(unitPath);
             using var lexer = LexC(source, lexerTable);
@@ -400,7 +400,7 @@ public static partial class Compiler
         var lexerTable = C.BuildLexer();
         var seededDefines = SeedDialectDefines(dialect ?? CDialect.Default, defines);
 
-        var source = SpliceLineContinuations(File.ReadAllText(sourcePath));
+        var source = ReadSource(sourcePath);
         var pre = new CPreprocessor(lexerTable, resolver, seededDefines, quiet: true);
         pre.SetActiveFile(sourcePath);
         var lexer = LexC(source, lexerTable);
@@ -557,31 +557,76 @@ public static partial class Compiler
     /// one that survives preprocessing is reported by <see cref="StrayTokenGuard"/>
     /// with gcc's wording.
     /// </summary>
-    internal static BytesLexer LexC(string source, IReadOnlyDictionary<string, LexRule[]> lexerTable, int initialLine = 1)
-        => BytesLexer.FromString(source, lexerTable, LexerErrorMode.EmitAndSkip, StraySymbol, initialLine: initialLine);
+    internal static BytesLexer LexC(ReadOnlyMemory<byte> source, IReadOnlyDictionary<string, LexRule[]> lexerTable, int initialLine = 1)
+        => new(source, lexerTable, LexerErrorMode.EmitAndSkip, StraySymbol, initialLine: initialLine);
+
+    /// <summary>The text of the C file at <paramref name="path"/>, as the lexer takes it: UTF-8 without a byte order mark,
+    /// line continuations spliced.</summary>
+    internal static ReadOnlyMemory<byte> ReadSource(string path) => SourceText(File.ReadAllBytes(path));
+
+    /// <summary><see cref="ReadSource"/> for a C file embedded in this assembly.</summary>
+    private static ReadOnlyMemory<byte> ReadSourceResource(string name)
+    {
+        using var stream = typeof(Compiler).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException($"missing embedded resource: {name}");
+        var text = new byte[stream.Length];
+        stream.ReadExactly(text);
+        return SourceText(text);
+    }
+
+    /// <summary>What the bytes of a C file say. UTF-8, as nearly every file is, is never decoded; a file that says it is
+    /// UTF-16 or UTF-32, or that is no UTF-8, goes through .NET's decoding.</summary>
+    private static ReadOnlyMemory<byte> SourceText(byte[] file)
+    {
+        ReadOnlyMemory<byte> text = file;
+        if (file is [0xFF, 0xFE, ..] or [0xFE, 0xFF, ..] or [0, 0, 0xFE, 0xFF, ..] || !System.Text.Unicode.Utf8.IsValid(file))
+        {
+            using var reader = new StreamReader(new MemoryStream(file), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            text = Encoding.UTF8.GetBytes(reader.ReadToEnd());
+        }
+        if (text.Span is [0xEF, 0xBB, 0xBF, ..]) { text = text[3..]; }
+        return SpliceLineContinuations(text);
+    }
 
     /// <summary>
     /// C translation phase 2: splice out backslash-newline line continuations
     /// (a <c>\</c> immediately followed by a newline) so the byte lexer never
     /// sees the stray <c>\</c>. Handles both <c>\</c>+LF and <c>\</c>+CRLF.
-    /// Applied to every source string before it reaches the lexer — the
-    /// translation unit AND every header (user + synthetic). .NET's
-    /// <see cref="string.Replace(string,string)"/> is sequential and
-    /// non-overlapping, so <c>\\</c> at end of line (an escaped backslash)
-    /// correctly leaves a single <c>\</c>.
+    /// Applied to every source before it reaches the lexer: the translation
+    /// unit AND every header (user + synthetic). Only the last backslash of a
+    /// line goes with its newline (C11 5.1.1.2), so <c>\\</c> at end of line
+    /// leaves a single <c>\</c>.
     /// </summary>
     /// <remarks>
     /// Caveat: this collapses physical lines, so <c>__LINE__</c> and error
     /// line numbers drift for lines following a continuation. Acceptable for
     /// now (diagnostics only); a faithful logical→physical line map is future
-    /// work. The fast path returns the input untouched when it has no
-    /// backslash at all (the common case), so non-macro-heavy code pays
-    /// nothing.
+    /// work. A source without a continuation comes back as it is.
     /// </remarks>
-    internal static string SpliceLineContinuations(string source)
-        => source.IndexOf('\\') < 0
-            ? source
-            : source.Replace("\\\r\n", string.Empty).Replace("\\\n", string.Empty);
+    internal static ReadOnlyMemory<byte> SpliceLineContinuations(ReadOnlyMemory<byte> source)
+    {
+        var text = source.Span;
+        byte[]? spliced = null;
+        int length = 0, taken = 0;
+        for (var at = text.IndexOf((byte)'\\'); at >= 0;)
+        {
+            var end = at + 1;
+            if (end < text.Length && text[end] == (byte)'\r') { end++; }
+            var from = at + 1;
+            if (end < text.Length && text[end] == (byte)'\n')
+            {
+                spliced ??= new byte[text.Length];
+                text[taken..at].CopyTo(spliced.AsSpan(length));
+                length += at - taken;
+                taken = from = end + 1;
+            }
+            var next = text[from..].IndexOf((byte)'\\');
+            at = next < 0 ? -1 : from + next;
+        }
+        if (spliced is null) { return source; }
+        text[taken..].CopyTo(spliced.AsSpan(length));
+        return spliced.AsMemory(0, length + text.Length - taken);
+    }
 
 }
 

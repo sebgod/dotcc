@@ -23,6 +23,14 @@ internal sealed class HideSet
 
     private readonly string[] _names;
 
+    /// <summary>What <see cref="With"/> and <see cref="Union"/> made from this set last. The tokens of a replacement share
+    /// their hide set, so one token's answer is usually the next one's too. Each is one object, question and answer,
+    /// because compiles on several threads share the empty set.</summary>
+    private sealed record Extension(string Name, HideSet Set);
+    private sealed record Join(HideSet Other, HideSet Set);
+    private Extension? _lastWith;
+    private Join? _lastUnion;
+
     private HideSet(string[] names) { _names = names; }
 
     /// <summary>Whether no macro name is hidden.</summary>
@@ -33,6 +41,15 @@ internal sealed class HideSet
 
     /// <summary>This set plus <paramref name="name"/>.</summary>
     public HideSet With(string name)
+    {
+        if (_lastWith is { } last && last.Name == name) { return last.Set; }
+        var set = Extended(name);
+        _lastWith = new Extension(name, set);
+        return set;
+    }
+
+    /// <summary>A set of these names and <paramref name="name"/>, this one when it holds it already.</summary>
+    private HideSet Extended(string name)
     {
         var at = Array.BinarySearch(_names, name, StringComparer.Ordinal);
         if (at >= 0) { return this; }
@@ -49,6 +66,15 @@ internal sealed class HideSet
     {
         if (other.IsEmpty || ReferenceEquals(this, other)) { return this; }
         if (IsEmpty) { return other; }
+        if (_lastUnion is { } last && ReferenceEquals(last.Other, other)) { return last.Set; }
+        var set = Joined(other);
+        _lastUnion = new Join(other, set);
+        return set;
+    }
+
+    /// <summary>The names of two sets, neither of them empty; one of the two when it holds them all.</summary>
+    private HideSet Joined(HideSet other)
+    {
         var merged = new List<string>(_names.Length + other._names.Length);
         int i = 0, j = 0;
         while (i < _names.Length || j < other._names.Length)
@@ -144,6 +170,7 @@ internal sealed class MacroEngine
         _stringSymbol = map["STRING"];
         _hashSymbol = map["#"];
         _hashHashSymbol = map["##"];
+        _slotsOf = SlotsOf;
     }
 
     /// <summary>Reads the next token from the input that follows a
@@ -169,6 +196,16 @@ internal sealed class MacroEngine
         public void PushFront(IReadOnlyList<Item> tokens)
         {
             for (var i = tokens.Count - 1; i >= 0; i--) { _pending.Push(tokens[i]); }
+        }
+
+        /// <summary>Push one token back in front of the input.</summary>
+        public void PushFront(Item token) => _pending.Push(token);
+
+        /// <summary>Push the tokens of a macro's <paramref name="body"/> back in front of the input, in order, each
+        /// hidden from <paramref name="hide"/>.</summary>
+        public void PushFront(IReadOnlyList<Item> body, HideSet hide)
+        {
+            for (var i = body.Count - 1; i >= 0; i--) { _pending.Push(new HiddenItem(body[i], hide)); }
         }
 
         /// <summary>The next pushed-back token, never reading the upstream.</summary>
@@ -203,6 +240,12 @@ internal sealed class MacroEngine
     /// <summary>The hide set of <paramref name="token"/> (empty for a source token).</summary>
     private static HideSet HideOf(Item token) => token is HiddenItem h ? h.Hide : HideSet.Empty;
 
+    /// <summary>Whether <see cref="Run"/> could do anything with <paramref name="token"/>, a token of the source, but pass
+    /// it on: it names a macro, or is <c>__LINE__</c> or <c>__FILE__</c>. Most tokens do not and are not.</summary>
+    public bool MayReplace(Item token) =>
+        token.ID == _idSymbol && token.Content is string name && token is not ExpandedItem
+        && (_cpp.TryGetMacro(name, out _) || name is "__LINE__" or "__FILE__");
+
     /// <summary>
     /// Replace macros starting at <paramref name="first"/>, sending every final
     /// token to <paramref name="emit"/> in order. Rescanning consumes only what the
@@ -212,7 +255,7 @@ internal sealed class MacroEngine
     public void Run(Item first, Source source, Action<Item> emit)
     {
         var anchorLine = first.Position.Line;
-        source.PushFront(new[] { first });
+        source.PushFront(first);
         while (source.TryTakePending(out var token))
         {
             Step(token, source, emit, anchorLine);
@@ -229,9 +272,10 @@ internal sealed class MacroEngine
         var source = new Source(null);
         source.PushFront(tokens);
         var anchorLine = tokens[0].Position.Line;
+        Action<Item> emit = result.Add;
         while (source.TryTakePending(out var token))
         {
-            Step(token, source, result.Add, anchorLine);
+            Step(token, source, emit, anchorLine);
         }
         return result;
     }
@@ -264,7 +308,9 @@ internal sealed class MacroEngine
         }
         if (!macro.IsFunctionLike)
         {
-            source.PushFront(Substitute(macro, invocation: null, hide.With(name)));
+            var hidden = hide.IsEmpty ? macro.OwnHide : hide.With(name);
+            if (macro.Slots(_slotsOf) is not null) { source.PushFront(macro.Body, hidden); }
+            else { source.PushFront(Substitute(macro, invocation: null, hidden)); }
             return;
         }
         // A function-like macro name is an invocation only when `(` follows.
@@ -276,13 +322,53 @@ internal sealed class MacroEngine
         source.TryNext(out _);
         var (args, commas, close) = CollectArgs(source, token);
         CheckArity(macro, args, token);
-        source.PushFront(Substitute(macro, new Invocation(args, commas), hide.Intersect(HideOf(close)).With(name)));
+        var common = hide.Intersect(HideOf(close));
+        source.PushFront(Substitute(macro, new Invocation(args, commas), common.IsEmpty ? macro.OwnHide : common.With(name)));
+    }
+
+    /// <summary><see cref="MacroDef.Slots"/> for this engine's token symbols.</summary>
+    private readonly Func<MacroDef, int[]?> _slotsOf;
+
+    /// <summary>The argument each token of <paramref name="macro"/>'s body stands for, or null when the body has an
+    /// operator in it (see <see cref="MacroDef.Slots"/>).</summary>
+    private int[]? SlotsOf(MacroDef macro)
+    {
+        var slots = new int[macro.Body.Count];
+        for (var i = 0; i < slots.Length; i++)
+        {
+            var token = macro.Body[i];
+            slots[i] = -1;
+            if (token.ID == _hashHashSymbol || (macro.IsFunctionLike && token.ID == _hashSymbol)) { return null; }
+            if (macro.Params is not { } parameters || token.ID != _idSymbol || token.Content is not string name) { continue; }
+            if (macro.IsVariadic && name == VaOptName) { return null; }
+            if (macro.IsVariadic && name == VaArgsName) { slots[i] = parameters.Count; continue; }
+            for (var p = parameters.Count - 1; p >= 0 && slots[i] < 0; p--)
+            {
+                if (parameters[p] == name) { slots[i] = p; }
+            }
+        }
+        return slots;
     }
 
     /// <summary>A function-like invocation's arguments and the commas that
     /// separated them (kept for <c>__VA_ARGS__</c>, which rejoins the variable
     /// arguments with their own commas).</summary>
-    private sealed record Invocation(List<List<Item>> Args, List<Item> Commas);
+    private sealed record Invocation(List<List<Item>> Args, List<Item> Commas)
+    {
+        /// <summary>The tokens of argument <paramref name="slot"/> as written: a named one, none when it was left out, or
+        /// (after the <paramref name="named"/> ones) the variable arguments with the commas that separated them.</summary>
+        public List<Item> Argument(int slot, int named)
+        {
+            if (slot < named) { return slot < Args.Count ? Args[slot] : new List<Item>(); }
+            var extras = new List<Item>();
+            for (var i = named; i < Args.Count; i++)
+            {
+                if (i > named) { extras.Add(Commas[i - 1]); }
+                extras.AddRange(Args[i]);
+            }
+            return extras;
+        }
+    }
 
     /// <summary>
     /// Collect a function-like invocation's arguments after its <c>(</c>: the
@@ -327,23 +413,11 @@ internal sealed class MacroEngine
     {
         var parameters = macro.Params?.Count ?? 0;
         var given = parameters == 0 && args.Count == 1 && args[0].Count == 0 ? 0 : args.Count;
-        var where = $"{_cpp.DiagnosticFile}:{name.Position.Line}: error: macro \"{macro.Name}\"";
-        if (macro.IsVariadic)
-        {
-            if (given < parameters)
-            {
-                throw new CompileException($"{where} requires at least {parameters} arguments, but only {given} given");
-            }
-            return;
-        }
-        if (given < parameters)
-        {
-            throw new CompileException($"{where} requires {parameters} arguments, but only {given} given");
-        }
-        if (given > parameters)
-        {
-            throw new CompileException($"{where} passed {given} arguments, but takes just {parameters}");
-        }
+        if (given == parameters || (macro.IsVariadic && given > parameters)) { return; }
+        throw new CompileException($"{_cpp.DiagnosticFile}:{name.Position.Line}: error: macro \"{macro.Name}\" "
+            + (macro.IsVariadic ? $"requires at least {parameters} arguments, but only {given} given"
+                : given < parameters ? $"requires {parameters} arguments, but only {given} given"
+                : $"passed {given} arguments, but takes just {parameters}"));
     }
 
     /// <summary>
@@ -361,20 +435,8 @@ internal sealed class MacroEngine
         {
             _engine = engine;
             if (macro.Params is not { } parameters || invocation is null) { return; }
-            var args = invocation.Args;
-            for (var i = 0; i < parameters.Count; i++)
-            {
-                _raw[parameters[i]] = i < args.Count ? args[i] : new List<Item>();
-            }
-            if (!macro.IsVariadic) { return; }
-            // The variable arguments, with the commas that separated them.
-            var extras = new List<Item>();
-            for (var i = parameters.Count; i < args.Count; i++)
-            {
-                if (i > parameters.Count) { extras.Add(invocation.Commas[i - 1]); }
-                extras.AddRange(args[i]);
-            }
-            _raw[VaArgsName] = extras;
+            for (var i = 0; i < parameters.Count; i++) { _raw[parameters[i]] = invocation.Argument(i, parameters.Count); }
+            if (macro.IsVariadic) { _raw[VaArgsName] = invocation.Argument(parameters.Count, parameters.Count); }
         }
 
         /// <summary>Whether a variadic invocation passed variable-argument tokens
@@ -397,7 +459,7 @@ internal sealed class MacroEngine
             if (token.Content is not string name || !TryRaw(token, out var raw)) { return false; }
             if (!_expanded.TryGetValue(name, out expanded))
             {
-                expanded = _engine.ExpandList(raw);
+                expanded = _engine.ExpandArgument(raw);
                 _expanded[name] = expanded;
             }
             return true;
@@ -411,17 +473,44 @@ internal sealed class MacroEngine
     /// </summary>
     private List<Item> Substitute(MacroDef macro, Invocation? invocation, HideSet hide)
     {
-        var arguments = new Arguments(this, macro, invocation);
         var output = new List<Item>(macro.Body.Count);
-        SubstituteInto(output, macro.Body, macro, arguments);
-        for (var i = 0; i < output.Count; i++)
+        if (invocation is not null && macro.Params is { } parameters && macro.Slots(_slotsOf) is { } slots)
         {
-            var t = output[i];
-            var own = HideOf(t);
-            var joined = own.Union(hide);
-            if (!(t is HiddenItem && ReferenceEquals(joined, own))) { output[i] = new HiddenItem(t, joined); }
+            // No operators: the body's own tokens, with each parameter's expansion in its place.
+            var expanded = new List<Item>?[parameters.Count + 1];
+            for (var i = 0; i < slots.Length; i++)
+            {
+                if (slots[i] < 0) { output.Add(new HiddenItem(macro.Body[i], hide)); continue; }
+                foreach (var t in expanded[slots[i]] ??= ExpandArgument(invocation.Argument(slots[i], parameters.Count)))
+                {
+                    output.Add(Hidden(t, hide));
+                }
+            }
+            return output;
         }
+        SubstituteInto(output, macro.Body, macro, new Arguments(this, macro, invocation));
+        for (var i = 0; i < output.Count; i++) { output[i] = Hidden(output[i], hide); }
         return output;
+    }
+
+    /// <summary><paramref name="token"/> hidden from <paramref name="hide"/> as well as from what it is hidden from
+    /// already; the token itself when that is nothing new.</summary>
+    private static Item Hidden(Item token, HideSet hide)
+    {
+        if (token is not HiddenItem own) { return new HiddenItem(token, hide); }
+        var joined = own.Hide.Union(hide);
+        return ReferenceEquals(joined, own.Hide) ? token : new HiddenItem(token, joined);
+    }
+
+    /// <summary>An argument's tokens fully macro-replaced (C11 6.10.3.1): <paramref name="raw"/> itself, not to be changed,
+    /// when no token in it could be replaced.</summary>
+    private List<Item> ExpandArgument(List<Item> raw)
+    {
+        foreach (var token in raw)
+        {
+            if (MayReplace(token)) { return ExpandList(raw); }
+        }
+        return raw;
     }
 
     /// <summary>

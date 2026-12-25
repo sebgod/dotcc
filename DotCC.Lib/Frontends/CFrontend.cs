@@ -40,7 +40,9 @@ internal sealed class CFrontend : IFrontend
         var pedantic = (warnings & WarningFlags.Pedantic) != 0;
         var pedanticErrors = (warnings & WarningFlags.PedanticErrors) == WarningFlags.PedanticErrors;
 
-        var includeResolver = Compiler.BuildIncludeResolver(includeDirs, req.Library?.Header);
+        // A library's units include the same headers as each other, like a program's own.
+        var severalUnits = inputPaths.Count > 1 || req.Library is not null;
+        var includeResolver = Compiler.BuildIncludeResolver(includeDirs, req.Library?.Header, severalUnits);
         var lexerTable = C.BuildLexer();
         var activeDialect = dialect ?? CDialect.Default;
         var seededDefines = Compiler.SeedDialectDefines(activeDialect, defines);
@@ -57,26 +59,23 @@ internal sealed class CFrontend : IFrontend
         // pass so #warning / #include messages don't print twice.
         // A unit with flags of its own (a compilation database's entry) is preprocessed with
         // its -D after the program's and its -I after the program's, as its own command line
-        // would have them; it gets a resolver of its own when it adds include directories.
-        var unitResolvers = new List<Compiler.IncludeResolver>();
+        // would have them; it gets a resolver of its own when it adds include directories,
+        // which shares what the others have read.
         Item ParseUnit(string unitPath, global::LALR.CC.Parser parser, bool quiet, DialectGate? gate = null)
         {
             var flags = req.Units is { } units && units.TryGetValue(unitPath, out var f) ? f : null;
-            return ParseUnitText(unitPath, File.ReadAllText(unitPath), parser, quiet, gate, flags);
+            return ParseUnitText(unitPath, Compiler.ReadSource(unitPath), parser, quiet, gate, flags);
         }
 
-        Item ParseUnitText(string unitPath, string text, global::LALR.CC.Parser parser, bool quiet, DialectGate? gate = null,
+        Item ParseUnitText(string unitPath, ReadOnlyMemory<byte> source, global::LALR.CC.Parser parser, bool quiet, DialectGate? gate = null,
             UnitFlags? flags = null)
         {
-            var source = Compiler.SpliceLineContinuations(text);
-            var unitIncludeDirs = flags is { IncludeDirs.Count: > 0 }
-                ? [.. includeDirs ?? [], .. flags.IncludeDirs]
-                : includeDirs;
+            var unitIncludeDirs = includeDirs;
             var resolver = includeResolver;
             if (flags is { IncludeDirs.Count: > 0 })
             {
-                resolver = Compiler.BuildIncludeResolver(unitIncludeDirs, req.Library?.Header);
-                unitResolvers.Add(resolver);
+                unitIncludeDirs = [.. includeDirs ?? [], .. flags.IncludeDirs];
+                resolver = includeResolver.Over(unitIncludeDirs);
             }
             var unitDefines = flags is { Defines.Count: > 0 }
                 ? Compiler.SeedDialectDefines(activeDialect, [.. defines ?? [], .. flags.Defines])
@@ -190,7 +189,7 @@ internal sealed class CFrontend : IFrontend
         {
             var tried = new HashSet<string>(StringComparer.Ordinal);
             // A unit filed under several names is bound once (see Compiler.WatLibc).
-            var bound = new HashSet<string>(ReferenceEqualityComparer.Instance);
+            var bound = new HashSet<ReadOnlyMemory<byte>>();
             // The entry hands a main that takes arguments the library's argc and argv.
             IReadOnlyList<string> entry = irBuilder.Module.Functions.Any(f => f.Sym.Name == "main" && f.Params.Count > 0)
                 ? library.MainArguments : [];
@@ -200,8 +199,7 @@ internal sealed class CFrontend : IFrontend
                 foreach (var name in wanted)
                 {
                     if (library.Unit(name) is not { } text || !bound.Add(text)) { continue; }
-                    var root = ParseUnitText(
-                        $"{Compiler.IncludeResolver.LibraryDir}/{name}.c", text, irParser, quiet: true);
+                    var root = ParseUnitText($"{Compiler.IncludeResolver.LibraryDir}/{name}.c", text, irParser, quiet: true);
                     irBuilder.AddUnit(root, $"{name}.c", library: true);
                     libraryFiles.Add($"{name}.c");
                     fingerprints.Clear();
@@ -228,8 +226,7 @@ internal sealed class CFrontend : IFrontend
             foreach (var d in gate.Diagnostics) { Compiler.Diagnostics.WriteLine("dotcc: warning: " + d); }
         }
         irBuilder.PublishImportAnalysis();
-        bool Included(string header) => includeResolver.IncludedBuiltins.Contains(header)
-            || unitResolvers.Any(r => r.IncludedBuiltins.Contains(header));
+        bool Included(string header) => includeResolver.IncludedBuiltins.Contains(header);
         irBuilder.Module.RuntimePieces = (Included("Python.h") ? RuntimePieces.Python : RuntimePieces.None)
             | (Included("pthread.h") || Included("sched.h") ? RuntimePieces.Pthreads : RuntimePieces.None);
         return irBuilder.Module;

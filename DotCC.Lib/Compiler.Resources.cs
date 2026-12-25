@@ -30,13 +30,13 @@ public static partial class Compiler
     /// hits the first <c>EmitCSharp</c>/<c>Preprocess</c> call rather than
     /// every type-init.
     /// </remarks>
-    internal static IReadOnlyDictionary<string, string> SystemHeaders => _systemHeaders.Value;
+    internal static IReadOnlyDictionary<string, ReadOnlyMemory<byte>> SystemHeaders => _systemHeaders.Value;
 
-    private static readonly Lazy<IReadOnlyDictionary<string, string>> _systemHeaders =
+    private static readonly Lazy<IReadOnlyDictionary<string, ReadOnlyMemory<byte>>> _systemHeaders =
         new(LoadEmbeddedSystemHeaders);
 
     // Declared before WatLibc, whose lookups read it.
-    private static readonly Lazy<(Dictionary<string, string> Units, Dictionary<string, string> Headers)> _watLibc =
+    private static readonly Lazy<(Dictionary<string, ReadOnlyMemory<byte>> Units, Dictionary<string, ReadOnlyMemory<byte>> Headers)> _watLibc =
         new(LoadWatLibc);
 
     /// <summary>
@@ -49,70 +49,64 @@ public static partial class Compiler
     /// by library units.
     /// </summary>
     internal static Frontends.SourceLibrary WatLibc { get; } = new(
-        name => _watLibc.Value.Units.TryGetValue(name, out var text) ? text : null,
-        name => _watLibc.Value.Headers.TryGetValue(name, out var text) ? text : null)
+        name => Find(_watLibc.Value.Units, name),
+        name => Find(_watLibc.Value.Headers, name))
     {
         // WASI's args_get, as the C main(argc, argv) takes them (WatLibc/__dotcc_argv.c).
         MainArguments = ["__dotcc_argc", "__dotcc_argv"],
     };
 
-    private static (Dictionary<string, string> Units, Dictionary<string, string> Headers) LoadWatLibc()
+    private static (Dictionary<string, ReadOnlyMemory<byte>> Units, Dictionary<string, ReadOnlyMemory<byte>> Headers) LoadWatLibc()
     {
         const string prefix = "DotCC.WatLibc.";
-        var asm = typeof(Compiler).Assembly;
-        var units = new Dictionary<string, string>(StringComparer.Ordinal);
-        var headers = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var name in asm.GetManifestResourceNames())
+        var units = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+        var headers = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+        foreach (var name in typeof(Compiler).Assembly.GetManifestResourceNames())
         {
             if (!name.StartsWith(prefix, StringComparison.Ordinal)) { continue; }
             var fileName = name[prefix.Length..];
-            using var stream = asm.GetManifestResourceStream(name)
-                ?? throw new InvalidOperationException($"missing embedded libc resource: {name}");
-            using var reader = new StreamReader(stream);
-            var text = reader.ReadToEnd();
             if (fileName.EndsWith(".c", StringComparison.Ordinal))
             {
+                var text = ReadSourceResource(name);
                 units[fileName[..^2]] = text;
                 // A unit that defines more than the name it is filed under (dlmalloc's one file
                 // for malloc, free, calloc and realloc) lists the others on a line of its own:
                 // "dotcc-libc: also defines free calloc realloc". The front end binds a unit once,
                 // whichever of its names a program uses first.
-                foreach (var alias in AlsoDefines(text)) { units[alias] = text; }
+                foreach (var alias in AlsoDefines(text.Span)) { units[alias] = text; }
             }
-            else if (fileName.EndsWith(".h", StringComparison.Ordinal)) { headers[fileName] = SpliceLineContinuations(text); }
+            else if (fileName.EndsWith(".h", StringComparison.Ordinal)) { headers[fileName] = ReadSourceResource(name); }
         }
         return (units, headers);
     }
 
-    /// <summary>The names a library unit's <c>dotcc-libc: also defines</c> line lists.</summary>
-    private static IEnumerable<string> AlsoDefines(string text)
+    /// <summary>The text of <paramref name="name"/> in <paramref name="files"/>, or null. (Not a <c>? text : null</c>, whose
+    /// null C# converts by way of an array to an empty text.)</summary>
+    private static ReadOnlyMemory<byte>? Find(Dictionary<string, ReadOnlyMemory<byte>> files, string name)
     {
-        const string tag = "dotcc-libc: also defines";
-        var at = text.IndexOf(tag, StringComparison.Ordinal);
-        if (at < 0) { yield break; }
-        var end = text.IndexOf('\n', at);
-        var line = text[(at + tag.Length)..(end < 0 ? text.Length : end)];
-        foreach (var name in line.Replace("*/", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            yield return name;
-        }
+        if (files.TryGetValue(name, out var text)) { return text; }
+        return null;
     }
 
-    private static Dictionary<string, string> LoadEmbeddedSystemHeaders()
+    /// <summary>The names a library unit's <c>dotcc-libc: also defines</c> line lists.</summary>
+    private static string[] AlsoDefines(ReadOnlySpan<byte> text)
+    {
+        var tag = "dotcc-libc: also defines"u8;
+        var at = text.IndexOf(tag);
+        if (at < 0) { return []; }
+        var line = text[(at + tag.Length)..];
+        if (line.IndexOf((byte)'\n') is var end and >= 0) { line = line[..end]; }
+        return Encoding.UTF8.GetString(line).Replace("*/", " ")
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
+    private static Dictionary<string, ReadOnlyMemory<byte>> LoadEmbeddedSystemHeaders()
     {
         const string prefix = "DotCC.SystemHeaders.";
-        var asm = typeof(Compiler).Assembly;
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var name in asm.GetManifestResourceNames())
+        var map = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+        foreach (var name in typeof(Compiler).Assembly.GetManifestResourceNames())
         {
-            if (!name.StartsWith(prefix, StringComparison.Ordinal)) { continue; }
-            var fileName = name[prefix.Length..];
-            using var stream = asm.GetManifestResourceStream(name)
-                ?? throw new InvalidOperationException($"missing embedded header resource: {name}");
-            using var reader = new StreamReader(stream);
-            // Splice line continuations here so the synthetic headers (some of
-            // which use multi-line macros) lex like any other source.
-            map[fileName] = SpliceLineContinuations(reader.ReadToEnd());
+            if (name.StartsWith(prefix, StringComparison.Ordinal)) { map[name[prefix.Length..]] = ReadSourceResource(name); }
         }
         return map;
     }

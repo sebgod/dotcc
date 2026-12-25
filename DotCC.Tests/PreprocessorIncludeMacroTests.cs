@@ -12,12 +12,11 @@ namespace DotCC.Tests;
 /// <c>#include</c>d file. The interesting case is a header that BOTH defines
 /// and <c>#undef</c>s a function-like macro it uses (chibi-scheme's
 /// <c>lib/srfi/39/param.c</c> does exactly <c>#define _I(x) … / use(s) / #undef
-/// _I</c>): <see cref="CPreprocessor.OnInclude"/> drains the included file's
-/// directives — including the trailing <c>#undef</c> — before the body tokens
-/// reach the downstream macro expander, so without expanding within the include
-/// the macro is already gone and its uses survive RAW into the emit. The fix
-/// runs a <c>MacroExpander</c> over the include body while the definition is
-/// still live (mirroring the top-level pipeline).
+/// _I</c>): each use must expand while the definition is live. Were the file's
+/// directives, the trailing <c>#undef</c> among them, all run before its tokens
+/// reach the macro expander, the macro would be gone and its uses survive RAW
+/// into the emit. The <see cref="MacroExpander"/> reads an included file in
+/// place, so a directive runs once the tokens before it have been expanded.
 /// </summary>
 [Collection("PreprocessorIncludeMacro")]
 public sealed class PreprocessorIncludeMacroTests
