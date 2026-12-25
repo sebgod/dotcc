@@ -349,7 +349,7 @@ public sealed unsafe class LibcTests
     {
         int n = 0;
         double f = 0;
-        var matched = sscanf(L("3 4.5\0"u8), L("%d %f\0"u8)).Read(&n).Read(&f).Done();
+        var matched = sscanf(L("3 4.5\0"u8), L("%d %lf\0"u8)).Read(&n).Read(&f).Done();
         matched.ShouldBe(2);
         n.ShouldBe(3);
         f.ShouldBe(4.5);
@@ -374,7 +374,7 @@ public sealed unsafe class LibcTests
         int n = 0;
         double f = 0;
         // Second conversion fails because input runs out; expect 1 match.
-        var matched = sscanf(L("7\0"u8), L("%d %f\0"u8)).Read(&n).Read(&f).Done();
+        var matched = sscanf(L("7\0"u8), L("%d %lf\0"u8)).Read(&n).Read(&f).Done();
         matched.ShouldBe(1);
         n.ShouldBe(7);
     }
@@ -431,14 +431,14 @@ public sealed unsafe class LibcTests
     [Fact]
     public void sscanf_unsupported_spec_throws_loudly()
     {
-        // A %n (chars-read) has no implementation — must fail loudly, not silently
+        // %m (glibc's allocating modifier) is not C's: it must fail loudly, not silently
         // skip (the dotcc "never silently wrong" contract). Target is heap-allocated
         // because a lambda can't capture the address of a local (CS1686).
         var p = (int*)malloc(sizeof(int));
         try
         {
             Should.Throw<System.FormatException>(() =>
-                sscanf(L("42\0"u8), L("%n\0"u8)).Read(p).Done());
+                sscanf(L("42\0"u8), L("%m\0"u8)).Read(p).Done());
         }
         finally { free(p); }
     }
@@ -452,7 +452,7 @@ public sealed unsafe class LibcTests
         {
             int n = 0;
             double f = 0;
-            var matched = fscanf(stdin, L("%d %f\0"u8)).Read(&n).Read(&f).Done();
+            var matched = fscanf(stdin, L("%d %lf\0"u8)).Read(&n).Read(&f).Done();
             matched.ShouldBe(2);
             n.ShouldBe(100);
             f.ShouldBe(2.71);

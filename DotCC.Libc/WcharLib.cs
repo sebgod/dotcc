@@ -26,8 +26,9 @@ namespace DotCC.Libc;
 /// and wide formatted I/O (<c>wprintf</c>/<c>fwprintf</c>/<c>swprintf</c> and the
 /// <c>w*scanf</c> family) are provided too — see further down. Output goes through
 /// the stream's UTF-8 <c>TextWriter</c>; input assembles UTF-8 off the byte reader;
-/// the formatted family transcodes the wide format to UTF-8 and reuses the byte
-/// <see cref="PrintfBuilder"/>/<see cref="ScanfReader"/>. NOT provided: the explicit
+/// the printf family transcodes the wide format to UTF-8 and reuses the byte
+/// <see cref="PrintfBuilder"/>, and the scanf family shares <see cref="ScanfReader"/>,
+/// which reads a wide format and source as they stand. NOT provided: the explicit
 /// multibyte&lt;-&gt;wide conversion model (<c>mbrtowc</c> / <c>wcrtomb</c> /
 /// <c>mbstate_t</c>). dotcc maps C <c>size_t</c> to <c>ulong</c>; length-returning
 /// functions narrow to <c>int</c> to match <see cref="Libc.strlen"/>.
@@ -460,7 +461,8 @@ public static unsafe partial class Libc
     // pointer and transcoded to UTF-8 in Done (so the byte PrintfBuilder parses the
     // identical spec grammar, and reads the format after every argument, as the
     // narrow forms do); only a wide %s arg differs, handled by PrintfBuilder.Arg(char*).
-    // Wide formatted INPUT (w*scanf) lowers the same way to ScanfReader.
+    // Wide formatted INPUT (w*scanf) lowers the same way to ScanfReader, which reads
+    // the wide format as it stands.
     // ---------------------------------------------------------------------
 
     /// <summary><c>wprintf(fmt, …)</c> — wide formatted output to stdout. The emitter
@@ -480,10 +482,9 @@ public static unsafe partial class Libc
     // Wide formatted input (wscanf / fwscanf / swscanf)
     //
     // The emitter lowers these to the same fluent .Read(ptr).Done() chain as
-    // scanf/sscanf. The wide format is transcoded to UTF-8 in Done so the byte
-    // ScanfReader parses it unchanged; a wide %s/%c target is a char* (UTF-16),
-    // handled by ScanfReader.Read(char*). swscanf reads its wide source string in
-    // Done, exactly as sscanf does for a byte source.
+    // scanf/sscanf. ScanfReader walks the wide format as it stands; a wide %s/%c
+    // target is a char* (UTF-16), with or without l. swscanf reads its wide source
+    // string in Done, exactly as sscanf does for a byte source, counting UTF-16 units.
     // ---------------------------------------------------------------------
 
     /// <summary><c>wscanf(fmt, …)</c> ≡ <c>fwscanf(stdin, fmt, …)</c>.</summary>
