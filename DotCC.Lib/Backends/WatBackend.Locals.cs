@@ -33,7 +33,7 @@ internal sealed partial class WatBackend
     /// <c>goto</c> may jump over its declaration and still find its value. When the block is
     /// left, its wasm locals are free for the next block to take. A local the walk cannot vouch for keeps a wasm local of its
     /// own: one declared in two places (a statement the IR repeats), or one used where its block
-    /// is not open, among the expressions <see cref="VisitExpr"/> reaches.</summary>
+    /// is not open, among the expressions <see cref="StmtTree.VisitExpr"/> reaches.</summary>
     private List<(string Name, string Type)> AssignLocalSlots(IReadOnlyList<CStmt> body, IReadOnlyList<Symbol> valueLocals)
     {
         _localSlots.Clear();
@@ -131,7 +131,7 @@ internal sealed partial class WatBackend
             walk();
             exit(id);
         }
-        void E(CExpr? e) => VisitExpr(e, x => { if (x is VarRef v) { use(v.Sym); } });
+        void E(CExpr? e) => StmtTree.VisitExpr(e, x => { if (x is VarRef v) { use(v.Sym); } });
         void S(CStmt? st)
         {
             switch (st)

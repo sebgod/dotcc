@@ -37,7 +37,11 @@ using DotCC.Ir;
 /// (ceval's <c>PREDICTED(op)</c> label, inside the block of a <c>TARGET(op)</c>
 /// case, reached from the other cases): from there RenderSwitch's own machinery
 /// takes a goto from another section (<c>goto case</c>, or the shared-handler
-/// hoist). A goto from outside the switch (fileio.c's <c>goto bad_mode</c> after
+/// hoist). A goto that machinery does not serve takes the label out of the switch
+/// instead: one from a switch nested in a case to a label inside a case body's
+/// braces, and one whose label's tail could not stand outside as RenderSwitch
+/// would leave it (it names a local of the case's head, or jumps back into the
+/// switch). A goto from outside the switch (fileio.c's <c>goto bad_mode</c> after
 /// the loop around the switch, chibi's <c>goto call_error_handler</c> before its
 /// dispatch switch) needs the label out of the switch: its tail leaves the section,
 /// as a tail leaves an <c>if</c>, with the section's own <c>break</c>s now jumping
@@ -78,13 +82,15 @@ internal static class GotoScopeNormalizer
     /// <summary>Find a label declared in a block that does NOT enclose one of
     /// its gotos (C# visibility rule: the label's scope chain must be a prefix
     /// of the goto's). A case section is a scope of the chain too; a label at a
-    /// section's top level is left to RenderSwitch when every goto that cannot see
-    /// it is in the same switch (its goto-case / section-hoist machinery).</summary>
+    /// section's top level is left to C# or to RenderSwitch (its goto-case /
+    /// section-hoist machinery) where they can reach it. Then, the labels whose
+    /// move out of a switch by RenderSwitch would not compile.</summary>
     private static string? FindViolation(Block body)
     {
         var labelChain = new Dictionary<string, List<object>>(StringComparer.Ordinal);
         var gotos = new List<(string Label, List<object> Chain)>();
         var chain = new List<object>();
+        var switches = new List<Switch>();
         // Each case section's switch, by identity (sections are records, compared by value).
         var sectionSwitch = new Dictionary<object, Switch>(ReferenceEqualityComparer.Instance);
 
@@ -116,6 +122,7 @@ internal static class GotoScopeNormalizer
                 case SetjmpCapture sc: Walk(sc.Body); return;
                 case CaseLabelStmt cl: Walk(cl.Body); return;
                 case Switch sw:
+                    switches.Add(sw);
                     foreach (var sec in sw.Sections)
                     {
                         sectionSwitch[sec] = sw;
@@ -133,14 +140,151 @@ internal static class GotoScopeNormalizer
         {
             if (!labelChain.TryGetValue(label, out var lchain)) { continue; }
             if (IsPrefix(lchain, gchain)) { continue; }
-            if (SectionOfTopLevelLabel(lchain) is { } sec && sectionSwitch.TryGetValue(sec, out var sw)
-                && sw.Sections.Any(other => gchain.Any(scope => ReferenceEquals(scope, other))))
+            if (SectionOfTopLevelLabel(lchain) is { } sec && sectionSwitch.TryGetValue(sec, out var sw))
             {
-                continue;   // a label RenderSwitch reaches from the goto's section
+                // A label directly in a section is visible to every goto inside its switch, a nested switch
+                // included. One inside the braces of a case body is not: RenderSwitch reaches it from the
+                // switch's own sections (`goto case`, or by moving its tail out), so only when the innermost
+                // section around the goto is one of them.
+                var reaches = lchain[^1] is Block
+                    ? gchain.LastOrDefault(scope => scope is SwitchSection) is { } around && ReferenceEquals(sectionSwitch[around], sw)
+                    : gchain.Any(scope => scope is SwitchSection && ReferenceEquals(sectionSwitch[scope], sw));
+                if (reaches) { continue; }
             }
             return label;
         }
+        return switches.Select(LabelBrokenByMove).FirstOrDefault(label => label is not null);
+    }
+
+    /// <summary>A case section's statements, seen through the one block that is its whole body
+    /// (<c>case X: { … }</c>).</summary>
+    internal static IReadOnlyList<CStmt> Effective(SwitchSection s) => s.Body is [Block b] ? b.Stmts : s.Body;
+
+    /// <summary>What <c>RenderSwitch</c> moves out of a switch: <paramref name="Cuts"/> maps a section to the
+    /// position of the label its tail is moved from, and <paramref name="Whole"/> are the sections moved
+    /// entirely (their cut, if any, is not used).</summary>
+    internal readonly record struct SwitchMoves(Dictionary<int, int> Cuts, HashSet<int> Whole);
+
+    /// <summary>Which parts of <paramref name="sw"/> leave it when it is rendered. A label that does not start
+    /// its section and is targeted from another one is a shared handler: its tail moves out. A tail that does
+    /// not end control flow takes the sections it falls into along.</summary>
+    internal static SwitchMoves MovesOutOfSwitch(Switch sw)
+    {
+        // The section of each label a section declares at its top level, and the labels that start one.
+        var labelSection = new Dictionary<string, int>(StringComparer.Ordinal);
+        var starts = new HashSet<string>(StringComparer.Ordinal);
+        for (var si = 0; si < sw.Sections.Count; si++)
+        {
+            var eff = Effective(sw.Sections[si]);
+            foreach (var st in eff)
+            {
+                if (st is Labeled l) { labelSection[l.Name] = si; }
+            }
+            if (eff is [Labeled first, ..]) { starts.Add(first.Name); }
+        }
+
+        var shared = new HashSet<string>(StringComparer.Ordinal);
+        for (var si = 0; si < sw.Sections.Count; si++)
+        {
+            var targets = new List<string>();
+            foreach (var st in sw.Sections[si].Body) { CollectGotos(st, targets, nestedSwitches: false); }
+            foreach (var target in targets)
+            {
+                if (labelSection.TryGetValue(target, out var at) && at != si && !starts.Contains(target)) { shared.Add(target); }
+            }
+        }
+
+        var moves = new SwitchMoves(new Dictionary<int, int>(), new HashSet<int>());
+        for (var si = 0; si < sw.Sections.Count; si++)
+        {
+            var eff = Effective(sw.Sections[si]);
+            var cut = 0;
+            while (cut < eff.Count && !(eff[cut] is Labeled l && shared.Contains(l.Name))) { cut++; }
+            if (cut == eff.Count) { continue; }
+            moves.Cuts[si] = cut;
+            if (CSharpBackend.Terminates(eff[^1])) { continue; }
+            for (var t = si + 1; t < sw.Sections.Count; t++)
+            {
+                if (!moves.Whole.Add(t)) { break; }
+                if (Effective(sw.Sections[t]) is [.., var last] && CSharpBackend.Terminates(last)) { break; }
+            }
+        }
+        return moves;
+    }
+
+    /// <summary>A label of <paramref name="sw"/> that must leave the switch here, because what
+    /// <c>RenderSwitch</c> would move out of it no longer compiles outside: a moved part names a local
+    /// declared by a part that stays (CS0103), or jumps to a label that stays (CS0159). Null otherwise.</summary>
+    private static string? LabelBrokenByMove(Switch sw)
+    {
+        var moves = MovesOutOfSwitch(sw);
+        if (moves.Cuts.Count == 0) { return null; }
+
+        var locals = new HashSet<Symbol>(ReferenceEqualityComparer.Instance);
+        var labels = new HashSet<string>(StringComparer.Ordinal);
+        void Declared(CStmt st)
+        {
+            switch (st)
+            {
+                case DeclStmt d: foreach (var ld in d.Decls) { locals.Add(ld.Sym); } break;
+                case ArrayDecl a: locals.Add(a.Sym); break;
+                case Seq q: foreach (var x in q.Stmts) { Declared(x); } break;
+                case Labeled l: labels.Add(l.Name); Declared(l.Body); break;
+            }
+        }
+        var moved = new List<(int Section, IEnumerable<CStmt> Stmts)>();
+        for (var si = 0; si < sw.Sections.Count; si++)
+        {
+            var eff = Effective(sw.Sections[si]);
+            var from = moves.Whole.Contains(si) ? 0 : moves.Cuts.GetValueOrDefault(si, eff.Count);
+            foreach (var st in eff.Take(from)) { Declared(st); }
+            if (from < eff.Count) { moved.Add((si, eff.Skip(from))); }
+        }
+
+        foreach (var (section, stmts) in moved)
+        {
+            var targets = new List<string>();
+            foreach (var st in stmts) { CollectGotos(st, targets, nestedSwitches: true); }
+            if (targets.FirstOrDefault(labels.Contains) is { } stays) { return stays; }
+            if (locals.Count > 0 && stmts.Any(st => MayName(st, locals)))
+            {
+                // The label whose move takes this part out: its own, or the one that falls into it.
+                var origin = section;
+                while (moves.Whole.Contains(origin)) { origin--; }
+                return ((Labeled)Effective(sw.Sections[origin])[moves.Cuts[origin]]).Name;
+            }
+        }
         return null;
+    }
+
+    /// <summary>Whether <paramref name="s"/> names one of <paramref name="symbols"/>, or holds a node
+    /// that cannot be looked into and so may.</summary>
+    private static bool MayName(CStmt s, HashSet<Symbol> symbols)
+    {
+        var found = false;
+        void Visit(CExpr e) => found |= e is VarRef v && symbols.Contains(v.Sym);
+        void Unknown() => found = true;
+        // The one expression ForEachExpr leaves out.
+        void Counts(CStmt st)
+        {
+            if (st is ArrayDecl a) { StmtTree.VisitExpr(a.CountExpr, Visit, Unknown); }
+            if (st is For { Init: { } init }) { Counts(init); }
+            foreach (var sub in st.SubStatements()) { Counts(sub); }
+        }
+        StmtTree.ForEachExpr(s, Visit, Unknown);
+        Counts(s);
+        return found;
+    }
+
+    /// <summary>The targets of the <c>goto</c>s in <paramref name="s"/>. Without
+    /// <paramref name="nestedSwitches"/> a nested <c>switch</c> is not looked into: a goto there reaches
+    /// a section of the outer switch only when C# already sees the label from it, or when
+    /// <see cref="FindViolation"/> has moved the label out.</summary>
+    private static void CollectGotos(CStmt s, List<string> into, bool nestedSwitches)
+    {
+        if (s is Goto g) { into.Add(g.Label); }
+        if (s is Switch && !nestedSwitches) { return; }
+        foreach (var sub in s.SubStatements()) { CollectGotos(sub, into, nestedSwitches); }
     }
 
     /// <summary>Whether scope chain <paramref name="outer"/> is a prefix of <paramref name="inner"/>:
@@ -402,22 +546,32 @@ internal static class GotoScopeNormalizer
             _ => false,
         };
 
+        /// <summary>A statement that is the whole body of another (of a loop, an <c>if</c> arm, a label,
+        /// a setjmp). A switch there gets the treatment of a one-statement block, since splitting it
+        /// takes a statement list.</summary>
+        private CStmt RewriteBody(CStmt s)
+        {
+            if (s is not Switch) { return RewriteStmt(s); }
+            var list = RewriteList([s]);
+            return list is [var one] ? one : new Block(list) { Pos = s.Pos };
+        }
+
         private CStmt RewriteStmt(CStmt s) => s switch
         {
             Block b => Rewrite(b),
             Seq q => new Seq(q.Stmts.Select(RewriteStmt).ToList()) { Pos = q.Pos },
-            Labeled l => l with { Body = RewriteStmt(l.Body) },
-            If f => f with { Then = RewriteStmt(f.Then), Else = f.Else is { } e ? RewriteStmt(e) : null },
-            While w => w with { Body = RewriteStmt(w.Body) },
-            DoWhile dw => dw with { Body = RewriteStmt(dw.Body) },
-            For fo => fo with { Body = RewriteStmt(fo.Body) },
+            Labeled l => l with { Body = RewriteBody(l.Body) },
+            If f => f with { Then = RewriteBody(f.Then), Else = f.Else is { } e ? RewriteBody(e) : null },
+            While w => w with { Body = RewriteBody(w.Body) },
+            DoWhile dw => dw with { Body = RewriteBody(dw.Body) },
+            For fo => fo with { Body = RewriteBody(fo.Body) },
             SetjmpGuard sj => sj with
             {
-                TryBody = sj.TryBody is { } tb ? RewriteStmt(tb) : null,
-                CatchBody = sj.CatchBody is { } cb ? RewriteStmt(cb) : null,
+                TryBody = sj.TryBody is { } tb ? RewriteBody(tb) : null,
+                CatchBody = sj.CatchBody is { } cb ? RewriteBody(cb) : null,
             },
-            SetjmpCapture sc => sc with { Body = RewriteStmt(sc.Body) },
-            CaseLabelStmt cl => cl with { Body = RewriteStmt(cl.Body) },
+            SetjmpCapture sc => sc with { Body = RewriteBody(sc.Body) },
+            CaseLabelStmt cl => cl with { Body = RewriteBody(cl.Body) },
             Switch sw => sw with
             {
                 Sections = sw.Sections.Select(RewriteSection).ToList(),
