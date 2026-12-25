@@ -52,7 +52,9 @@ static void wrapping(void)
     const struct tm *tm = gmtime(&epoch);
     printf("year: %d %s\n", (int)strftime(buf, sizeof buf, "%Y", tm), buf);
     printf("strftime wraps: %d\n", strftime(buf, sizeof buf, "%Y", tm) - 100 > 0);
-    printf("no room: %d\n", (int)strftime(buf, 0, "%Y", tm));
+    /* "1970" and its NUL need 5. A bound of 0 is left to the unit tests:
+       MSVC's runtime ends the program there. */
+    printf("no room: %d\n", (int)strftime(buf, 4, "%Y", tm));
 
     const wchar_t *w = L"abc";
     size_t (*len)(const wchar_t *) = wcslen;
