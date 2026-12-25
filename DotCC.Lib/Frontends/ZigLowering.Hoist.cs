@@ -177,6 +177,7 @@ internal sealed partial class ZigLowering
             return new DefaultLit { Type = CType.Void };
         }
         var temp = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = type });
+        if (AreStringLiterals(then, otherwise)) { _stringLiteralSyms.Add(temp); }
         var target = new VarRef(temp) { Type = type, IsLValue = true };
         thenPre.Add(FillFromArm(target, then, type));
         elsePre.Add(FillFromArm(target, otherwise, type));
@@ -223,6 +224,7 @@ internal sealed partial class ZigLowering
         var buf = RequireHoistable("switch expression whose prong needs a statement");
         var isVoid = type.Unqualified is CType.VoidType;
         var temp = isVoid ? null : _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = type });
+        if (temp is not null && AreStringLiterals(arms.Select(a => a.Value).ToArray())) { _stringLiteralSyms.Add(temp); }
         var sections = new List<SwitchSection>();
         for (var i = 0; i < arms.Count; i++)
         {

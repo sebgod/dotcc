@@ -97,14 +97,28 @@ internal sealed partial class ZigLowering
 
     /// <summary>The type of a value that is one of several (an <c>if</c>'s or a <c>switch</c>'s arms, <c>orelse</c>,
     /// <c>catch</c>, the <c>break</c>s of a block): the <paramref name="running"/> one, less a slice sentinel that
-    /// <paramref name="next"/> does not have, since zig's peer type of <c>[:0]T</c> and <c>[]T</c> is <c>[]T</c>.</summary>
+    /// <paramref name="next"/> does not have, since zig's peer type of <c>[:0]T</c> and <c>[]T</c> is <c>[]T</c>, and const
+    /// when either slice is, since that of <c>[]T</c> and <c>[]const T</c> is <c>[]const T</c>.</summary>
     private static CType PeerSentinel(CType running, CType? next) => (running.Unqualified, next?.Unqualified) switch
     {
-        (CType.Slice { Sentinel: { } mine } s, CType.Slice other) when other.Sentinel != mine => s with { Sentinel = null },
+        (CType.Slice s, CType.Slice other) => PeerSlice(s, other) is var met && ReferenceEquals(met, s) ? running : met,
         (CType.Optional o, CType.Optional other) => PeerSentinel(o.Inner, other.Inner) is var inner && ReferenceEquals(inner, o.Inner) ? running : o with { Inner = inner },
         (CType.Optional o, CType.Slice) => PeerSentinel(o.Inner, next) is var inner && ReferenceEquals(inner, o.Inner) ? running : o with { Inner = inner },
         _ => running,
     };
+
+    /// <summary>The slice half of <see cref="PeerSentinel"/>: <paramref name="running"/> itself when
+    /// <paramref name="next"/> takes nothing from it.</summary>
+    private static CType.Slice PeerSlice(CType.Slice running, CType.Slice next)
+    {
+        var met = running;
+        if (met.Sentinel is { } mine && next.Sentinel != mine) { met = met with { Sentinel = null }; }
+        if (next.Element.IsConst && !met.Element.IsConst && met.Element.SameLayout(next.Element))
+        {
+            met = met with { Element = met.Element.WithQuals(TypeQual.Const) };
+        }
+        return met;
+    }
 
     /// <summary>The type two values share when nothing but a slice's sentinel tells theirs apart (the elements of two arrays
     /// joined by <c>++</c>, the payloads one capture stands for), or null when more does.</summary>

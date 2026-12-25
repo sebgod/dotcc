@@ -117,6 +117,20 @@ internal sealed partial class ZigLowering
         private CType? _met;
         private bool _untyped;
 
+        private int? _literalLength;
+        private bool _notLiteral;
+
+        /// <summary>Whether every supplier so far is a string literal of one length and no type was wanted, so the value is
+        /// that literal's <c>*const [N:0]u8</c>.</summary>
+        public bool IsStringLiteral => Sink is null && !_notLiteral && _literalLength is not null;
+
+        /// <summary>Another supplier's string literal length (NUL included), or null when it is no literal.</summary>
+        public void SupplyLiteral(int? length)
+        {
+            if (length is null || _literalLength is { } seen && seen != length) { _notLiteral = true; }
+            else { _literalLength = length; }
+        }
+
         /// <summary>Another supplier's type joins in. Integers meet as an operator's operands do, and an untyped number takes
         /// the type of any other; everything else keeps the first type (<see cref="PeerSentinel"/>).</summary>
         public void Meet(CType next, bool untyped = false)

@@ -392,6 +392,7 @@ internal sealed partial class ZigLowering
         // A result temp (declared before the statement), assigned by each branch of a real `if`.
         var resSym = _symbols.Declare(new Symbol { Name = "__ifcap" + _anfTempCounter++, Kind = SymKind.Var, Type = resultType });
         _hoistImpureSeen = savedImpure;   // the construct's internals are sequenced into the buffer
+        if (sink is null && AreStringLiterals(thenVal, elseVal)) { _stringLiteralSyms.Add(resSym); }
         buf.Add(new DeclStmt(new List<LocalDecl> { new(resSym, new DefaultLit { Type = resultType }) }));
         var resRef = new VarRef(resSym) { Type = resultType, IsLValue = true };
         thenStmts.Add(FillFromArm(resRef, thenVal, resultType));

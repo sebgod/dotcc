@@ -137,6 +137,41 @@ public static class ZigUnreachableValuePrograms
                 return (a + 2) + (c + 2) + x + y + z + w + 24;
             }
             """),
+        ("unreachable_value_string_len", """
+            fn o(x: u8) ?u8 {
+                if (x == 0) return null;
+                return x;
+            }
+            fn e(x: u8) !u8 {
+                if (x == 0) return error.Zero;
+                return x;
+            }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                const a = if (o(1)) |_| "abc" else unreachable;
+                const b = if (o(0)) |_| unreachable else "abc";
+                const c = if (e(1)) |_| "abc" else |_| unreachable;
+                const d = while (o(k)) |_| {
+                    break "abc";
+                } else unreachable;
+                const f = if (k == 1) "abc" else unreachable;
+                const g = switch (k) {
+                    1 => "abc",
+                    else => unreachable,
+                };
+                const h = if (o(1)) |_| "abc" else "xyz";
+                const i = blk: {
+                    break :blk "abc";
+                };
+                const s: []const u8 = a;
+                var visited: usize = 0;
+                for (a) |_| visited += 1;
+                for (d) |_| visited += 1;
+                const total = a.len + b.len + c.len + d.len + f.len + g.len + h.len + i.len + s.len + visited;
+                return @intCast(total + 9);
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows.</summary>

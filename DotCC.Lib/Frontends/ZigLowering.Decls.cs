@@ -2236,10 +2236,35 @@ internal sealed partial class ZigLowering
     private readonly Dictionary<Symbol, string> _constStringLocals = new();
 
     /// <summary>True when <paramref name="value"/> is a zig string literal (<c>*const [N:0]u8</c>) — the
-    /// literal itself, a comptime string substituted for a name, or a reference to a binding of one —
-    /// whose lowered array type counts the NUL sentinel that zig's <c>.len</c> excludes.</summary>
-    private bool IsStringLiteralValue(CExpr value)
-        => value is LitStr || value is VarRef v && _stringLiteralSyms.Contains(v.Sym);
+    /// literal itself, a comptime string substituted for a name, a reference to a binding of one, or a value whose every
+    /// arm is one (<see cref="AreStringLiterals"/>) — whose lowered array type counts the NUL sentinel that zig's
+    /// <c>.len</c> excludes.</summary>
+    private bool IsStringLiteralValue(CExpr value) => value switch
+    {
+        LitStr => true,
+        VarRef v => _stringLiteralSyms.Contains(v.Sym),
+        Paren p => IsStringLiteralValue(p.Inner),
+        CondExpr c => AreStringLiterals(c.Then, c.Else),
+        SwitchExpr s => AreStringLiterals(s.Arms.Select(a => a.Value).ToArray()),
+        _ => false,
+    };
+
+    /// <summary>The length, NUL included, of a string literal value; null for any other value.</summary>
+    private int? StringLiteralLength(CExpr value)
+        => IsStringLiteralValue(value) && value.Type.Unqualified is CType.Array { Count: { } n } ? n : null;
+
+    /// <summary>True when the arms of a value are string literals of one length (<c>if (c) "abc" else unreachable</c>), so the
+    /// value is zig's <c>*const [N:0]u8</c> itself. An arm that does not return supplies nothing. Literals of different
+    /// lengths meet at a slice in zig, which is not covered here.</summary>
+    private bool AreStringLiterals(params CExpr[] arms)
+    {
+        var supplied = new SuppliedValue();
+        foreach (var arm in arms)
+        {
+            if (!IsUnreachableCallExpr(arm)) { supplied.SupplyLiteral(StringLiteralLength(arm)); }
+        }
+        return supplied.IsStringLiteral;
+    }
 
     /// <summary>Coerce an array or string-literal value into a slice fat pointer at a
     /// <c>[]T</c> / <c>[]const T</c> sink (Zig's array→slice coercion). A string literal is
