@@ -52,72 +52,71 @@ typedef int wint_t;
 
 /* Wide-string library — the 16-bit siblings of the <string.h> str and mem
    functions. Implementations live in DotCC.Libc/WcharLib.cs, spliced into every emitted
-   program via the embedded-resource runtime block. As in <string.h>, the
-   signatures drop `const` (dotcc lowers both `wchar_t*` and `const wchar_t*` to
-   C# `char*`) and length-returning functions are declared `int`. */
+   program via the embedded-resource runtime block. As in <string.h>, the signatures are
+   C's: lengths are size_t, and what is only read is const. */
 
 /* Length / comparison / copy. */
-int wcslen(wchar_t* s);
-int wcscmp(wchar_t* a, wchar_t* b);
-int wcsncmp(wchar_t* a, wchar_t* b, size_t n);
-int wcscoll(wchar_t* a, wchar_t* b);
-wchar_t* wcscpy(wchar_t* dst, wchar_t* src);
-wchar_t* wcsncpy(wchar_t* dst, wchar_t* src, size_t n);
+size_t wcslen(const wchar_t* s);
+int wcscmp(const wchar_t* a, const wchar_t* b);
+int wcsncmp(const wchar_t* a, const wchar_t* b, size_t n);
+int wcscoll(const wchar_t* a, const wchar_t* b);
+wchar_t* wcscpy(wchar_t* restrict dst, const wchar_t* restrict src);
+wchar_t* wcsncpy(wchar_t* restrict dst, const wchar_t* restrict src, size_t n);
 
 /* Concatenation. */
-wchar_t* wcscat(wchar_t* dst, wchar_t* src);
-wchar_t* wcsncat(wchar_t* dst, wchar_t* src, size_t n);
+wchar_t* wcscat(wchar_t* restrict dst, const wchar_t* restrict src);
+wchar_t* wcsncat(wchar_t* restrict dst, const wchar_t* restrict src, size_t n);
 
 /* Search. */
-wchar_t* wcschr(wchar_t* s, wchar_t c);
-wchar_t* wcsrchr(wchar_t* s, wchar_t c);
-wchar_t* wcsstr(wchar_t* haystack, wchar_t* needle);
-int wcsspn(wchar_t* s, wchar_t* accept);
-int wcscspn(wchar_t* s, wchar_t* reject);
-wchar_t* wcspbrk(wchar_t* s, wchar_t* accept);
+wchar_t* wcschr(const wchar_t* s, wchar_t c);
+wchar_t* wcsrchr(const wchar_t* s, wchar_t c);
+wchar_t* wcsstr(const wchar_t* haystack, const wchar_t* needle);
+size_t wcsspn(const wchar_t* s, const wchar_t* accept);
+size_t wcscspn(const wchar_t* s, const wchar_t* reject);
+wchar_t* wcspbrk(const wchar_t* s, const wchar_t* accept);
 
 /* Tokenize — reentrant by signature (explicit wchar_t** save slot, unlike the
    stateful narrow strtok). */
-wchar_t* wcstok(wchar_t* str, wchar_t* delim, wchar_t** saveptr);
+wchar_t* wcstok(wchar_t* restrict str, const wchar_t* restrict delim, wchar_t** restrict saveptr);
 
 /* Wide memory — counts are in wchar_t units, not bytes. */
-wchar_t* wmemcpy(wchar_t* dst, wchar_t* src, size_t n);
-wchar_t* wmemmove(wchar_t* dst, wchar_t* src, size_t n);
+wchar_t* wmemcpy(wchar_t* restrict dst, const wchar_t* restrict src, size_t n);
+wchar_t* wmemmove(wchar_t* dst, const wchar_t* src, size_t n);
 wchar_t* wmemset(wchar_t* dst, wchar_t c, size_t n);
-int wmemcmp(wchar_t* a, wchar_t* b, size_t n);
-wchar_t* wmemchr(wchar_t* s, wchar_t c, size_t n);
+int wmemcmp(const wchar_t* a, const wchar_t* b, size_t n);
+wchar_t* wmemchr(const wchar_t* s, wchar_t c, size_t n);
 
 /* Wide -> number (transcode the ASCII run + delegate to the byte cores). */
-long wcstol(wchar_t* nptr, wchar_t** endptr, int base);
-long wcstoll(wchar_t* nptr, wchar_t** endptr, int base);
-unsigned long wcstoul(wchar_t* nptr, wchar_t** endptr, int base);
-unsigned long wcstoull(wchar_t* nptr, wchar_t** endptr, int base);
-double wcstod(wchar_t* nptr, wchar_t** endptr);
-float wcstof(wchar_t* nptr, wchar_t** endptr);
-long double wcstold(wchar_t* nptr, wchar_t** endptr);
+long wcstol(const wchar_t* restrict nptr, wchar_t** restrict endptr, int base);
+long wcstoll(const wchar_t* restrict nptr, wchar_t** restrict endptr, int base);
+unsigned long wcstoul(const wchar_t* restrict nptr, wchar_t** restrict endptr, int base);
+unsigned long wcstoull(const wchar_t* restrict nptr, wchar_t** restrict endptr, int base);
+double wcstod(const wchar_t* restrict nptr, wchar_t** restrict endptr);
+float wcstof(const wchar_t* restrict nptr, wchar_t** restrict endptr);
+long double wcstold(const wchar_t* restrict nptr, wchar_t** restrict endptr);
 
 /* Wide character / line I/O. dotcc's narrow encoding is UTF-8, so these convert
    UTF-8<->UTF-16 against the same byte streams the <stdio.h> functions use. */
 wint_t   fputwc(wchar_t c, FILE* stream);
 wint_t   putwc(wchar_t c, FILE* stream);
 wint_t   putwchar(wchar_t c);
-int      fputws(wchar_t* s, FILE* stream);
+int      fputws(const wchar_t* restrict s, FILE* restrict stream);
 wint_t   fgetwc(FILE* stream);
 wint_t   getwc(FILE* stream);
 wint_t   getwchar(void);
 wint_t   ungetwc(wint_t c, FILE* stream);
-wchar_t* fgetws(wchar_t* s, int n, FILE* stream);
+wchar_t* fgetws(wchar_t* restrict s, int n, FILE* restrict stream);
 
 /* Wide formatted I/O. The printf forms transcode the wide format to UTF-8 and reuse
    the byte engine; the scanf forms read it as it stands, and count widths and %n in
    wide characters. A wide %s/%c argument is a wchar_t*. swprintf bounds the
    write to n wide chars including the NUL (returning negative on overflow, per C —
    unlike snprintf). */
-int wprintf(wchar_t* fmt, ...);
-int fwprintf(FILE* stream, wchar_t* fmt, ...);
-int swprintf(wchar_t* s, size_t n, wchar_t* fmt, ...);
-int wscanf(const wchar_t* fmt, ...);
-int fwscanf(FILE* stream, const wchar_t* fmt, ...);
-int swscanf(const wchar_t* src, const wchar_t* fmt, ...);
+int wprintf(const wchar_t* restrict fmt, ...);
+int fwprintf(FILE* restrict stream, const wchar_t* restrict fmt, ...);
+int swprintf(wchar_t* restrict s, size_t n, const wchar_t* restrict fmt, ...);
+int wscanf(const wchar_t* restrict fmt, ...);
+int fwscanf(FILE* restrict stream, const wchar_t* restrict fmt, ...);
+int swscanf(const wchar_t* restrict src, const wchar_t* restrict fmt, ...);
 
 #endif

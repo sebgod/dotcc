@@ -62,9 +62,9 @@ public sealed unsafe class LibcCalendarTests
         long t = 1_700_000_000;
         tm* g = gmtime(&t);
         byte* buf = stackalloc byte[64];
-        int n = strftime(buf, 64, L("%Y-%m-%d %H:%M:%S\0"u8), g);
+        ulong n = strftime(buf, 64, L("%Y-%m-%d %H:%M:%S\0"u8), g);
         Cstr(buf).ShouldBe("2023-11-14 22:13:20");
-        n.ShouldBe(19);
+        n.ShouldBe(19UL);
 
         strftime(buf, 64, L("%A %B %e (%j)\0"u8), g);
         Cstr(buf).ShouldBe("Tuesday November 14 (318)"); // %e space-pads, %j is 1-based
@@ -80,7 +80,7 @@ public sealed unsafe class LibcCalendarTests
         tm* g = gmtime(&t);
         byte* buf = stackalloc byte[4];
         // "1970" is 4 chars + NUL = 5 > 4 → 0, per C.
-        strftime(buf, 4, L("%Y\0"u8), g).ShouldBe(0);
+        strftime(buf, 4, L("%Y\0"u8), g).ShouldBe(0UL);
     }
 
     [Fact]

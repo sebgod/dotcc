@@ -30,8 +30,8 @@ namespace DotCC.Libc;
 /// <see cref="PrintfBuilder"/>, and the scanf family shares <see cref="ScanfReader"/>,
 /// which reads a wide format and source as they stand. NOT provided: the explicit
 /// multibyte&lt;-&gt;wide conversion model (<c>mbrtowc</c> / <c>wcrtomb</c> /
-/// <c>mbstate_t</c>). dotcc maps C <c>size_t</c> to <c>ulong</c>, but the wide length-returning
-/// functions still return <c>int</c> (unlike <see cref="Libc.strlen"/>).
+/// <c>mbstate_t</c>). dotcc maps C <c>size_t</c> to <c>ulong</c>, which the wide length-returning
+/// functions return, as <see cref="Libc.strlen"/> does.
 /// </remarks>
 public static unsafe partial class Libc
 {
@@ -41,9 +41,9 @@ public static unsafe partial class Libc
 
     /// <summary><c>wcslen(s)</c> — code units before the first <c>0</c> in
     /// <paramref name="s"/> (the wide <see cref="strlen"/>).</summary>
-    public static int wcslen(char* s)
+    public static ulong wcslen(char* s)
     {
-        int n = 0;
+        ulong n = 0;
         while (s[n] != 0) { n++; }
         return n;
     }
@@ -181,9 +181,9 @@ public static unsafe partial class Libc
     /// <summary><c>wcsspn(s, accept)</c> — length of the initial run of
     /// <paramref name="s"/> consisting only of code units from
     /// <paramref name="accept"/>.</summary>
-    public static int wcsspn(char* s, char* accept)
+    public static ulong wcsspn(char* s, char* accept)
     {
-        int n = 0;
+        ulong n = 0;
         while (s[n] != 0 && WcsSetContains(accept, s[n])) { n++; }
         return n;
     }
@@ -191,9 +191,9 @@ public static unsafe partial class Libc
     /// <summary><c>wcscspn(s, reject)</c> — length of the initial run of
     /// <paramref name="s"/> containing no code unit from
     /// <paramref name="reject"/>.</summary>
-    public static int wcscspn(char* s, char* reject)
+    public static ulong wcscspn(char* s, char* reject)
     {
-        int n = 0;
+        ulong n = 0;
         while (s[n] != 0 && !WcsSetContains(reject, s[n])) { n++; }
         return n;
     }
@@ -408,7 +408,7 @@ public static unsafe partial class Libc
     public static int fputws(char* s, FILE* stream)
     {
         if (s == null) { return -1; }
-        WriterFor(stream).Write(new string(s, 0, wcslen(s)));
+        WriterFor(stream).Write(new string(s, 0, (int)wcslen(s)));
         return 0;
     }
 
@@ -476,7 +476,7 @@ public static unsafe partial class Libc
     /// <paramref name="s"/>, at most <paramref name="n"/> wide chars including the
     /// terminating NUL (returns a negative value if it doesn't fit — C's swprintf
     /// contract, unlike snprintf).</summary>
-    public static WSprintfBuilder swprintf(char* s, ulong n, char* fmt) => new WSprintfBuilder(s, fmt, (int)n);
+    public static WSprintfBuilder swprintf(char* s, ulong n, char* fmt) => new WSprintfBuilder(s, fmt, (int)Math.Min(n, int.MaxValue));
 
     // ---------------------------------------------------------------------
     // Wide formatted input (wscanf / fwscanf / swscanf)
@@ -526,7 +526,7 @@ public static unsafe partial class Libc
     public static ulong wcstombs(byte* dst, char* src, ulong n)
     {
         byte[] bytes;
-        try { bytes = StrictUtf8.GetBytes(new string(src, 0, wcslen(src))); }
+        try { bytes = StrictUtf8.GetBytes(new string(src, 0, (int)wcslen(src))); }
         catch (System.Text.EncoderFallbackException) { return ulong.MaxValue; }
         if (dst is null) { return (ulong)bytes.Length; }
         var stored = (int)Math.Min((ulong)bytes.Length, n);

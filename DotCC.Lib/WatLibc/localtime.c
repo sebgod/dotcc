@@ -2,7 +2,7 @@
    compiled with the program. */
 #include <time.h>
 
-struct tm *localtime(time_t *timer)
+struct tm *localtime(const time_t *timer)
 {
     static struct tm buf;
     return localtime_r(timer, &buf);

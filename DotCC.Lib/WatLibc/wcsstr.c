@@ -3,14 +3,14 @@
 #include <string.h>
 #include <stdlib.h>
 
-wchar_t *wcsstr(wchar_t *haystack, wchar_t *needle)
+wchar_t *wcsstr(const wchar_t *haystack, const wchar_t *needle)
 {
-    if (*needle == 0) { return haystack; }
+    if (*needle == 0) { return (wchar_t *)haystack; }
     for (; *haystack; haystack++)
     {
         int i = 0;
         while (needle[i] && haystack[i] == needle[i]) { i++; }
-        if (needle[i] == 0) { return haystack; }
+        if (needle[i] == 0) { return (wchar_t *)haystack; }
     }
     return NULL;
 }

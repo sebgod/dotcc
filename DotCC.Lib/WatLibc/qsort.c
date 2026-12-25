@@ -2,11 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void merge(char *a, char *buf, int lo, int mid, int hi, int size, int (*cmp)(const void *, const void *))
+static void merge(char *a, char *buf, size_t lo, size_t mid, size_t hi, size_t size, int (*cmp)(const void *, const void *))
 {
-    int i = lo;
-    int j = mid;
-    int k = lo;
+    size_t i = lo;
+    size_t j = mid;
+    size_t k = lo;
     while (i < mid && j < hi)
     {
         if (cmp(a + j * size, a + i * size) < 0) { memcpy(buf + k * size, a + j * size, size); j++; }
@@ -18,30 +18,30 @@ static void merge(char *a, char *buf, int lo, int mid, int hi, int size, int (*c
     memcpy(a + lo * size, buf + lo * size, (hi - lo) * size);
 }
 
-void qsort(void *base, int n, int size, int (*cmp)(const void *, const void *))
+void qsort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *))
 {
     char *a = base;
     if (n < 2) { return; }
-    char *buf = malloc(n * size);
+    char *buf = size && n > (size_t)-1 / size ? NULL : malloc(n * size);
     if (buf)
     {
-        for (int width = 1; width < n; width *= 2)
+        for (size_t width = 1; width < n; width *= 2)
         {
-            for (int lo = 0; lo < n - width; lo += 2 * width)
+            for (size_t lo = 0; lo < n - width; lo += 2 * width)
             {
-                int hi = lo + 2 * width < n ? lo + 2 * width : n;
+                size_t hi = n - lo > 2 * width ? lo + 2 * width : n;
                 merge(a, buf, lo, lo + width, hi, size, cmp);
             }
         }
         free(buf);
         return;
     }
-    for (int i = 1; i < n; i++)
+    for (size_t i = 1; i < n; i++)
     {
-        for (int j = i; j > 0 && cmp(a + (j - 1) * size, a + j * size) > 0; j--)
+        for (size_t j = i; j > 0 && cmp(a + (j - 1) * size, a + j * size) > 0; j--)
         {
             char t;
-            for (int b = 0; b < size; b++) { t = a[(j - 1) * size + b]; a[(j - 1) * size + b] = a[j * size + b]; a[j * size + b] = t; }
+            for (size_t b = 0; b < size; b++) { t = a[(j - 1) * size + b]; a[(j - 1) * size + b] = a[j * size + b]; a[j * size + b] = t; }
         }
     }
 }

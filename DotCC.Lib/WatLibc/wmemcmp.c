@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-int wmemcmp(wchar_t *a, wchar_t *b, size_t n)
+int wmemcmp(const wchar_t *a, const wchar_t *b, size_t n)
 {
     for (size_t i = 0; i < n; i++)
     {

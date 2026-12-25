@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-int wcscmp(wchar_t *a, wchar_t *b)
+int wcscmp(const wchar_t *a, const wchar_t *b)
 {
     while (*a && *a == *b) { a++; b++; }
     return (int)*a - (int)*b;

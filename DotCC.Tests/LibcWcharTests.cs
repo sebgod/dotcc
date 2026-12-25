@@ -17,15 +17,15 @@ namespace DotCC.Tests;
 [Collection("Runtime")]
 public sealed unsafe class LibcWcharTests
 {
-    private static string Wstr(char* p) => p == null ? "<null>" : new string(p, 0, wcslen(p));
+    private static string Wstr(char* p) => p == null ? "<null>" : new string(p, 0, (int)wcslen(p));
 
     // ---- length / compare ------------------------------------------------
 
     [Fact]
-    public void wcslen_counts_code_units() => wcslen(L16("hello\0")).ShouldBe(5);
+    public void wcslen_counts_code_units() => wcslen(L16("hello\0")).ShouldBe(5UL);
 
     [Fact]
-    public void wcslen_empty_is_zero() => wcslen(L16("\0")).ShouldBe(0);
+    public void wcslen_empty_is_zero() => wcslen(L16("\0")).ShouldBe(0UL);
 
     [Fact]
     public void wcscmp_equal() => wcscmp(L16("abc\0"), L16("abc\0")).ShouldBe(0);
@@ -127,10 +127,10 @@ public sealed unsafe class LibcWcharTests
     public void wcsstr_miss_returns_null() => (wcsstr(L16("abc\0"), L16("xy\0")) == null).ShouldBeTrue();
 
     [Fact]
-    public void wcsspn_initial_accept_run() => wcsspn(L16("aabbc\0"), L16("ab\0")).ShouldBe(4);
+    public void wcsspn_initial_accept_run() => wcsspn(L16("aabbc\0"), L16("ab\0")).ShouldBe(4UL);
 
     [Fact]
-    public void wcscspn_initial_reject_run() => wcscspn(L16("aabbc\0"), L16("c\0")).ShouldBe(4);
+    public void wcscspn_initial_reject_run() => wcscspn(L16("aabbc\0"), L16("c\0")).ShouldBe(4UL);
 
     [Fact]
     public void wcspbrk_first_in_set()

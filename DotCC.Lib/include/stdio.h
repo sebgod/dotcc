@@ -76,9 +76,9 @@ int vsprintf(char* dst, const char* fmt, VaList ap);
 int vsnprintf(char* dst, size_t n, const char* fmt, VaList ap);
 
 /* Formatted input (from stdin / a buffer / a stream). */
-int scanf(const char* fmt, ...);
-int sscanf(const char* src, const char* fmt, ...);
-int fscanf(FILE* stream, const char* fmt, ...);
+int scanf(const char* restrict fmt, ...);
+int sscanf(const char* restrict src, const char* restrict fmt, ...);
+int fscanf(FILE* restrict stream, const char* restrict fmt, ...);
 
 /* Whole-string output. */
 int puts(const char* s);

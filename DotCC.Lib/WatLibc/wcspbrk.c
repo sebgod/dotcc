@@ -3,8 +3,8 @@
 #include <string.h>
 #include <stdlib.h>
 
-wchar_t *wcspbrk(wchar_t *s, wchar_t *accept)
+wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept)
 {
     s += wcscspn(s, accept);
-    return *s ? s : NULL;
+    return *s ? (wchar_t *)s : NULL;
 }

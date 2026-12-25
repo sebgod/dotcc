@@ -3,12 +3,12 @@
 #include <string.h>
 #include <stdlib.h>
 
-wchar_t *wcsrchr(wchar_t *s, wchar_t c)
+wchar_t *wcsrchr(const wchar_t *s, wchar_t c)
 {
     wchar_t *last = NULL;
     for (;; s++)
     {
-        if (*s == c) { last = s; }
+        if (*s == c) { last = (wchar_t *)s; }
         if (*s == 0) { return last; }
     }
 }

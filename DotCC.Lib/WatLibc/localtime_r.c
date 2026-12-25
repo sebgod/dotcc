@@ -2,7 +2,7 @@
    (WatLibc), compiled with the program. */
 #include <time.h>
 
-struct tm *localtime_r(time_t *timer, struct tm *result)
+struct tm *localtime_r(const time_t *restrict timer, struct tm *restrict result)
 {
     return gmtime_r(timer, result);
 }

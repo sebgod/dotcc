@@ -5,7 +5,7 @@
 
 /* The leading ASCII run of nptr as a narrow string (a number is all ASCII), in buf when it
    fits, else in a fresh allocation. */
-static char *ascii_run(wchar_t *nptr, char *buf, int cap)
+static char *ascii_run(const wchar_t *nptr, char *buf, int cap)
 {
     int n = 0;
     while (nptr[n] && nptr[n] <= 0x7F) { n++; }
@@ -15,13 +15,13 @@ static char *ascii_run(wchar_t *nptr, char *buf, int cap)
     return out;
 }
 
-unsigned long wcstoul(wchar_t *nptr, wchar_t **endptr, int base)
+unsigned long wcstoul(const wchar_t *restrict nptr, wchar_t **restrict endptr, int base)
 {
     char buf[128];
     char *s = ascii_run(nptr, buf, (int)sizeof buf);
     char *end;
     unsigned long v = strtoul(s, &end, base);
-    if (endptr) { *endptr = nptr + (end - s); }
+    if (endptr) { *endptr = (wchar_t *)nptr + (end - s); }
     if (s != buf) { free(s); }
     return v;
 }

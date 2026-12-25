@@ -209,6 +209,7 @@ setjmp-no-else
 setjmp-switch-value
 setjmp-try-body
 sig-atomic
+size-t-counts
 sizeof-charbit
 sizeof-expr
 sizeof-member

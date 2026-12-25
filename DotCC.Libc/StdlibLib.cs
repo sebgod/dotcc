@@ -462,12 +462,12 @@ public static unsafe partial class Libc
     /// comparisons whatever the input, about n of them when it is sorted already, and
     /// stable, which C does not ask for but callers come to rely on (glibc's was for decades).
     /// </summary>
-    public static void qsort(void* @base, int n, int size, delegate*<void*, void*, int> cmp)
+    public static void qsort(void* @base, ulong n, ulong size, delegate*<void*, void*, int> cmp)
     {
-        if (n < 2 || size <= 0) { return; }
+        if (n < 2 || size == 0) { return; }
         // A merge moves the shorter, left run aside; inserting needs room for one element.
-        byte* aside = (byte*)NativeMemory.Alloc((nuint)((n + 1L) / 2), (nuint)size);
-        try { MergeSort((byte*)@base, n, size, aside, cmp); }
+        byte* aside = (byte*)NativeMemory.Alloc((nuint)(n / 2 + n % 2), (nuint)size);
+        try { MergeSort((byte*)@base, checked((long)n), checked((long)size), aside, cmp); }
         finally { NativeMemory.Free(aside); } // the comparator may leave by longjmp, an exception here
     }
 
@@ -477,13 +477,13 @@ public static unsafe partial class Libc
 
     /// <summary>Sort <paramref name="n"/> elements of <paramref name="size"/> bytes at
     /// <paramref name="a"/>, with room for half of them (at least one) at <paramref name="aside"/>.</summary>
-    private static void MergeSort(byte* a, int n, int size, byte* aside, delegate*<void*, void*, int> cmp)
+    private static void MergeSort(byte* a, long n, long size, byte* aside, delegate*<void*, void*, int> cmp)
     {
         if (n <= InsertionRun)
         {
-            for (int i = 1; i < n; i++)
+            for (long i = 1; i < n; i++)
             {
-                byte* hole = a + (long)i * size;
+                byte* hole = a + i * size;
                 if (cmp(hole - size, hole) <= 0) { continue; }
                 CopyElement(aside, hole, size);
                 do
@@ -496,9 +496,9 @@ public static unsafe partial class Libc
             }
             return;
         }
-        int half = n / 2;
-        long leftBytes = (long)half * size;
-        byte* right = a + leftBytes, end = a + (long)n * size;
+        long half = n / 2;
+        long leftBytes = half * size;
+        byte* right = a + leftBytes, end = a + n * size;
         MergeSort(a, half, size, aside, cmp);
         MergeSort(right, n - half, size, aside, cmp);
         if (cmp(right - size, right) <= 0) { return; } // the two runs are in order as they stand
@@ -516,13 +516,13 @@ public static unsafe partial class Libc
     }
 
     /// <summary>Copy one element, by a single move for the sizes an <c>int</c> and a pointer have.</summary>
-    private static void CopyElement(byte* to, byte* from, int size)
+    private static void CopyElement(byte* to, byte* from, long size)
     {
         switch (size)
         {
             case 4: Unsafe.WriteUnaligned(to, Unsafe.ReadUnaligned<int>(from)); break;
             case 8: Unsafe.WriteUnaligned(to, Unsafe.ReadUnaligned<long>(from)); break;
-            default: Unsafe.CopyBlockUnaligned(to, from, (uint)size); break;
+            default: NativeMemory.Copy(from, to, (nuint)size); break;
         }
     }
 
@@ -531,16 +531,16 @@ public static unsafe partial class Libc
     /// Returns a pointer to a matching element or <c>null</c>. The array must be
     /// sorted consistently with <paramref name="cmp"/>.
     /// </summary>
-    public static void* bsearch(void* key, void* @base, int n, int size, delegate*<void*, void*, int> cmp)
+    public static void* bsearch(void* key, void* @base, ulong n, ulong size, delegate*<void*, void*, int> cmp)
     {
         byte* b = (byte*)@base;
-        int lo = 0, hi = n - 1;
-        while (lo <= hi)
+        ulong lo = 0, hi = n; // half-open, so n = 0 needs no n - 1
+        while (lo < hi)
         {
-            int mid = lo + (hi - lo) / 2;
-            byte* el = b + (long)mid * size;
+            ulong mid = lo + (hi - lo) / 2;
+            byte* el = b + mid * size;
             int c = cmp(key, el);
-            if (c < 0) { hi = mid - 1; }
+            if (c < 0) { hi = mid; }
             else if (c > 0) { lo = mid + 1; }
             else { return el; }
         }

@@ -4,7 +4,7 @@
 #include <__tm.h>
 #include <stddef.h>
 
-struct tm *gmtime_r(time_t *timer, struct tm *result)
+struct tm *gmtime_r(const time_t *restrict timer, struct tm *restrict result)
 {
     if (timer == NULL || result == NULL) { return NULL; }
     long t = *timer;

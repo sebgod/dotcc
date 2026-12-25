@@ -2,7 +2,7 @@
 #include <time.h>
 #include <stddef.h>
 
-char *ctime_r(time_t *timer, char *buf)
+char *ctime_r(const time_t *timer, char *buf)
 {
     struct tm tmp;
     if (localtime_r(timer, &tmp) == NULL) { return NULL; }

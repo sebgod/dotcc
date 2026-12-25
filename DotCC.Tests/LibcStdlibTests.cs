@@ -197,7 +197,7 @@ public sealed unsafe class LibcStdlibTests
                 a[i * size] = (byte)random.Next(16);
                 Unsafe.WriteUnaligned(a + i * size + size - 4, i);
             }
-            qsort(a, n, size, &CmpFirstByte);
+            qsort(a, (ulong)n, (ulong)size, &CmpFirstByte);
             var seen = new bool[n];
             for (int i = 0; i < n; i++)
             {
@@ -243,7 +243,7 @@ public sealed unsafe class LibcStdlibTests
         static int Comparisons(int* a)
         {
             s_comparisons = 0;
-            qsort(a, n, sizeof(int), &CmpIntCounted);
+            qsort(a, (ulong)n, sizeof(int), &CmpIntCounted);
             return s_comparisons;
         }
     }
@@ -264,6 +264,31 @@ public sealed unsafe class LibcStdlibTests
         int* a = stackalloc int[5] { 1, 3, 5, 7, 9 };
         int key = 4;
         ((nint)bsearch(&key, a, 5, sizeof(int), &CmpInt)).ShouldBe((nint)0);
+    }
+
+    /// <summary>With fewer than two elements nothing is compared or moved.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void qsort_of_fewer_than_two_elements_does_nothing(int n)
+    {
+        int* a = stackalloc int[2] { 7, 3 };
+        s_comparisons = 0;
+        qsort(a, (ulong)n, sizeof(int), &CmpIntCounted);
+        s_comparisons.ShouldBe(0);
+        a[0].ShouldBe(7);
+        a[1].ShouldBe(3);
+    }
+
+    /// <summary>An empty array has no <c>n - 1</c> to search up to.</summary>
+    [Fact]
+    public void bsearch_of_an_empty_array_compares_nothing()
+    {
+        int* a = stackalloc int[1] { 7 };
+        int key = 7;
+        s_comparisons = 0;
+        ((nint)bsearch(&key, a, 0, sizeof(int), &CmpIntCounted)).ShouldBe((nint)0);
+        s_comparisons.ShouldBe(0);
     }
 
     [Fact]
