@@ -118,6 +118,14 @@ public sealed class CoercionPinsTests
     }
 
     [Fact]
+    public void Two_plus_signs_are_not_an_increment()
+    {
+        var emitted = Emit("int f(int b) { return + +b; } int g(int b) { return + ++b; } int main(void) { return f(0) - g(-1); }");
+        emitted.ShouldContain("return +(+b);");
+        emitted.ShouldContain("return +(++b);");
+    }
+
+    [Fact]
     public void An_unsigned_constant_expression_that_wraps_is_unchecked()
     {
         // longobject.c's `(unsigned long)0 - (unsigned long)LONG_MIN`: C wraps unsigned
