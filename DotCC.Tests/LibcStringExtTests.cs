@@ -16,7 +16,7 @@ namespace DotCC.Tests;
 public sealed unsafe class LibcStringExtTests
 {
     private static string Cstr(byte* p) =>
-        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, strlen(p));
+        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, (int)strlen(p));
 
     [Fact]
     public void strncmp_equal_within_n() => strncmp(L("abcX\0"u8), L("abcY\0"u8), 3).ShouldBe(0);
@@ -94,10 +94,10 @@ public sealed unsafe class LibcStringExtTests
     public void strstr_miss_returns_null() => ((nint)strstr(L("abc\0"u8), L("xyz\0"u8))).ShouldBe((nint)0);
 
     [Fact]
-    public void strspn_counts_accepted_prefix() => strspn(L("123abc\0"u8), L("0123456789\0"u8)).ShouldBe(3);
+    public void strspn_counts_accepted_prefix() => strspn(L("123abc\0"u8), L("0123456789\0"u8)).ShouldBe(3UL);
 
     [Fact]
-    public void strcspn_counts_until_rejected() => strcspn(L("abc,def\0"u8), L(",;\0"u8)).ShouldBe(3);
+    public void strcspn_counts_until_rejected() => strcspn(L("abc,def\0"u8), L(",;\0"u8)).ShouldBe(3UL);
 
     [Fact]
     public void strpbrk_finds_any() => Cstr(strpbrk(L("abc,def\0"u8), L(",;\0"u8))).ShouldBe(",def");

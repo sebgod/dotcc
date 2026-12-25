@@ -525,7 +525,7 @@ public static unsafe partial class Libc
 
     /// <summary>Decode a NUL-terminated UTF-8 C string to a managed string
     /// (empty for <c>null</c>).</summary>
-    private static string Str(byte* s) => s == null ? string.Empty : Encoding.UTF8.GetString(s, strlen(s));
+    private static string Str(byte* s) => s == null ? string.Empty : Encoding.UTF8.GetString(s, (int)strlen(s));
 
     /// <summary>Apply Unix permission bits where the host supports them; ignore
     /// failure (a path that vanished) — chmod is best-effort. On Windows there

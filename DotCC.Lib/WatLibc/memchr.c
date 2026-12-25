@@ -1,12 +1,12 @@
 /* memchr: the first byte equal to c in count bytes, or NULL. The wat target's libc (WatLibc), compiled with the program. */
 #include <string.h>
 
-void *memchr(void *s, int c, int count)
+void *memchr(const void *s, int c, size_t count)
 {
-    unsigned char *p = s;
-    for (int i = 0; i < count; i++)
+    const unsigned char *p = s;
+    for (size_t i = 0; i < count; i++)
     {
-        if (p[i] == (unsigned char)c) { return p + i; }
+        if (p[i] == (unsigned char)c) { return (void *)(p + i); }
     }
     return NULL;
 }

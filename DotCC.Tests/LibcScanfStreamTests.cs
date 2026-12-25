@@ -55,7 +55,7 @@ public sealed unsafe class LibcScanfStreamTests
         return f;
     }
 
-    private static string Utf8(byte* p) => System.Text.Encoding.UTF8.GetString(p, strlen(p));
+    private static string Utf8(byte* p) => System.Text.Encoding.UTF8.GetString(p, (int)strlen(p));
 
     /// <summary>The <c>while (fscanf(...) != EOF)</c> loop.</summary>
     private static (int Runs, int Sum) ReadToEnd(FILE* f)

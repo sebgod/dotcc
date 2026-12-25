@@ -40,7 +40,7 @@ public static unsafe partial class Libc
     /// <c>/c/x</c> becomes <c>C:\x</c>; otherwise the UTF-8 string as is.</summary>
     internal static string HostPath(byte* path)
     {
-        var s = path == null ? string.Empty : Encoding.UTF8.GetString(path, strlen(path));
+        var s = path == null ? string.Empty : Encoding.UTF8.GetString(path, (int)strlen(path));
         return _posixPathView ? PosixToWindowsPath(s) : s;
     }
 

@@ -1,0 +1,12 @@
+strlen(s) - 4 > 0: 1
+strlen("") - 1 == (size_t)-1: 1
+strlen(a) - strlen(b) > n: 1
+strspn wraps: 1
+strcspn wraps: 1
+sizeof strlen(s) == sizeof(size_t): 1
+lengths: 3 2 2
+strncat: xabc
+memchr: 2
+int len: 3
+through pointers: 3 abc
+memcmp: 0

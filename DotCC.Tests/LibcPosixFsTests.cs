@@ -43,7 +43,7 @@ public sealed unsafe class LibcPosixFsTests
         for (var e = readdir(d); e != null; e = readdir(d))
         {
             // d_name is at offset 0 of struct dirent (see include/dirent.h).
-            seen.Add(Encoding.UTF8.GetString((byte*)e, strlen((byte*)e)));
+            seen.Add(Encoding.UTF8.GetString((byte*)e, (int)strlen((byte*)e)));
         }
         closedir(d).ShouldBe(0);
         seen.ShouldContain(".");
@@ -62,7 +62,7 @@ public sealed unsafe class LibcPosixFsTests
         var saved = Directory.GetCurrentDirectory();
         byte* buf = stackalloc byte[1024];
         ((nint)getcwd(buf, 1024)).ShouldNotBe((nint)0);
-        Encoding.UTF8.GetString(buf, strlen(buf)).ShouldNotBeNullOrEmpty();
+        Encoding.UTF8.GetString(buf, (int)strlen(buf)).ShouldNotBeNullOrEmpty();
 
         var tmp = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
         try

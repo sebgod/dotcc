@@ -19,7 +19,7 @@ namespace DotCC.Tests;
 public sealed unsafe class LibcStdioCharTests
 {
     private static string Cstr(byte* p) =>
-        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, strlen(p));
+        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, (int)strlen(p));
 
     [Fact]
     public void putchar_putc_fputc_write_to_stdout()

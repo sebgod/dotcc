@@ -1,12 +1,12 @@
 /* strspn: the length of s's prefix made of accept's bytes. The wat target's libc (WatLibc), compiled with the program. */
 #include <string.h>
 
-int strspn(char *s, char *accept)
+size_t strspn(const char *s, const char *accept)
 {
-    int n = 0;
+    size_t n = 0;
     for (; s[n]; n++)
     {
-        char *a = accept;
+        const char *a = accept;
         while (*a && *a != s[n]) { a++; }
         if (*a == 0) { break; }
     }

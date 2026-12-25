@@ -224,7 +224,7 @@ public static unsafe partial class Libc
     /// <paramref name="dst"/> (matches C signature).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void* memset(void* dst, int value, int count)
+    public static void* memset(void* dst, int value, ulong count)
     {
         NativeMemory.Fill(dst, (nuint)count, (byte)value);
         return dst;
@@ -237,7 +237,7 @@ public static unsafe partial class Libc
     /// <paramref name="dst"/> (matches C signature).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void* memcpy(void* dst, void* src, int count)
+    public static void* memcpy(void* dst, void* src, ulong count)
     {
         Buffer.MemoryCopy(src, dst, count, count);
         return dst;
@@ -463,9 +463,9 @@ public static unsafe partial class Libc
     /// <c>strlen(s)</c> — bytes before the first <c>0</c> in
     /// <paramref name="s"/>. UB if <paramref name="s"/> is null (matches C).
     /// </summary>
-    public static int strlen(byte* s)
+    public static ulong strlen(byte* s)
     {
-        int n = 0;
+        ulong n = 0;
         while (s[n] != 0) { n++; }
         return n;
     }
@@ -583,7 +583,7 @@ public static unsafe partial class Libc
             w.Write("(null)");
             return 6;
         }
-        int len = strlen(s);
+        int len = (int)strlen(s);
         // A console stream shares its UTF-8 decoder with the byte writers, so a
         // sequence split between a putchar / write and this fputs still assembles.
         if (Slot(stream) is { Kind: FileSlot.K.Out or FileSlot.K.Err } console)

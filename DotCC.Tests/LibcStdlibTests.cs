@@ -17,7 +17,7 @@ namespace DotCC.Tests;
 public sealed unsafe class LibcStdlibTests
 {
     private static string Cstr(byte* p) =>
-        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, strlen(p));
+        p == null ? "<null>" : System.Text.Encoding.ASCII.GetString(p, (int)strlen(p));
 
     [Fact]
     public void atoi_parses_leading_int() => atoi(L("  42abc\0"u8)).ShouldBe(42);
