@@ -53,26 +53,18 @@ public static unsafe partial class Libc
         return -1;
     }
 
-    /// <summary>Skip leading C-locale whitespace, then resolve the effective
-    /// base: <paramref name="base"/> 0 auto-detects (<c>0x</c>→16, leading
-    /// <c>0</c>→8, else 10), and base 16 tolerates an optional <c>0x</c> prefix.
-    /// Advances <paramref name="p"/> past any consumed prefix.</summary>
+    /// <summary>Resolve the effective base at <paramref name="p"/>, the first byte after the
+    /// whitespace and the sign that the caller has taken: <paramref name="base"/> 0 auto-detects
+    /// (<c>0x</c> is 16, a leading <c>0</c> is 8, else 10), and base 16 tolerates an optional
+    /// <c>0x</c> prefix. A prefix counts only when a hex digit follows it, so <c>"0xg"</c> is the
+    /// number 0 and ends at the <c>x</c>. Advances <paramref name="p"/> past a consumed prefix.</summary>
     private static int NormalizeBase(ref byte* p, int @base)
     {
-        while (*p == (byte)' ' || (*p >= 9 && *p <= 13)) { p++; }
-        // The sign is parsed by the caller before this; here p sits at the
-        // first magnitude byte.
-        if (@base == 0)
-        {
-            if (*p == (byte)'0')
-            {
-                if (p[1] == (byte)'x' || p[1] == (byte)'X') { p += 2; return 16; }
-                return 8;   // leading '0' is consumed later as octal digit 0
-            }
-            return 10;
-        }
-        if (@base == 16 && *p == (byte)'0' && (p[1] == (byte)'x' || p[1] == (byte)'X')) { p += 2; }
-        return @base;
+        bool prefix = p[0] == (byte)'0' && (p[1] == (byte)'x' || p[1] == (byte)'X')
+            && DigitVal(p[2]) is >= 0 and < 16;
+        if ((@base == 0 || @base == 16) && prefix) { p += 2; return 16; }
+        if (@base != 0) { return @base; }
+        return *p == (byte)'0' ? 8 : 10;   // the leading '0' is consumed later as an octal digit
     }
 
     /// <summary>Signed 64-bit core shared by strtol/strtoll (dotcc's
