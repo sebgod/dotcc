@@ -24,9 +24,12 @@ internal sealed partial class ZigLowering
                 // written, so the slice itself stands for it; `&copy` coerces back (CoerceToSlice).
                 if (operand.Type.Unqualified is CType.Slice) { return operand; }
                 // `"ABC…".*` (std.base64's `standard_alphabet_chars`): a string literal is `*const [N:0]u8`, so `.*` is the
-                // array VALUE, which dotcc represents by its element pointer, the literal itself (task #75). It had been
-                // the first byte.
-                if (operand.Type.Unqualified is CType.Array && IsStringLiteralValue(operand)) { return operand; }
+                // array VALUE (task #75), a `[N:0]u8` whose NUL is not counted. The node stays a dereference, since the
+                // value is copied where it is bound and the pointer `s` is not (GH #480).
+                if (IsStringLiteralValue(operand) && operand.Type.Unqualified is CType.Array { Count: > 0 and var stored } text)
+                {
+                    return new Unary(UnOp.Deref, operand) { Type = text with { Count = stored - 1 }, IsLValue = true };
+                }
                 var pointee = operand.Type.Unqualified switch
                 {
                     CType.Pointer p => p.Pointee,

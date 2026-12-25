@@ -108,4 +108,16 @@ public sealed class ZigUnreachableValueTests
     [InlineData("var k: u8 = 1; _ = &k; const f: *const fn (u8) u8 = &dbl; if (k == 0) return f(unreachable); return 0;")]
     public void An_unreachable_call_argument_is_a_typed_conditional(string main)
         => EmitZig($"pub fn main() u8 {{ {main} }}\n").ShouldContain($"(true ? {Throw} : default(byte))");
+
+    [Fact]
+    public void The_array_of_a_string_literal_is_copied_and_the_pointer_is_not()
+    {
+        var cs = EmitZig("pub fn main() u8 { const s = \"abc\"; var a = s.*; a[0] = 'x'; var t = s; _ = &t; return a[0] + t[0]; }\n");
+        cs.ShouldContain("byte* a = stackalloc byte[4]");
+        cs.ShouldContain("byte* t = s;");
+    }
+
+    [Fact]
+    public void A_store_through_a_string_literal_is_refused()
+        => Should.Throw<CompileException>(() => EmitZig("pub fn main() u8 { const s = \"abc\"; var k: usize = 0; _ = &k; s.*[k] = 'x'; return s[k]; }\n"));
 }

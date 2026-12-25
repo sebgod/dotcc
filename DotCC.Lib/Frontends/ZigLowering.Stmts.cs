@@ -339,14 +339,20 @@ internal sealed partial class ZigLowering
     private static bool IsArrayLvalue(CExpr e) =>
         e is VarRef or Member or DotCC.Ir.Index or CondExpr or Unary { Op: UnOp.Deref } || e is Paren p && IsArrayLvalue(p.Inner);
     /// <summary>Declare <paramref name="sym"/> as a fresh <c>[N]T</c> local and copy <paramref name="source"/>'s elements
-    /// into it.</summary>
+    /// into it. A string literal's array keeps its NUL: one more slot, which begins as zero (<see cref="EndsInNul"/>).</summary>
     private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, long count, CExpr source)
     {
         _arrayCopySources[sym] = source;
         // A multi-dimensional array (`const plane = cube[1];` of a `[2][2][2]u8`, task #152) is one flat run: its storage
         // and its copy count the innermost elements.
         var flatCount = count * RowFlatCount(arr);
-        var countLit = new LitInt(flatCount.ToString(CultureInfo.InvariantCulture), flatCount) { Type = CType.Int };
+        var slots = flatCount;
+        if (EndsInNul(source))
+        {
+            _nulTerminatedArrays.Add(sym);
+            slots++;
+        }
+        var countLit = new LitInt(slots.ToString(CultureInfo.InvariantCulture), slots) { Type = CType.Int };
         var target = new VarRef(sym) { Type = arr, IsLValue = true };
         return new Seq(new List<CStmt>
         {
@@ -816,7 +822,7 @@ internal sealed partial class ZigLowering
                 return StaticValue(p.Inner) is { } inner ? p with { Inner = inner } : null;
             case Cast c:
                 return StaticValue(c.Operand) is { } operand ? c with { Operand = operand } : null;
-            case Unary { Op: UnOp.Neg or UnOp.BitNot or UnOp.LogNot } u:
+            case Unary u when u.Op is UnOp.Neg or UnOp.BitNot or UnOp.LogNot || IsStringLiteralArray(u):
                 return StaticValue(u.Operand) is { } of ? u with { Operand = of } : null;
             case Binary b:
                 return StaticValue(b.Left) is { } left && StaticValue(b.Right) is { } right ? b with { Left = left, Right = right } : null;
@@ -916,6 +922,7 @@ internal sealed partial class ZigLowering
             CType.Slice sl => sl.Element.IsConst,
             _ => false,
         },
+        _ when IsStringLiteralArray(lvalue) => true,
         Unary { Op: UnOp.Deref, Operand.Type: var pt } => pt.Unqualified is CType.Pointer { Pointee.IsConst: true },
         _ => false,
     };

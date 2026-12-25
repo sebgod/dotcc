@@ -2249,6 +2249,24 @@ internal sealed partial class ZigLowering
         _ => false,
     };
 
+    /// <summary>True for the array a string literal points at (<c>"abc".*</c>, <c>s.*</c>), which is a value of its own.</summary>
+    private bool IsStringLiteralArray(CExpr value)
+        => value is Unary { Op: UnOp.Deref, Operand: var pointer } && pointer.Type.Unqualified is CType.Array && IsStringLiteralValue(pointer);
+
+    /// <summary>The arrays bound to a string literal's value (<c>var a = s.*;</c>), whose storage holds the NUL after the
+    /// elements that their type counts.</summary>
+    private readonly HashSet<Symbol> _nulTerminatedArrays = new();
+
+    /// <summary>True when an array value is zig's <c>[N:0]u8</c> that came from a string literal: the literal's own array, a
+    /// copy of one, or a choice between two such.</summary>
+    private bool EndsInNul(CExpr value) => value switch
+    {
+        VarRef v => _nulTerminatedArrays.Contains(v.Sym),
+        Paren p => EndsInNul(p.Inner),
+        CondExpr c => EndsInNul(c.Then) && EndsInNul(c.Else),
+        _ => IsStringLiteralArray(value),
+    };
+
     /// <summary>The length, NUL included, of a string literal value; null for any other value.</summary>
     private int? StringLiteralLength(CExpr value)
         => IsStringLiteralValue(value) && value.Type.Unqualified is CType.Array { Count: { } n } ? n : null;

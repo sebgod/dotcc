@@ -172,6 +172,76 @@ public static class ZigUnreachableValuePrograms
                 return @intCast(total + 9);
             }
             """),
+        ("unreachable_value_string_copy", """
+            const greeting = "hello";
+            const letters = "abc".*;
+            var direct = "xyz".*;
+            var copied = greeting.*;
+            fn fresh() u8 {
+                const s = "abc";
+                var a = s.*;
+                a[0] += 1;
+                return a[0];
+            }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                const s = "abc";
+                var a = s.*;
+                a[0] = 'x';
+                if (s[0] != 'a' or a[0] != 'x' or a.len != 3 or a[3] != 0) return 1;
+                var b = greeting.*;
+                b[0] = 'J';
+                if (greeting[0] != 'h' or b[0] != 'J' or b.len != 5 or b[5] != 0) return 2;
+                var c = "hello".*;
+                c[4] = 'p';
+                if (c[4] != 'p' or c[0] != 'h' or c.len != 5) return 3;
+                if (fresh() != 'b' or fresh() != 'b') return 4;
+                var d = a;
+                d[1] = 'y';
+                if (a[1] != 'b' or d[1] != 'y' or d.len != 3 or d[3] != 0) return 5;
+                var e = letters;
+                e[0] = 'q';
+                if (letters[0] != 'a' or e[0] != 'q' or letters.len != 3) return 6;
+                direct[0] = 'w';
+                copied[0] = 'c';
+                if (direct[0] != 'w' or direct.len != 3 or copied[0] != 'c' or greeting[0] != 'h') return 7;
+                var t = s;
+                _ = &t;
+                if (t.len != 3 or t[2] != 'c') return 8;
+                var f = if (k == 1) s.* else unreachable;
+                f[0] = 'z';
+                var g = blk: {
+                    break :blk s.*;
+                };
+                g[0] = 'z';
+                if (s[0] != 'a' or f[0] != 'z' or g[0] != 'z' or f.len != 3 or g.len != 3) return 9;
+                var h: [3]u8 = s.*;
+                h[0] = 'z';
+                h = s.*;
+                if (h[0] != 'a' or h.len != 3) return 10;
+                const view: []const u8 = &a;
+                if (view.len != 3) return 11;
+                return 42;
+            }
+            """),
+        ("unreachable_value_string_block_arm", """
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                const a = if (k == 1) "abc" else blk: {
+                    break :blk "xyz";
+                };
+                const b = switch (k) {
+                    1 => "abc",
+                    2 => blk: {
+                        break :blk "xyz";
+                    },
+                    else => unreachable,
+                };
+                return @intCast(a.len + b.len + 36);
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows.</summary>
