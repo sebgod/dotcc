@@ -2078,6 +2078,27 @@ internal sealed partial class ZigLowering
             return arraySym;
         }
         var type = declared ?? init.Type ?? CType.Int;
+        // `"hello".*` is an array value. A `var` gets storage of its own, NUL included; a `const` reads the literal's bytes,
+        // which nothing can write.
+        var isLiteralArray = IsStringLiteralArray(init);
+        if (isLiteralArray && !isConst && type.Unqualified is CType.Array literalArray)
+        {
+            if (threadLocal)
+            {
+                throw new IrUnsupportedException(
+                    $"threadlocal '{spelled}': only a scalar threadlocal is supported (not an array, `undefined` or a labeled block)");
+            }
+            if (AsBytes(TryEvalComptime(rhsItem, ComptimeTier.Lowering)) is not { } text)
+            {
+                throw new IrUnsupportedException($"the global '{spelled}': the string its `.*` copies is not known at compile time");
+            }
+            var cells = text.Append((byte)0)
+                .Select(b => (CExpr)new LitInt(b.ToString(CultureInfo.InvariantCulture), b) { Type = CType.Int }).ToList();
+            var copy = AddArrayGlobal(name, literalArray, new PinnedArray(literalArray.Element, cells, null) { Type = new CType.Pointer(literalArray.Element) });
+            _nulTerminatedArrays.Add(copy);
+            return copy;
+        }
+        if (isLiteralArray && init is Unary { Operand: var literal }) { init = literal; }
         var folded = isConst && type.Unqualified is CType.Prim { Integer: true } ? _ir.ConstEval(init) : null;
         var sym = _symbols.Declare(new Symbol
         {
@@ -2086,7 +2107,8 @@ internal sealed partial class ZigLowering
             IsConstexpr = folded is not null,
             ConstValue = folded ?? 0,
         });
-        if (declared is null && IsStringLiteralValue(init)) { _stringLiteralSyms.Add(sym); }
+        if (isLiteralArray) { _nulTerminatedArrays.Add(sym); }
+        else if (declared is null && IsStringLiteralValue(init)) { _stringLiteralSyms.Add(sym); }
         if (declared is null && folded is not null && IsUntypedItem(rhsItem)) { _comptimeIntConsts.Add(sym); }
         NoteComptimeFloatConst(sym, isConst, declared, init);
         // Every thread starts at the initial value: a non-zero one is set per thread.

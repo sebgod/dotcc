@@ -108,8 +108,9 @@ internal sealed partial class ZigLowering
 
         /// <summary>The type to lower the next supplier at: the sink, or the type so far, which a literal may need to know
         /// (<c>break Kind.big</c>, then <c>else .small</c>). Not a number's: numbers meet, and none has to fit another's
-        /// type.</summary>
-        public CType? Hint => Sink ?? (_met is { } met && !IsNumber(met) ? met : null);
+        /// type, nor a string literal's: another literal needs no type, and lowered at one it would no longer count as a
+        /// literal.</summary>
+        public CType? Hint => Sink ?? (_met is { } met && !IsNumber(met) && !IsStringLiteral ? met : null);
 
         /// <summary>Whether the value is an untyped number still: no type is wanted, and no supplier had one.</summary>
         public bool IsUntyped => Sink is null && _untyped;

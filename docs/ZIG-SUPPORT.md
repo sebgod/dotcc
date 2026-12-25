@@ -323,7 +323,7 @@ program's libc call is handled. No `@cImport`, no header harvest.
 
 | Feature | Status | Notes |
 |---|---|---|
-| integer / float / string literals | ✅ | decimal **+ `0x`/`0o`/`0b` radix + `_` separators** (see Lexer); float incl. hex `0x1.8p3` **+ exponent-only `1e10`**; string reuses C escape decoding (`\n \t \\ \" \xNN`) **+ `\u{…}` (incl. non-BMP) + multiline `\\`**. A string literal is `*const [N:0]u8`: its `.len` is N — directly and through an unannotated `const s = "…";` binding (it used to count the NUL; oracle `string_literal_len`) |
+| integer / float / string literals | ✅ | decimal **+ `0x`/`0o`/`0b` radix + `_` separators** (see Lexer); float incl. hex `0x1.8p3` **+ exponent-only `1e10`**; string reuses C escape decoding (`\n \t \\ \" \xNN`) **+ `\u{…}` (incl. non-BMP) + multiline `\\`**. A string literal is `*const [N:0]u8`: its `.len` is N — directly and through an unannotated `const s = "…";` binding (it used to count the NUL; oracle `string_literal_len`). The array it points at (`"abc".*`, `s.*`) is a value: `var a = s.*;` is a writable copy, NUL included, with `.len` N, while `var t = s;` stays the pointer (GH #480, oracle `unreachable_value_string_copy`). |
 | `true` / `false` | ✅ | boolean literals — a `bool` value (→ C# `true`/`false`, stored in the normalising `CBool`) |
 | char literal `'x'` | ✅ | Zig's `comptime_int` = the codepoint → an integer literal (`'A'` → 65). Escapes `\n \t \r \\ \' \xNN` + octal decode via the shared string-escape machinery, plus `\u{NNNN}` (decoded Zig-side). A character past U+FFFF, typed or escaped (`'😀'`, `'\u{1F600}'`), is its one code point (GH #386; oracle `astral_char_literals`) |
 | identifiers, `(grouped)` | ✅ | |

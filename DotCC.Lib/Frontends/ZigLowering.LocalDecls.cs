@@ -296,6 +296,21 @@ internal sealed partial class ZigLowering
         }
         return decl;
     }
+    /// <summary>The declaration of a local whose value a statement left in <paramref name="temp"/> (a labeled block, an <c>if</c>
+    /// or a <c>switch</c>). A <c>var</c> array is a copy, since the temp may stand for the storage of another array or for a
+    /// string literal's bytes, which the program may not write.</summary>
+    private CStmt DeclOfFilledTemp(Item nameTok, CType? declared, Symbol temp, bool isConst)
+    {
+        var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = temp.Type });
+        var value = new VarRef(temp) { Type = temp.Type, IsLValue = true };
+        var isLiteral = declared is null && _stringLiteralSyms.Contains(temp);
+        if (!isConst && !isLiteral && temp.Type.Unqualified is CType.Array { Count: { } count } array)
+        {
+            return ArrayValueCopyDecl(sym, array, count, value);
+        }
+        if (isLiteral) { _stringLiteralSyms.Add(sym); }
+        return new DeclStmt(new List<LocalDecl> { new(sym, value) });
+    }
     private CStmt DeclOfInner(Item nameTok, Item? typeItem, Item initExpr, bool isConst)
     {
         // Compute the declared type FIRST: a result-located init (`.member` / `.{…}`) needs
@@ -305,12 +320,7 @@ internal sealed partial class ZigLowering
         // (the declared type, if any, is the sink), then bind `x` to the result temp.
         if (IsLabeledValue(initExpr))
         {
-            return LowerLabeledValue(initExpr, declared, temp =>
-            {
-                var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = temp.Type });
-                if (declared is null && _stringLiteralSyms.Contains(temp)) { _stringLiteralSyms.Add(sym); }
-                return new DeclStmt(new List<LocalDecl> { new(sym, new VarRef(temp) { Type = temp.Type }) });
-            });
+            return LowerLabeledValue(initExpr, declared, temp => DeclOfFilledTemp(nameTok, declared, temp, isConst));
         }
         // `const x = switch (y) { … blk: {…} };` / `const x = if (c) blk:{…} else …;` — a value-
         // position if/switch with a labeled-block (statement-producing) branch (Milestone Y, part 1):
@@ -319,12 +329,7 @@ internal sealed partial class ZigLowering
         // ternary / switch-expression).
         if (IsValueControlFlowStmt(initExpr))
         {
-            return LowerValueControlFlowStmt(initExpr, declared, temp =>
-            {
-                var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = temp.Type });
-                if (declared is null && _stringLiteralSyms.Contains(temp)) { _stringLiteralSyms.Add(sym); }
-                return new DeclStmt(new List<LocalDecl> { new(sym, new VarRef(temp) { Type = temp.Type }) });
-            });
+            return LowerValueControlFlowStmt(initExpr, declared, temp => DeclOfFilledTemp(nameTok, declared, temp, isConst));
         }
         // `const v = a catch return [x];` / `const v = a orelse return [x];` (Milestone N, part 6) —
         // a control-flow fallback. On the error/none path the `return` runs (early-out); on success
@@ -528,11 +533,16 @@ internal sealed partial class ZigLowering
         }
         // `var b = a;` of an array local: zig arrays are VALUES, so `b` is a copy, not a second name for `a`'s
         // storage (the C# rep of an array local is its element pointer, which a plain decl would share). A string literal is
-        // a pointer (`*const [N:0]u8`), so binding one, however it was chosen, copies nothing.
+        // a pointer (`*const [N:0]u8`), so binding one, however it was chosen, copies nothing; its `.*` is an array.
         if (declared is null && type.Unqualified is CType.Array { Count: { } untypedCount } untypedArr && IsArrayLvalue(init)
             && !IsStringLiteralValue(init))
         {
             var usym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = untypedArr });
+            // `const a = "abc".*;` is comptime-known text, as the literal is.
+            if (isConst && IsStringLiteralArray(init) && AsByteString(TryEvalComptime(initExpr, ComptimeTier.Lowering)) is { } arrayText)
+            {
+                _constStringLocals[usym] = arrayText;
+            }
             return ArrayValueCopyDecl(usym, untypedArr, untypedCount, init);
         }
         // A local `const` whose integer initializer folds IS that value in every comptime question, as a
