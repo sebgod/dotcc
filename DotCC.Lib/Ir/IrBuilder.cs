@@ -2282,7 +2282,7 @@ internal sealed partial class IrBuilder
     {
         DeclStmt { Decls.Count: 0 } => [],
         DeclStmt d => [d with { Decls = d.Decls.Select(v => v.Sym.IsConstexpr ? v : v with { Init = null }).ToList() }],
-        ArrayDecl { CountExpr: LitInt } a => [a with { Inits = null }],
+        ArrayDecl { IsVariableLength: false } a => [a with { Inits = null }],
         Seq q => q.Stmts.SelectMany(OnlyDeclared),
         _ when HasLabel(s) => throw new IrUnsupportedException("a label in a statement before the first `case` of its `switch`"),
         _ => [],
@@ -2294,7 +2294,7 @@ internal sealed partial class IrBuilder
         => s is Labeled || s is CaseLabelStmt && !inNested || s.SubStatements().Any(x => HasLabel(x, inNested || s is Switch));
 
     /// <summary>Whether <paramref name="s"/> declares a variable-length array in the block it stands in.</summary>
-    private static bool DeclaresVla(CStmt s) => s is ArrayDecl { CountExpr: not LitInt } || s is Seq q && q.Stmts.Any(DeclaresVla);
+    private static bool DeclaresVla(CStmt s) => s is ArrayDecl { IsVariableLength: true } || s is Seq q && q.Stmts.Any(DeclaresVla);
 
     /// <summary>gcc/clang <c>-Wimplicit-fallthrough</c> (opt-in): warn on a NON-EMPTY
     /// switch section that falls through into the next label without a C23
