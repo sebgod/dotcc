@@ -9,7 +9,6 @@ first failure: 0 a=7 b=none
 "" "x": -1 y=-99
 "" " ": 0 y=-99
 "y" "x%d": 0 y=-99
-"-" "%d": 0 y=-99
 one of two: 1 a=12
 empty %s: -1
 no targets: 0 -1
@@ -22,17 +21,10 @@ unsigned: 2 32 4294967295
 %i hex: 1 31
 floats: 3 inf -inf 3
 nan: 1 1
-"0xg" "%x": 0 y=-99
-"0x" "%i": 0 y=-99
-prefix only: 0 -inf
 strtol("- 5", 10) = 0, rest "- 5"
 strtoul("- 5", 10) = 0, rest "- 5"
 strtol("- 5", 0) = 0, rest "- 5"
 strtoul("- 5", 0) = 0, rest "- 5"
-strtol("0xg", 16) = 0, rest "xg"
-strtoul("0xg", 16) = 0, rest "xg"
-strtol("0xg", 0) = 0, rest "xg"
-strtoul("0xg", 0) = 0, rest "xg"
 lengths: 4 -1 -2 -5000000000 7
 cut: 1 1215752191
 widths: 2 12 345

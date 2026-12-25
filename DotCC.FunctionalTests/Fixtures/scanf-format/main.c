@@ -4,6 +4,10 @@
 
 /* The scanf family is driven by its format (C11 7.21.6.2), dotcc #474 and #402. */
 
+/* This fixture also runs against gcc and MSVC, so it holds only what both agree
+   with C on. A number cut short after its prefix ("0x", "1e+") and strtol
+   on "0xg" differ between C libraries; LibcScanfTests and LibcStdlibTests pin them. */
+
 /* One int behind a format that may skip, match or assign. */
 static void one(const char *input, const char *format) {
     int y = -99;
@@ -43,7 +47,6 @@ int main(void) {
     one("", "x");
     one("", " ");
     one("y", "x%d");
-    one("-", "%d");
     n = sscanf("12", "%d %d", &a, &b);
     printf("one of two: %d a=%d\n", n, a);
     n = sscanf("", "%s", buf);
@@ -74,22 +77,16 @@ int main(void) {
     printf("floats: %d %g %g %g\n", n, x, z, f);
     n = sscanf("nan", "%lf", &x);
     printf("nan: %d %d\n", n, x != x);
-    one("0xg", "%x");
-    one("0x", "%i");
-    n = sscanf("1e+x", "%lf", &z);
-    printf("prefix only: %d %g\n", n, z);
     strto("- 5", 10);
     strto("- 5", 0);
-    strto("0xg", 16);
-    strto("0xg", 0);
 
     /* lengths, and a 64-bit value cut to the target's width */
     signed char hh = 0;
     short h = 0;
-    long l = 0;
+    long long l = 0;
     size_t size = 0;
-    n = sscanf("-1 -2 -5000000000 7", "%hhd %hd %ld %zu", &hh, &h, &l, &size);
-    printf("lengths: %d %d %d %ld %zu\n", n, hh, h, l, size);
+    n = sscanf("-1 -2 -5000000000 7", "%hhd %hd %lld %zu", &hh, &h, &l, &size);
+    printf("lengths: %d %d %d %lld %zu\n", n, hh, h, l, size);
     n = sscanf("99999999999", "%d", &a);
     printf("cut: %d %d\n", n, a);
     n = sscanf("12345", "%2d%3d", &a, &b);
