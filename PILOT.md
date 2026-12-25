@@ -33,7 +33,7 @@ dotnet test DotCC.FunctionalTests/DotCC.FunctionalTests.csproj -c Release --no-b
   CI's, on the PR: never run `Scripts/run-functional-sharded.sh` from a plane (it fills every core).
 - A functional fixture is a folder under `DotCC.FunctionalTests/Fixtures/` with its sources and `expected-stdout.txt`.
   A fixture must never call `exit()` (it ends the in-process test host). A fixture that also compiles under
-  `--target=wat` must be listed in `DotCC.FunctionalTests/wat-fixtures.txt`, or CI's wat ratchet fails.
+  `--target=wat` must be listed in `DotCC.FunctionalTests/Fixtures/wat-fixtures.txt`, or CI's wat ratchet fails.
 - Unit tests that regex an emitted program see the whole spliced runtime (`DotCC.Libc/*.cs` is embedded into every
   emit), so new runtime code can trip an unrelated pin: run the unit suite after a runtime change.
 - The differential oracles switch on through environment variables. A `pilot run` job gets the node's environment,
