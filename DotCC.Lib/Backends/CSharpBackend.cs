@@ -2871,9 +2871,10 @@ internal sealed partial class CSharpBackend
                             : IsFnPtrType(t.Type) && UnparenIsFunc(a)
                             ? $"({Cs(t.Type)})({Expr(a)})"
                             : Expr(a);
+                    var cond = Truth(t.Cond);
                     var pendingMark = _pending.Count;
                     var delegatesMark = _commaDelegates;
-                    var text = $"({TruthSub(t.Cond, PCond + 1)} ? {NoHoist(() => ArmValue(t.Then))} : {NoHoist(() => ArmValue(t.Else))})";
+                    var text = $"({Parenthesized(cond, PCond + 1)} ? {NoHoist(() => ArmValue(t.Then))} : {NoHoist(() => ArmValue(t.Else))})";
                     if (_canHoist && _commaDelegates > delegatesMark)
                     {
                         // An arm held a comma that only a closure could evaluate inline (a
@@ -2882,9 +2883,11 @@ internal sealed partial class CSharpBackend
                         // if/else over one instead: each arm's comma operands are statements
                         // of its own branch, conditional as C has them, with no closure (which
                         // would move captured locals to the heap and cannot capture a local
-                        // whose address is taken, CS1686).
+                        // whose address is taken, CS1686). Only the arms render again: the
+                        // condition's text and what it hoisted stand, or a condition that holds
+                        // another such ternary would double the work at every level.
                         _pending.RemoveRange(pendingMark, _pending.Count - pendingMark);
-                        return (CondViaTemp(t, ArmValue), PPrimary);
+                        return (CondViaTemp(t, cond.Text, ArmValue), PPrimary);
                     }
                     return (text, PPrimary);
                 }
@@ -3207,19 +3210,21 @@ internal sealed partial class CSharpBackend
                 // comma there stays conditional (the left always evaluates).
                 var isAnd = lg.Op == BinOp.LogAnd;
                 var prec = isAnd ? PLogAnd : PLogOr;
+                var left = Truth(lg.Left);
                 var pendingMark = _pending.Count;
-                var left = TruthSub(lg.Left, prec);
                 var delegatesMark = _commaDelegates;
                 var right = NoHoist(() => TruthSub(lg.Right, prec + 1));
                 if (_canHoist && _commaDelegates > delegatesMark)
                 {
                     // The right operand held a comma only a closure could evaluate inline; the
                     // statement can take temps, so the operator becomes an if over one instead
-                    // (as a ternary does, CondViaTemp).
+                    // (as a ternary does, CondViaTemp). Only the right operand renders again: the
+                    // left one's text and what it hoisted stand, or a chain of these would double
+                    // the work with every operand.
                     _pending.RemoveRange(pendingMark, _pending.Count - pendingMark);
-                    return Not((ShortCircuitViaTemp(lg), PPrimary));
+                    return Not((ShortCircuitViaTemp(lg, left.Text), PPrimary));
                 }
-                return Not(($"{left} {(isAnd ? "&&" : "||")} {right}", prec));
+                return Not(($"{Parenthesized(left, prec)} {(isAnd ? "&&" : "||")} {right}", prec));
             }
         }
         if (IsUntypedMember(e)) { return Not(($"Cond.B({Expr(e)})", PPostfix)); }
@@ -3252,11 +3257,11 @@ internal sealed partial class CSharpBackend
 
     /// <summary><see cref="Truth"/> as an operand that must bind at least as tightly
     /// as <paramref name="minPrec"/>; parenthesized only when it does not.</summary>
-    private string TruthSub(CExpr e, int minPrec)
-    {
-        var (text, prec) = Truth(e);
-        return prec < minPrec ? $"({text})" : text;
-    }
+    private string TruthSub(CExpr e, int minPrec) => Parenthesized(Truth(e), minPrec);
+
+    /// <summary>The rendered <paramref name="e"/> as an operand that must bind at least as tightly as
+    /// <paramref name="minPrec"/>; parenthesized only when it does not.</summary>
+    private static string Parenthesized((string Text, int Prec) e, int minPrec) => e.Prec < minPrec ? $"({e.Text})" : e.Text;
 
     /// <summary>A relational or equality operator as a C# <c>bool</c> (its operands
     /// already enum-decayed). A function-pointer comparison (<c>fp == fn</c>) casts a
@@ -4017,16 +4022,16 @@ internal sealed partial class CSharpBackend
     }
 
     /// <summary>Lower the ternary <paramref name="t"/> at a statement that can take temps
-    /// to an if/else that assigns a fresh temp, which becomes the ternary's value: the
-    /// condition hoists as the statement's other operands do, and each arm renders with
-    /// hoisting on, its hoisted operands kept inside its own branch. <paramref name="armValue"/>
+    /// to an if/else that assigns a fresh temp, which becomes the ternary's value.
+    /// <paramref name="cond"/> is the condition, rendered with hoisting on as the statement's
+    /// other operands are; each arm renders with hoisting on too, its hoisted operands kept
+    /// inside its own branch. <paramref name="armValue"/>
     /// renders an arm coerced to the ternary's type, as the inline form does; an arm that is
     /// a C23 <c>unreachable()</c> becomes the throw statement.</summary>
-    private string CondViaTemp(CondExpr t, System.Func<CExpr, string> armValue)
+    private string CondViaTemp(CondExpr t, string cond, System.Func<CExpr, string> armValue)
     {
         var temp = $"__ct{_condTemps++}";
         _pending.Add($"{Cs(t.Type)} {temp}");
-        var cond = Truth(t.Cond).Text;
         string Arm(CExpr arm) => Branch(() => IsUnreachableCall(arm)
             ? "throw new System.Diagnostics.UnreachableException(\"unreachable() reached\")"
             : $"{temp} = {armValue(arm)}");
@@ -4037,12 +4042,13 @@ internal sealed partial class CSharpBackend
     /// <summary>Lower <c>a &amp;&amp; b</c> or <c>a || b</c> at a statement that can take temps to a
     /// <c>bool</c> temp holding <c>a</c>'s truth and an if that, when <c>b</c> is still to decide
     /// (<c>a</c> true for <c>&amp;&amp;</c>, false for <c>||</c>), runs <c>b</c>'s hoisted operands and
-    /// stores its truth. <c>a</c> renders with hoisting on, as it always evaluates; <c>b</c>'s hoisted
-    /// operands stay inside the if, conditional as C has them. Returns the temp.</summary>
-    private string ShortCircuitViaTemp(Binary lg)
+    /// stores its truth. <paramref name="left"/> is <c>a</c>'s truth, rendered with hoisting on, as it
+    /// always evaluates; <c>b</c>'s hoisted operands stay inside the if, conditional as C has them.
+    /// Returns the temp.</summary>
+    private string ShortCircuitViaTemp(Binary lg, string left)
     {
         var temp = $"__ct{_condTemps++}";
-        _pending.Add($"bool {temp} = {Truth(lg.Left).Text}");
+        _pending.Add($"bool {temp} = {left}");
         _pending.Add($"if ({(lg.Op == BinOp.LogAnd ? temp : "!" + temp)}) {Branch(() => $"{temp} = {Truth(lg.Right).Text}")}");
         return temp;
     }
