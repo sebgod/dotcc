@@ -630,11 +630,9 @@ public static unsafe partial class Libc
 
     /// <summary>
     /// <c>fscanf(stream, fmt)</c> — start a fluent scan chain reading from
-    /// <paramref name="stream"/>. Each <see cref="ScanfReader.Read(int*)"/>
-    /// / <see cref="ScanfReader.Read(double*)"/> /
-    /// <see cref="ScanfReader.Read(byte*)"/> records its target;
-    /// <see cref="ScanfReader.Done"/> reads the input, stores the values and
-    /// returns the count of successful matches.
+    /// <paramref name="stream"/>. Each <see cref="ScanfReader.Read{T}(T*)"/> records its target;
+    /// <see cref="ScanfReader.Done"/> walks the format over the input, stores the values and
+    /// returns the number of assignments, or <c>EOF</c>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ScanfReader fscanf(FILE* stream, byte* fmt) => new(ReaderFor(stream), fmt);

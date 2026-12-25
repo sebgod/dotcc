@@ -1,349 +1,730 @@
 #nullable enable
 
 using System;
-using System.Globalization;
 using System.IO;
-using System.Text;
 
 namespace DotCC.Libc;
 
 /// <summary>
-/// Fluent <c>scanf</c> / <c>fscanf</c> / <c>sscanf</c> reader. Each
-/// <see cref="Read(int*)"/> / <see cref="Read(double*)"/> /
-/// <see cref="Read(byte*)"/> only records its target pointer, in order. <see cref="Done"/>
-/// then reads the input, stores every conversion and returns the count of successful matches
-/// (real scanf's return value), so every argument expression is evaluated before any input
-/// is consumed or any target stored (C11 6.5.2.2p10, dotcc #249).
+/// Fluent <c>scanf</c> / <c>fscanf</c> / <c>sscanf</c> reader (and their wide forms). Each
+/// <c>Read</c> only records its target pointer, in order, with the size and class of what it
+/// points to. <see cref="Done"/> then walks the format once, as C11 7.21.6.2 describes it, so
+/// every argument expression is evaluated before any input is consumed or any target stored
+/// (C11 6.5.2.2p10, dotcc #249).
 /// </summary>
 /// <remarks>
-/// Supported conversions: <c>%d</c>/<c>%i</c>/<c>%u</c> (decimal int),
-/// <c>%x</c>/<c>%X</c> (hex int), <c>%o</c> (octal int), <c>%f</c>/<c>%e</c>/<c>%g</c>
-/// (double), <c>%s</c> (whitespace-delimited token → NUL-terminated UTF-8),
-/// <c>%c</c> (byte(s)). A <b>maximum field width</b> (<c>%3d</c>, <c>%8s</c>) is
-/// honored — the conversion consumes at most that many input characters. Length
-/// modifiers (<c>l</c>/<c>L</c>/<c>h</c>/<c>z</c>/<c>j</c>/<c>t</c>) are accepted
-/// and ignored (the receiving <c>Read</c> overload already carries the type).
-/// Parsing rules mirror C's: leading whitespace skipped before each conversion
-/// (except <c>%c</c>); numeric parsing stops at the first non-conforming char;
-/// <c>%s</c> stops at whitespace or EOF.
+/// A directive is whitespace (skips any input whitespace), one unit to match, or a conversion:
+/// <c>%</c>, an optional <c>*</c>, a width, a length modifier and the letter. The conversions are
+/// C's: <c>d i o u x X a A e E f F g G c s [ p n %</c>. The first failure ends the call and later
+/// targets stay untouched. <c>EOF</c> comes back when the input ran out before anything was
+/// assigned, else the number of assignments.
 /// <para>
-/// A conversion the routed overload can't satisfy — a genuinely unsupported spec
-/// (<c>%n</c>, a <c>%[…]</c> scanset), or a format/argument-type mismatch (a
-/// float spec against an <c>int*</c>) — <b>throws</b> <see cref="FormatException"/>
-/// rather than silently skipping it. dotcc fails loudly, never silently wrong.
-/// Assignment-suppression (<c>%*d</c>) is not modeled (it would desync the fluent
-/// <c>.Read(ptr)</c> chain); the <c>*</c> is skipped so the spec letter still parses.
+/// Input is read in the units C counts, so field widths and <c>%n</c> are right: the bytes of
+/// <c>sscanf</c>'s source, the UTF-16 units of <c>swscanf</c>'s. The stream forms read through a
+/// <see cref="TextReader"/>, so their units are UTF-16 even for the narrow ones.
+/// </para>
+/// <para>
+/// The format decides what is stored (<c>hh</c> 1 byte, <c>h</c> 2, none 4, <c>l ll j z t</c> 8).
+/// A target of another size or class, a conversion with no target left, and a letter C does not
+/// have (<c>%m</c>, a positional <c>%1$d</c>) <b>throw</b> <see cref="FormatException"/>: dotcc
+/// fails loudly, never silently wrong.
 /// </para>
 /// </remarks>
 public unsafe ref struct ScanfReader
 {
-    private enum Kind : byte { Int, Double, Bytes, Wide }
+    /// <summary>What a recorded target points to, as far as a conversion cares.</summary>
+    private enum TargetClass : byte { Integer, Floating, WChar, Void, Pointer, Unknown }
 
-    private TextReader? _r;   // the stream, or null until Done builds it from a string source
+    /// <summary>One recorded target.</summary>
+    private struct Target
+    {
+        public nint Ptr;
+        public TargetClass Class;
+        public byte Size;
+    }
+
+    private enum Length : byte { None, Hh, H, L, Ll, J, Z, T, BigL }
+
+    private readonly TextReader? _r;   // the stream, or null for a string source
     private readonly byte* _src;   // sscanf's source, read at Done (null otherwise)
     private readonly char* _wsrc;   // swscanf's source, read at Done (null otherwise)
-    private byte* _fmt;   // the narrow format, walked in Done (null for a wide one until Done transcodes it)
-    private readonly char* _wfmt;   // the w*scanf format, transcoded to UTF-8 in Done (null otherwise)
-    private int _matched;
-    private (Kind Kind, nint Ptr)[]? _targets;   // recorded by Read, in order; the thread's cached array or a new one
+    private readonly byte* _fmt;   // the narrow format, walked in Done (null for a wide one)
+    private readonly char* _wfmt;   // the w*scanf format, walked in Done as it stands (null otherwise)
+    private Target[]? _targets;   // recorded by Read, in order; the thread's cached array or a new one
     private int _n;
 
     /// <summary>The target array a finished reader hands back, so the next scan on this thread records without
     /// allocating. A reader takes it on its first <c>Read</c> and leaves null behind, so a scan nested in an argument
     /// expression allocates its own.</summary>
-    [ThreadStatic] private static (Kind Kind, nint Ptr)[]? s_targets;
+    [ThreadStatic] private static Target[]? s_targets;
 
-    internal ScanfReader(TextReader r, byte* fmt)
+    internal ScanfReader(TextReader r, byte* fmt) : this()
     {
         _r = r;
-        _src = null;
-        _wsrc = null;
         _fmt = fmt;
-        _matched = 0;
     }
 
     /// <summary>A reader over the stream <paramref name="r"/> with the wide format <paramref name="wfmt"/>
     /// (<c>fwscanf</c>), which is read in <see cref="Done"/>.</summary>
-    internal ScanfReader(TextReader r, char* wfmt)
+    internal ScanfReader(TextReader r, char* wfmt) : this()
     {
         _r = r;
-        _src = null;
-        _wsrc = null;
         _wfmt = wfmt;
-        _matched = 0;
     }
 
     /// <summary>A reader over the NUL-terminated byte string <paramref name="src"/>, which is only
     /// read at <see cref="Done"/>, after every argument has been evaluated.</summary>
-    internal ScanfReader(byte* src, byte* fmt)
+    internal ScanfReader(byte* src, byte* fmt) : this()
     {
-        _r = null;
         _src = src;
-        _wsrc = null;
         _fmt = fmt;
-        _matched = 0;
     }
 
     /// <summary>A reader over the NUL-terminated wide string <paramref name="src"/> with the wide format
     /// <paramref name="wfmt"/> (<c>swscanf</c>), both read at <see cref="Done"/>.</summary>
-    internal ScanfReader(char* src, char* wfmt)
+    internal ScanfReader(char* src, char* wfmt) : this()
     {
-        _r = null;
-        _src = null;
         _wsrc = src;
         _wfmt = wfmt;
-        _matched = 0;
     }
 
     /// <summary>Record the next target, in the thread's cached array (else a new one).</summary>
-    private void Record(Kind kind, nint ptr)
+    private void Record(TargetClass kind, int size, nint ptr)
     {
         var t = _targets;
         if (t == null)
         {
-            t = s_targets ?? new (Kind, nint)[8];
+            t = s_targets ?? new Target[8];
             s_targets = null;
             _targets = t;
         }
         else if (_n == t.Length) { Array.Resize(ref t, _n * 2); _targets = t; }
-        t[_n++] = (kind, ptr);
+        t[_n++] = new Target { Ptr = ptr, Class = kind, Size = (byte)Math.Min(size, 255) };
     }
 
-    /// <summary>Records an <c>int*</c> target for the next conversion; nothing is read or stored until <see cref="Done"/>.</summary>
-    public ScanfReader Read(int* dst) { Record(Kind.Int, (nint)dst); return this; }
-
-    /// <summary>Records a <c>double*</c> target for the next conversion.</summary>
-    public ScanfReader Read(double* dst) { Record(Kind.Double, (nint)dst); return this; }
-
-    /// <summary>Records a <c>%s</c> / <c>%c</c> byte target for the next conversion.</summary>
-    public ScanfReader Read(byte* dst) { Record(Kind.Bytes, (nint)dst); return this; }
-
-    /// <summary>Records a wide <c>%s</c> / <c>%c</c> target (<c>wchar_t*</c>, C# <c>char*</c>) for the
-    /// <c>w*scanf</c> family; narrow <c>scanf</c> never targets a <c>char*</c>.</summary>
-    public ScanfReader Read(char* dst) { Record(Kind.Wide, (nint)dst); return this; }
-
-    private void ScanInt(TextReader r, int* dst)
+    /// <summary>Records a target for the next assigning conversion; nothing is read or stored until
+    /// <see cref="Done"/>.</summary>
+    public ScanfReader Read<T>(T* dst) where T : unmanaged
     {
-        var spec = ExpectSpec(out int width);
-        int @base = spec switch
-        {
-            (byte)'d' or (byte)'i' or (byte)'u' => 10,
-            (byte)'x' or (byte)'X' => 16,
-            (byte)'o' => 8,
-            _ => throw Unsupported(spec, "an int (%d %i %u %x %X %o)"),
-        };
-        SkipInputWs(r);
-        int consumed = 0;
-        bool neg = false;
-        int peek = r.Peek();
-        if ((peek == '-' || peek == '+') && (width < 0 || consumed < width))
-        {
-            neg = peek == '-';
-            r.Read();
-            consumed++;
-        }
-        long val = 0;
-        bool any = false;
-        while ((width < 0 || consumed < width) && (peek = r.Peek()) != -1)
-        {
-            int d = DigitValue(peek, @base);
-            if (d < 0) { break; }
-            val = val * @base + d;
-            any = true;
-            r.Read();
-            consumed++;
-        }
-        if (any)
-        {
-            *dst = (int)(neg ? -val : val);
-            _matched++;
-        }
+        Record(ClassOf<T>(), sizeof(T), (nint)dst);
+        return this;
     }
 
-    private void ScanDouble(TextReader r, double* dst)
+    /// <summary>Records a <c>void*</c> target: its type says nothing, so the format is trusted.</summary>
+    public ScanfReader Read(void* dst) { Record(TargetClass.Void, 0, (nint)dst); return this; }
+
+    /// <summary>Records a <c>void**</c> target, which only <c>%p</c> stores into.</summary>
+    public ScanfReader Read(void** dst) { Record(TargetClass.Pointer, sizeof(void*), (nint)dst); return this; }
+
+    /// <summary>Records a pointer to a pointer, which only <c>%p</c> stores into. It must not pass as a
+    /// <c>void*</c>: an array argument that arrives as the address of a pointer variable (dotcc #468) would
+    /// have input written over the pointer.</summary>
+    public ScanfReader Read<T>(T** dst) where T : unmanaged
     {
-        var spec = ExpectSpec(out int width);
-        if (spec != (byte)'f' && spec != (byte)'e' && spec != (byte)'g'
-            && spec != (byte)'F' && spec != (byte)'E' && spec != (byte)'G')
+        Record(TargetClass.Pointer, sizeof(void*), (nint)dst);
+        return this;
+    }
+
+    private static TargetClass ClassOf<T>() where T : unmanaged
+    {
+        var t = typeof(T);
+        if (t == typeof(float) || t == typeof(double)) { return TargetClass.Floating; }
+        if (t == typeof(char)) { return TargetClass.WChar; }
+        return t.IsEnum || t == typeof(byte) || t == typeof(sbyte) || t == typeof(short) || t == typeof(ushort)
+            || t == typeof(int) || t == typeof(uint) || t == typeof(long) || t == typeof(ulong)
+            || t == typeof(nint) || t == typeof(nuint)
+            ? TargetClass.Integer
+            : TargetClass.Unknown;
+    }
+
+    /// <summary>The input: a byte string, a wide string or a stream, one unit at a time.</summary>
+    private struct Input
+    {
+        private byte* _bytes;
+        private char* _chars;
+        private readonly TextReader? _reader;
+
+        /// <summary>The units read so far (<c>%n</c>).</summary>
+        public int Count;
+
+        /// <summary>Whether a unit is a UTF-16 one, not a byte.</summary>
+        public readonly bool Wide;
+
+        public Input(byte* bytes, char* chars, TextReader? reader)
         {
-            throw Unsupported(spec, "a double (%f %e %g)");
+            _bytes = bytes;
+            _chars = chars;
+            _reader = reader;
+            Count = 0;
+            Wide = bytes == null;
         }
-        SkipInputWs(r);
-        int consumed = 0;
-        var sb = new StringBuilder();
-        int peek = r.Peek();
-        if ((peek == '-' || peek == '+') && (width < 0 || consumed < width))
+
+        /// <summary>The next unit, or -1 at the end of the input.</summary>
+        public int Peek()
         {
-            sb.Append((char)r.Read());
-            consumed++;
+            if (_reader != null) { return _reader.Peek(); }
+            if (Wide) { return *_chars == 0 ? -1 : *_chars; }
+            return *_bytes == 0 ? -1 : *_bytes;
         }
-        bool sawDigit = false;
-        bool sawDot = false;
-        bool sawExp = false;
-        while ((width < 0 || consumed < width) && (peek = r.Peek()) != -1)
+
+        /// <summary>The unit <paramref name="ahead"/> places after the next one. A stream can look no further
+        /// than the next, so it answers -1 there.</summary>
+        public int PeekAt(int ahead)
         {
-            if (peek >= '0' && peek <= '9') { sawDigit = true; sb.Append((char)r.Read()); consumed++; }
-            else if (peek == '.' && !sawDot && !sawExp) { sawDot = true; sb.Append((char)r.Read()); consumed++; }
-            else if ((peek == 'e' || peek == 'E') && sawDigit && !sawExp && (width < 0 || consumed < width))
+            if (ahead == 0) { return Peek(); }
+            if (_reader != null) { return -1; }
+            for (int i = 0; i <= ahead; i++)
             {
-                sawExp = true;
-                sb.Append((char)r.Read());
-                consumed++;
-                int p2 = r.Peek();
-                if ((p2 == '-' || p2 == '+') && (width < 0 || consumed < width)) { sb.Append((char)r.Read()); consumed++; }
+                int u = Wide ? _chars[i] : _bytes[i];
+                if (u == 0) { return -1; }
+                if (i == ahead) { return u; }
             }
-            else { break; }
+            return -1;
         }
-        if (sawDigit && double.TryParse(sb.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+
+        public void Next()
         {
-            *dst = v;
-            _matched++;
+            if (_reader != null) { _reader.Read(); }
+            else if (Wide) { _chars++; }
+            else { _bytes++; }
+            Count++;
         }
     }
 
-    private void ScanBytes(TextReader r, byte* dst)
+    /// <summary>The run of input a numeric conversion collects, to hand whole to the <c>strto*</c> cores.</summary>
+    private ref struct Run
     {
-        var spec = ExpectSpec(out int width);
-        if (spec != (byte)'s' && spec != (byte)'c')
+        public Span<byte> Buffer;
+        public int Length;
+        private readonly int _width;
+
+        public Run(Span<byte> buffer, int width)
         {
-            throw Unsupported(spec, "a string/char (%s %c)");
+            Buffer = buffer;
+            Length = 0;
+            _width = width;
         }
-        // %c: default field width 1 (read exactly one byte); %s: unbounded unless capped.
-        int max = width >= 0 ? width : (spec == (byte)'c' ? 1 : int.MaxValue);
-        if (spec != (byte)'c') { SkipInputWs(r); }
-        // Hoisted once — CA2014 (no per-iteration stackalloc inside the loop).
-        Span<char> chBuf = stackalloc char[1];
-        Span<byte> b = stackalloc byte[4];
-        int written = 0;
-        int count = 0;
-        while (count < max)
+
+        /// <summary>The next unit of <paramref name="input"/> while the field width has room, else -1.</summary>
+        public readonly int Peek(ref Input input) => Length < _width ? input.Peek() : -1;
+
+        /// <summary>Move the next unit of <paramref name="input"/> into the run.</summary>
+        public void Take(ref Input input)
         {
-            int peek = r.Peek();
-            if (peek == -1) { break; }
-            if (spec == (byte)'s' && char.IsWhiteSpace((char)peek)) { break; }
-            // ASCII fast path — caller's buffer is byte* (UTF-8). For
-            // multi-byte chars, encode via Encoding.UTF8.
-            int ch = r.Read();
-            count++;
-            if (ch < 0x80)
+            if (Length == Buffer.Length - 1)   // keep room for the NUL
             {
-                dst[written++] = (byte)ch;
+                var bigger = new byte[Buffer.Length * 2];
+                Buffer.CopyTo(bigger);
+                Buffer = bigger;
             }
-            else
-            {
-                chBuf[0] = (char)ch;
-                int n = Encoding.UTF8.GetBytes(chBuf, b);
-                for (int i = 0; i < n; i++) { dst[written++] = b[i]; }
-            }
+            Buffer[Length++] = (byte)input.Peek();
+            input.Next();
         }
-        if (spec != (byte)'c') { dst[written] = 0; }
-        if (written > 0) { _matched++; }
+
+        /// <summary>Take the next unit if it is the ASCII letter <paramref name="lower"/> in either case.</summary>
+        public bool TakeLetter(ref Input input, char lower)
+        {
+            int c = Peek(ref input);
+            if (c < 0 || c > 127 || (c | 0x20) != lower) { return false; }
+            Take(ref input);
+            return true;
+        }
+
+        public bool TakeSign(ref Input input)
+        {
+            int c = Peek(ref input);
+            if (c != '+' && c != '-') { return false; }
+            Take(ref input);
+            return true;
+        }
+
+        public int TakeDigits(ref Input input, int @base)
+        {
+            int n = 0;
+            while (DigitValue(Peek(ref input), @base) >= 0) { Take(ref input); n++; }
+            return n;
+        }
     }
 
-    /// <summary>Wide <c>%s</c> / <c>%c</c> scan: stores UTF-16 code units straight from the reader (no
-    /// UTF-8 encoding); <c>%s</c> stops at whitespace/EOF and NUL-terminates, <c>%c</c> reads a single
-    /// unit (or <c>width</c> units).</summary>
-    private void ScanWide(TextReader r, char* dst)
-    {
-        var spec = ExpectSpec(out int width);
-        if (spec != (byte)'s' && spec != (byte)'c')
-        {
-            throw Unsupported(spec, "a wide string/char (%ls %lc)");
-        }
-        int max = width >= 0 ? width : (spec == (byte)'c' ? 1 : int.MaxValue);
-        if (spec != (byte)'c') { SkipInputWs(r); }
-        int written = 0;
-        while (written < max)
-        {
-            int peek = r.Peek();
-            if (peek == -1) { break; }
-            if (spec == (byte)'s' && char.IsWhiteSpace((char)peek)) { break; }
-            dst[written++] = (char)r.Read();
-        }
-        if (spec != (byte)'c') { dst[written] = '\0'; }
-        if (written > 0) { _matched++; }
-    }
+    private enum Outcome : byte { Ok, Matching, Input }
 
-    /// <summary>Reads the format and the input and stores every conversion into its recorded target, in order, and
-    /// returns the match count. An unsupported or mismatched conversion throws <see cref="FormatException"/> here.</summary>
+    /// <summary>Walk the format over the input, store every conversion into its recorded target, and return
+    /// the number of assignments, or <c>EOF</c>. An unsupported or mismatched conversion throws
+    /// <see cref="FormatException"/> here.</summary>
     public int Done()
     {
-        TextReader r = _r ?? new StringReader(_src != null
-            ? System.Text.Encoding.UTF8.GetString(_src, Libc.strlen(_src))
-            : new string(_wsrc, 0, Libc.wcslen(_wsrc)));
+        var input = new Input(_src, _wsrc, _r);
+        int i = 0, next = 0, assigned = 0;
+        var outcome = Outcome.Ok;
+        while (outcome == Outcome.Ok && Fmt(i) != 0)
+        {
+            int f = Fmt(i);
+            if (IsCSpace(f))
+            {
+                while (IsCSpace(Fmt(i))) { i++; }
+                SkipInputSpace(ref input);
+                continue;
+            }
+            if (f != '%') { outcome = Match(ref input, ref i); continue; }
+            i++;
+            outcome = Convert(ref input, ref i, ref next, ref assigned);
+        }
         if (_targets is { } targets)
         {
-            if (_wfmt != null)
-            {
-                var wide = PrintfBuilder.RentUtf8(_wfmt, out _);
-                fixed (byte* f = wide)
-                {
-                    _fmt = f;
-                    ScanAll(r, targets);
-                }
-                System.Buffers.ArrayPool<byte>.Shared.Return(wide);
-            }
-            else
-            {
-                ScanAll(r, targets);
-            }
             Array.Clear(targets, 0, _n);
             s_targets = targets;
             _targets = null;
             _n = 0;
         }
-        return _matched;
+        return outcome == Outcome.Input && assigned == 0 ? -1 : assigned;
     }
 
-    /// <summary>Store each recorded target's conversion, read from <paramref name="r"/>, in order.</summary>
-    private void ScanAll(TextReader r, (Kind Kind, nint Ptr)[] targets)
+    private readonly int Fmt(int i) => _wfmt != null ? _wfmt[i] : _fmt[i];
+
+    /// <summary>One ordinary character of the format against the input. A narrow format over a stream matches
+    /// the character its bytes encode.</summary>
+    private Outcome Match(ref Input input, ref int i)
     {
-        for (int i = 0; i < _n; i++)
+        if ((_wfmt != null) == input.Wide)
         {
-            var (kind, ptr) = targets[i];
-            switch (kind)
-            {
-                case Kind.Int: ScanInt(r, (int*)ptr); break;
-                case Kind.Double: ScanDouble(r, (double*)ptr); break;
-                case Kind.Bytes: ScanBytes(r, (byte*)ptr); break;
-                default: ScanWide(r, (char*)ptr); break;
-            }
+            int u = input.Peek();
+            if (u < 0) { return Outcome.Input; }
+            if (u != Fmt(i)) { return Outcome.Matching; }
+            input.Next();
+            i++;
+            return Outcome.Ok;
         }
+        Span<char> units = stackalloc char[2];
+        var want = new System.Text.Rune(FormatScalar(ref i));
+        int n = want.EncodeToUtf16(units);
+        for (int k = 0; k < n; k++)
+        {
+            int u = input.Peek();
+            if (u < 0) { return k == 0 ? Outcome.Input : Outcome.Matching; }
+            if (u != units[k]) { return Outcome.Matching; }
+            input.Next();
+        }
+        return Outcome.Ok;
     }
 
-    /// <summary>Consume the next <c>%</c> spec from the format: skip leading fmt
-    /// whitespace, the <c>%</c>, an assignment-suppression <c>*</c> (unmodeled),
-    /// the optional max field <paramref name="width"/>, and the length modifier;
-    /// return the conversion letter (0 at end of format).</summary>
-    private byte ExpectSpec(out int width)
+    /// <summary>The character at <paramref name="i"/> of the format, decoded from UTF-8 or UTF-16.</summary>
+    private readonly int FormatScalar(ref int i)
     {
-        width = -1;
-        // Whitespace in fmt matches any (incl. zero) input whitespace.
-        while (*_fmt != 0 && IsAsciiWs(*_fmt)) { _fmt++; }
-        if (*_fmt != (byte)'%') { return 0; }
-        _fmt++;
-        // Assignment suppression '%*d' isn't modeled by the fluent .Read chain
-        // (no arg is consumed, which would desync); skip so the letter parses.
-        if (*_fmt == (byte)'*') { _fmt++; }
-        // Maximum field width.
-        while (*_fmt >= (byte)'0' && *_fmt <= (byte)'9')
+        if (_wfmt != null)
+        {
+            char c = _wfmt[i++];
+            if (char.IsHighSurrogate(c) && char.IsLowSurrogate(_wfmt[i])) { return char.ConvertToUtf32(c, _wfmt[i++]); }
+            return char.IsSurrogate(c) ? System.Text.Rune.ReplacementChar.Value : c;
+        }
+        Span<byte> b = stackalloc byte[4];
+        int n = 0;
+        b[n++] = _fmt[i];
+        while (n < Utf8Length(_fmt[i]) && (_fmt[i + n] & 0xC0) == 0x80) { b[n] = _fmt[i + n]; n++; }
+        var status = System.Text.Rune.DecodeFromUtf8(b[..n], out var rune, out int used);
+        i += Math.Max(used, 1);
+        return status == System.Buffers.OperationStatus.Done ? rune.Value : System.Text.Rune.ReplacementChar.Value;
+    }
+
+    private static int Utf8Length(int lead) =>
+        (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : (lead & 0xF8) == 0xF0 ? 4 : 1;
+
+    /// <summary>The conversion that starts at <paramref name="i"/>, just past the <c>%</c>.</summary>
+    private Outcome Convert(ref Input input, ref int i, ref int next, ref int assigned)
+    {
+        bool suppressed = Fmt(i) == '*';
+        if (suppressed) { i++; }
+        int width = -1;
+        while (Fmt(i) is >= '0' and <= '9')
         {
             if (width < 0) { width = 0; }
-            width = width * 10 + (*_fmt - (byte)'0');
-            _fmt++;
+            if (width < 100_000_000) { width = width * 10 + (Fmt(i) - '0'); }
+            i++;
         }
-        // Length modifiers — recognized, ignored (the Read overload has the type).
-        while (*_fmt is (byte)'l' or (byte)'L' or (byte)'h' or (byte)'z' or (byte)'j' or (byte)'t') { _fmt++; }
-        var spec = *_fmt;
-        if (spec != 0) { _fmt++; }
-        return spec;
+        var length = ParseLength(ref i);
+        int spec = Fmt(i);
+        if (spec != 0) { i++; }
+        switch (spec)
+        {
+            case '%':
+                SkipInputSpace(ref input);
+                int u = input.Peek();
+                if (u < 0) { return Outcome.Input; }
+                if (u != '%') { return Outcome.Matching; }
+                input.Next();
+                return Outcome.Ok;
+            case 'n':
+                if (!suppressed) { StoreInteger(NextTarget(ref next, spec), length, spec, input.Count); }
+                return Outcome.Ok;
+            case 'd' or 'i' or 'o' or 'u' or 'x' or 'X' or 'p':
+            case 'a' or 'A' or 'e' or 'E' or 'f' or 'F' or 'g' or 'G':
+            case 'c' or 's' or '[':
+                break;
+            default:
+                throw new FormatException(
+                    $"dotcc scanf: conversion '{(spec == 0 ? "%<end of format>" : "%" + (char)spec)}' is not supported. " +
+                    "Supported: %d %i %o %u %x %X %a %e %f %g %c %s %[ %p %n %%.");
+        }
+
+        // A scanset is parsed before any input is read, so the format position is right whatever happens.
+        int setFirst = 0, setEnd = 0;
+        bool negated = false;
+        if (spec == '[')
+        {
+            negated = Fmt(i) == '^';
+            if (negated) { i++; }
+            setFirst = i;
+            if (Fmt(i) == ']') { i++; }
+            while (Fmt(i) != ']' && Fmt(i) != 0) { i++; }
+            if (Fmt(i) == 0) { throw new FormatException("dotcc scanf: a %[ scanset has no closing ']'."); }
+            setEnd = i++;
+        }
+
+        Target target = default;
+        if (!suppressed) { target = NextTarget(ref next, spec); }
+        var done = spec switch
+        {
+            'c' or 's' or '[' => ScanText(ref input, spec, length, width, suppressed, target, setFirst, setEnd, negated),
+            'd' or 'i' or 'o' or 'u' or 'x' or 'X' or 'p' => ScanInteger(ref input, spec, length, width, suppressed, target),
+            _ => ScanFloat(ref input, spec, length, width, suppressed, target),
+        };
+        if (done == Outcome.Ok && !suppressed) { assigned++; }
+        return done;
     }
 
-    private static void SkipInputWs(TextReader r)
+    private Length ParseLength(ref int i)
     {
-        int c;
-        while ((c = r.Peek()) != -1 && char.IsWhiteSpace((char)c)) { r.Read(); }
+        switch (Fmt(i))
+        {
+            case 'h':
+                i++;
+                if (Fmt(i) != 'h') { return Length.H; }
+                i++;
+                return Length.Hh;
+            case 'l':
+                i++;
+                if (Fmt(i) != 'l') { return Length.L; }
+                i++;
+                return Length.Ll;
+            case 'j': i++; return Length.J;
+            case 'z': i++; return Length.Z;
+            case 't': i++; return Length.T;
+            case 'L': i++; return Length.BigL;
+            default: return Length.None;
+        }
     }
+
+    private Target NextTarget(ref int next, int spec)
+    {
+        if (next >= _n || _targets is not { } targets)
+        {
+            throw new FormatException($"dotcc scanf: conversion '%{(char)spec}' has no argument to store into.");
+        }
+        return targets[next++];
+    }
+
+    private static FormatException Mismatch(Target target, int spec, string expected) =>
+        new($"dotcc scanf: '%{(char)spec}' stores {expected}, but its argument points to " +
+            (target.Class switch
+            {
+                TargetClass.Pointer => "a pointer",
+                TargetClass.Unknown => $"a {target.Size}-byte type of no scanf conversion",
+                TargetClass.Floating => $"a {target.Size}-byte floating type",
+                _ => $"a {target.Size}-byte integer type",
+            }) + ".");
+
+    private static void StoreInteger(Target target, Length length, int spec, long value)
+    {
+        int size = length switch
+        {
+            Length.Hh => 1,
+            Length.H => 2,
+            Length.None => 4,
+            _ => 8,
+        };
+        if (target.Class != TargetClass.Void
+            && (target.Class is not (TargetClass.Integer or TargetClass.WChar) || target.Size != size))
+        {
+            throw Mismatch(target, spec, $"a {size}-byte integer");
+        }
+        switch (size)
+        {
+            case 1: *(byte*)target.Ptr = unchecked((byte)value); break;
+            case 2: *(ushort*)target.Ptr = unchecked((ushort)value); break;
+            case 4: *(int*)target.Ptr = unchecked((int)value); break;
+            default: *(long*)target.Ptr = value; break;
+        }
+    }
+
+    private static Outcome ScanInteger(ref Input input, int spec, Length length, int width, bool suppressed, Target target)
+    {
+        SkipInputSpace(ref input);
+        if (input.Peek() < 0) { return Outcome.Input; }
+        // printf writes a null pointer as "(nil)", as glibc does, so %p reads it back.
+        if (spec == 'p' && input.Peek() == '(')
+        {
+            int room = width > 0 ? width : int.MaxValue;
+            foreach (char c in "(nil)")
+            {
+                if (room-- == 0 || input.Peek() != c) { return Outcome.Matching; }
+                input.Next();
+            }
+            return StorePointer(suppressed, target, spec, 0);
+        }
+        int @base = spec switch { 'd' or 'u' => 10, 'o' => 8, 'x' or 'X' or 'p' => 16, _ => 0 };
+        Span<byte> initial = stackalloc byte[64];
+        var run = new Run(initial, width > 0 ? width : int.MaxValue);
+        run.TakeSign(ref input);
+        int digitBase = @base;
+        if (@base is 0 or 16 && run.Peek(ref input) == '0')
+        {
+            run.Take(ref input);
+            if (run.TakeLetter(ref input, 'x')) { digitBase = 16; }
+            else if (@base == 0) { digitBase = 8; }
+        }
+        else if (@base == 0) { digitBase = 10; }
+        run.TakeDigits(ref input, digitBase);
+
+        run.Buffer[run.Length] = 0;
+        long value;
+        fixed (byte* p = run.Buffer)
+        {
+            byte* end;
+            value = spec is 'd' or 'i' ? Libc.strtol(p, &end, @base) : unchecked((long)Libc.strtoul(p, &end, @base));
+            if (run.Length == 0 || end != p + run.Length) { return Outcome.Matching; }
+        }
+        if (spec == 'p') { return StorePointer(suppressed, target, spec, value); }
+        if (!suppressed) { StoreInteger(target, length, spec, value); }
+        return Outcome.Ok;
+    }
+
+    private static Outcome StorePointer(bool suppressed, Target target, int spec, long value)
+    {
+        if (suppressed) { return Outcome.Ok; }
+        if (target.Class is not (TargetClass.Pointer or TargetClass.Void)) { throw Mismatch(target, spec, "a pointer"); }
+        *(nint*)target.Ptr = unchecked((nint)value);
+        return Outcome.Ok;
+    }
+
+    private static Outcome ScanFloat(ref Input input, int spec, Length length, int width, bool suppressed, Target target)
+    {
+        int size = length switch
+        {
+            Length.None => 4,
+            Length.L or Length.BigL => 8,
+            _ => throw new FormatException($"dotcc scanf: '%{(char)spec}' takes no length modifier but l or L."),
+        };
+        // Checked before input is read, as a mismatch is the program's error whatever the input says.
+        if (!suppressed && target.Class != TargetClass.Void
+            && (target.Class != TargetClass.Floating || target.Size != size))
+        {
+            throw Mismatch(target, spec, size == 4 ? "a float" : "a double");
+        }
+        SkipInputSpace(ref input);
+        if (input.Peek() < 0) { return Outcome.Input; }
+        Span<byte> initial = stackalloc byte[64];
+        var run = new Run(initial, width > 0 ? width : int.MaxValue);
+        run.TakeSign(ref input);
+        if (run.TakeLetter(ref input, 'i'))
+        {
+            // "inf" or "infinity"; strtod stops short of anything between, which fails the run.
+            foreach (char c in "nfinity") { if (!run.TakeLetter(ref input, c)) { break; } }
+        }
+        else if (run.TakeLetter(ref input, 'n'))
+        {
+            if (run.TakeLetter(ref input, 'a') && run.TakeLetter(ref input, 'n') && run.Peek(ref input) == '(')
+            {
+                run.Take(ref input);
+                int c;
+                while ((c = run.Peek(ref input)) == '_' || DigitValue(c, 36) >= 0) { run.Take(ref input); }
+                if (c != ')') { return Outcome.Matching; }
+                run.Take(ref input);
+            }
+        }
+        else
+        {
+            int digitBase = 10;
+            int digits = 0;
+            if (run.Peek(ref input) == '0')
+            {
+                run.Take(ref input);
+                if (run.TakeLetter(ref input, 'x')) { digitBase = 16; }
+                else { digits = 1; }
+            }
+            digits += run.TakeDigits(ref input, digitBase);
+            if (run.Peek(ref input) == '.')
+            {
+                run.Take(ref input);
+                digits += run.TakeDigits(ref input, digitBase);
+            }
+            if (digits > 0 && run.TakeLetter(ref input, digitBase == 16 ? 'p' : 'e'))
+            {
+                run.TakeSign(ref input);
+                run.TakeDigits(ref input, 10);
+            }
+        }
+
+        run.Buffer[run.Length] = 0;
+        fixed (byte* p = run.Buffer)
+        {
+            byte* end;
+            if (size == 4)
+            {
+                float single = Libc.strtof(p, &end);
+                if (run.Length == 0 || end != p + run.Length) { return Outcome.Matching; }
+                if (!suppressed) { *(float*)target.Ptr = single; }
+            }
+            else
+            {
+                double value = Libc.strtod(p, &end);
+                if (run.Length == 0 || end != p + run.Length) { return Outcome.Matching; }
+                if (!suppressed) { *(double*)target.Ptr = value; }
+            }
+        }
+        return Outcome.Ok;
+    }
+
+    /// <summary><c>%s</c>, <c>%c</c> and <c>%[</c>. The target holds bytes, or UTF-16 units with <c>l</c>;
+    /// input of the other kind is converted a character at a time.</summary>
+    private Outcome ScanText(ref Input input, int spec, Length length, int width, bool suppressed, Target target,
+        int setFirst, int setEnd, bool negated)
+    {
+        bool wideTarget = length == Length.L;
+        if (!suppressed)
+        {
+            // MSVC reads %s, %c and %[ of a wide format into a wchar_t* as wide.
+            if (_wfmt != null && length == Length.None && target.Class == TargetClass.WChar) { wideTarget = true; }
+            bool fits = target.Class == TargetClass.Void || (wideTarget
+                ? target.Class is TargetClass.WChar or TargetClass.Integer && target.Size == 2
+                : target.Class == TargetClass.Integer && target.Size == 1);
+            if (!fits) { throw Mismatch(target, spec, wideTarget ? "wide characters" : "bytes"); }
+        }
+        if (length is not (Length.None or Length.L))
+        {
+            throw new FormatException($"dotcc scanf: '%{(char)spec}' takes no length modifier but l.");
+        }
+        // Whether input units go to the target as they are.
+        bool raw = suppressed ? (length == Length.L) == input.Wide || _wfmt != null : wideTarget == input.Wide;
+        // Whether a scanset's members are compared as whole characters rather than as format units.
+        bool scalars = !raw || (_wfmt != null) != input.Wide;
+
+        if (spec == 's') { SkipInputSpace(ref input); }
+        if (input.Peek() < 0) { return Outcome.Input; }
+        int max = width > 0 ? width : spec == 'c' ? 1 : int.MaxValue;
+        byte* bytes = suppressed ? null : (byte*)target.Ptr;
+        char* chars = suppressed ? null : (char*)target.Ptr;
+        int count = 0;   // what the field width counts
+        int stored = 0;
+        Span<byte> utf8 = stackalloc byte[4];
+        Span<char> utf16 = stackalloc char[2];
+        while (count < max && input.Peek() >= 0)
+        {
+            int units = 1;
+            int c = raw ? input.Peek() : PeekScalar(ref input, out units);
+            if (spec == 's' && IsCSpace(c)) { break; }
+            if (spec == '[' && InSet(setFirst, setEnd, c, scalars) == negated) { break; }
+            if (raw)
+            {
+                input.Next();
+                if (!suppressed)
+                {
+                    if (wideTarget) { chars[stored++] = (char)c; }
+                    else { bytes[stored++] = unchecked((byte)c); }
+                }
+                count++;
+                continue;
+            }
+            int read = input.Count;
+            c = TakeScalar(ref input, c, units);
+            // A wide target counts characters from bytes; a byte target counts the wide units it takes.
+            count += wideTarget ? 1 : input.Count - read;
+            if (suppressed) { continue; }
+            var rune = System.Text.Rune.IsValid(c) ? new System.Text.Rune(c) : System.Text.Rune.ReplacementChar;
+            if (wideTarget)
+            {
+                int n = rune.EncodeToUtf16(utf16);
+                for (int k = 0; k < n; k++) { chars[stored++] = utf16[k]; }
+            }
+            else
+            {
+                int n = rune.EncodeToUtf8(utf8);
+                for (int k = 0; k < n; k++) { bytes[stored++] = utf8[k]; }
+            }
+        }
+        if (spec == 'c') { return count < max ? Outcome.Matching : Outcome.Ok; }
+        if (stored == 0 && count == 0) { return Outcome.Matching; }
+        if (!suppressed)
+        {
+            if (wideTarget) { chars[stored] = '\0'; }
+            else { bytes[stored] = 0; }
+        }
+        return Outcome.Ok;
+    }
+
+    /// <summary>The character the input holds next, and how many units make it up, without reading it.</summary>
+    private static int PeekScalar(ref Input input, out int units)
+    {
+        int u = input.Peek();
+        units = 1;
+        if (input.Wide)
+        {
+            if (char.IsHighSurrogate((char)u) && input.PeekAt(1) is var low and >= 0 && char.IsLowSurrogate((char)low))
+            {
+                units = 2;
+                return char.ConvertToUtf32((char)u, (char)low);
+            }
+            return u;
+        }
+        Span<byte> b = stackalloc byte[4];
+        int n = 0;
+        b[n++] = (byte)u;
+        while (n < Utf8Length(u) && input.PeekAt(n) is var next and >= 0 && (next & 0xC0) == 0x80) { b[n++] = (byte)next; }
+        var status = System.Text.Rune.DecodeFromUtf8(b[..n], out var rune, out int used);
+        units = Math.Max(used, 1);
+        return status == System.Buffers.OperationStatus.Done ? rune.Value : System.Text.Rune.ReplacementChar.Value;
+    }
+
+    /// <summary>Read the character <see cref="PeekScalar"/> saw. A stream shows only the first half of a
+    /// surrogate pair, so the second is joined to it here, to keep the pair whole.</summary>
+    private static int TakeScalar(ref Input input, int c, int units)
+    {
+        for (int k = 0; k < units; k++) { input.Next(); }
+        if (input.Wide && units == 1 && c is >= 0xD800 and <= 0xDBFF
+            && input.Peek() is var low and >= 0xDC00 and <= 0xDFFF)
+        {
+            input.Next();
+            return char.ConvertToUtf32((char)c, (char)low);
+        }
+        return c;
+    }
+
+    /// <summary>Whether <paramref name="c"/> is a member of the scanset written from
+    /// <paramref name="first"/> to <paramref name="end"/>: single members and <c>a-z</c> ranges.</summary>
+    private readonly bool InSet(int first, int end, int c, bool scalars)
+    {
+        int i = first;
+        while (i < end)
+        {
+            int low = scalars ? FormatScalar(ref i) : Fmt(i++);
+            int high = low;
+            if (i + 1 < end && Fmt(i) == '-')
+            {
+                int j = i + 1;
+                int to = scalars ? FormatScalar(ref j) : Fmt(j++);
+                // A backwards range is its three characters.
+                if (to >= low) { high = to; i = j; }
+            }
+            if (c >= low && c <= high) { return true; }
+        }
+        return false;
+    }
+
+    private static void SkipInputSpace(ref Input input)
+    {
+        while (IsCSpace(input.Peek())) { input.Next(); }
+    }
+
+    /// <summary>C's <c>isspace</c> in the "C" locale.</summary>
+    private static bool IsCSpace(int c) => c == ' ' || c is >= '\t' and <= '\r';
 
     /// <summary>The value of ASCII digit <paramref name="c"/> in <paramref name="base"/>,
     /// or -1 if it is not a digit of that base.</summary>
@@ -352,23 +733,10 @@ public unsafe ref struct ScanfReader
         int v = c switch
         {
             >= '0' and <= '9' => c - '0',
-            >= 'a' and <= 'f' => c - 'a' + 10,
-            >= 'A' and <= 'F' => c - 'A' + 10,
+            >= 'a' and <= 'z' => c - 'a' + 10,
+            >= 'A' and <= 'Z' => c - 'A' + 10,
             _ => -1,
         };
         return v >= 0 && v < @base ? v : -1;
     }
-
-    /// <summary>A loud, named failure for a conversion the routed overload can't
-    /// satisfy — the dotcc "fail loudly, never silently wrong" contract for scanf.</summary>
-    private static FormatException Unsupported(byte spec, string expected)
-    {
-        string s = spec == 0 ? "<end of format>" : "%" + (char)spec;
-        return new FormatException(
-            $"dotcc scanf: conversion '{s}' is not supported for {expected}. " +
-            "Supported: %d %i %u %x %X %o (int), %f %e %g (double), %s %c (string/char); " +
-            "%n and %[...] scansets are not implemented.");
-    }
-
-    private static bool IsAsciiWs(byte b) => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
 }
