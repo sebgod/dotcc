@@ -190,6 +190,7 @@ pragma-pack
 predefined-ids
 preproc-cond
 printf-arg-order
+printf-float-specs
 printf-format
 printf-int-specs
 printf-octal
