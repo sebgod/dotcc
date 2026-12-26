@@ -9,19 +9,23 @@ using Xunit;
 namespace DotCC.Tests;
 
 /// <summary>
-/// Emit pins for a zig <c>switch</c> over a tagged union used as a value without a capture (GH #492): it compares the
-/// tag, as the statement form does. That the emitted C# compiles and runs is <c>ZigOptionalRunTests</c>' job.
+/// Emit pins for the variants of a zig tagged union: a <c>switch</c> used as a value without a capture compares the tag,
+/// as the statement form does (GH #492), and a variant whose type is <c>void</c> is a bare one (GH #497). That the
+/// emitted C# compiles and runs is <c>ZigOptionalRunTests</c>' job.
 /// </summary>
 [Collection("ZigFrontend")]
 public sealed class ZigUnionVariantTests
 {
     private const string Prelude = "const U = union(enum) { a: u32, b, c: u8 };\n";
 
-    /// <summary>The user part of the program <paramref name="body"/> emits, the runtime block left out.</summary>
-    private static string EmitZig(string body)
+    private const string VoidPrelude = "const U = union(enum) { a: u8, b: void };\n";
+
+    /// <summary>The user part of the program <paramref name="body"/> emits after <paramref name="prelude"/>, the runtime
+    /// block left out.</summary>
+    private static string EmitZig(string body, string prelude = Prelude)
     {
         var path = Path.Combine(Path.GetTempPath(), $"dotcc-zigunion-{Guid.NewGuid():N}.zig");
-        File.WriteAllText(path, Prelude + body);
+        File.WriteAllText(path, prelude + body);
         try
         {
             var cs = Compiler.EmitCSharp(new[] { path });
@@ -68,4 +72,56 @@ public sealed class ZigUnionVariantTests
         => Should.Throw<IrUnsupportedException>(() => EmitZig(
                 "pub fn main() u8 { var u: U = .b; _ = &u; return switch (u) { .a => 1, .z => 2 }; }\n"))
             .Message.ShouldContain("has no member 'z'");
+
+    [Fact]
+    public void A_variant_declared_void_is_set_by_its_tag_alone()
+    {
+        var cs = EmitZig("pub fn main() u8 { var u: U = .b; _ = &u; return 0; }\n", VoidPrelude);
+        cs.ShouldContain("new U { __tag = U_Tag.b }");
+    }
+
+    [Theory]
+    [InlineData("switch (u) { .a => return 1, .b => |x| return g(x) }")]
+    [InlineData("const r = switch (u) { .a => |v| v, .b => |x| g(x) }; return r;")]
+    public void A_void_capture_declares_nothing(string main)
+    {
+        var cs = EmitZig($"fn g(x: void) u8 {{ _ = x; return 9; }}\npub fn main() u8 {{ var u: U = .b; _ = &u; {main} }}\n", VoidPrelude);
+        cs.ShouldNotContain("void x");
+        cs.ShouldNotContain("__payload.b");
+    }
+
+    [Fact]
+    public void A_void_capture_by_reference_is_refused()
+        => Should.Throw<IrUnsupportedException>(() => EmitZig(
+                "pub fn main() u8 { var u: U = .b; _ = &u; switch (u) { .a => return 1, .b => |*x| { _ = x; return 9; } } }\n",
+                VoidPrelude))
+            .Message.ShouldContain("variant 'b' is void, so it has no storage for `|*x|` to point at");
+
+    [Fact]
+    public void A_void_value_with_an_effect_runs_before_the_union_is_built()
+    {
+        var cs = EmitZig("fn f() void {}\npub fn main() u8 { const u: U = .{ .b = f() }; _ = u; return 0; }\n", VoidPrelude);
+        var call = cs.IndexOf("f();", cs.IndexOf("main()", StringComparison.Ordinal), StringComparison.Ordinal);
+        call.ShouldBeGreaterThan(0);
+        cs.IndexOf("new U { __tag = U_Tag.b }", StringComparison.Ordinal).ShouldBeGreaterThan(call);
+    }
+
+    [Fact]
+    public void A_void_value_with_an_effect_is_refused_where_nothing_can_be_hoisted()
+        => Should.Throw<IrUnsupportedException>(() => EmitZig(
+                "fn f() void {}\nfn g(x: u8, u: U) u8 { _ = u; return x; }\nfn one() u8 { return 1; }\n"
+                + "pub fn main() u8 { return g(one(), .{ .b = f() }); }\n", VoidPrelude))
+            .Message.ShouldContain("can't be hoisted past an earlier side-effecting operand");
+
+    [Fact]
+    public void A_value_that_is_not_void_is_refused_for_a_void_variant()
+        => Should.Throw<IrUnsupportedException>(() => EmitZig(
+                "pub fn main() u8 { const u: U = .{ .b = 5 }; _ = u; return 0; }\n", VoidPrelude))
+            .Message.ShouldContain("union 'U' variant 'b' is void, but its value has type");
+
+    [Fact]
+    public void A_variant_with_a_payload_is_not_made_by_its_name_alone()
+        => Should.Throw<IrUnsupportedException>(() => EmitZig(
+                "pub fn main() u8 { var u: U = .a; _ = &u; return 0; }\n", VoidPrelude))
+            .Message.ShouldContain("variant 'a' carries a payload");
 }

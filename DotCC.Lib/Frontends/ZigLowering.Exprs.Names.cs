@@ -394,10 +394,18 @@ internal sealed partial class ZigLowering
         // like Zig's release-mode field access; the tag isn't a user-facing field).
         if (TryContainerName(structExpr.Type, out var cname)
             && _unions.TryGetValue(cname, out var uinfo)
-            && uinfo.Variants.TryGetValue(fieldName, out var vpayload) && vpayload is not null)
+            && uinfo.Variants.TryGetValue(fieldName, out var vpayload))
         {
-            var payloadBase = new Member(structExpr, uinfo.PayloadFieldName, arrow) { Type = new CType.Named(uinfo.PayloadTypeName!), IsLValue = true };
-            return new Member(payloadBase, fieldName, false) { Type = vpayload, IsLValue = true };
+            // A void variant has no storage: the read is the void value, which the backend spells without the access.
+            if (vpayload.Unqualified is CType.VoidType)
+            {
+                return new Member(structExpr, fieldName, arrow) { Type = CType.Void, IsLValue = true };
+            }
+            if (uinfo.PayloadTypeName is { } payloadName)
+            {
+                var payloadBase = new Member(structExpr, uinfo.PayloadFieldName, arrow) { Type = new CType.Named(payloadName), IsLValue = true };
+                return new Member(payloadBase, fieldName, false) { Type = vpayload, IsLValue = true };
+            }
         }
         var ftype = _ir.StructFieldType(structExpr.Type, fieldName)
             ?? throw new IrUnsupportedException($"no field '{fieldName}' on type {structExpr.Type.Describe()}");

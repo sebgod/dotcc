@@ -533,23 +533,33 @@ internal sealed partial class ZigLowering
             if (captureName is not null && captureName != "_")
             {
                 var variant = CaptureVariantName(onlyCase ?? caseVals, info, captureName);
-                var payloadType = info.Variants[variant]
-                    ?? throw new IrUnsupportedException(
-                        $"union '{info.Name}' variant '{variant}' is a void variant — it has no payload to capture with `|{captureName}|`");
+                var payloadType = info.Variants[variant];
+                var isVoid = payloadType.Unqualified is CType.VoidType;
+                if (isVoid && captureByRef)
+                {
+                    throw new IrUnsupportedException(
+                        $"union '{info.Name}' variant '{variant}' is void, so it has no storage for `|*{captureName}|` to point at");
+                }
                 using var symbolScope = EnterSymbolScope();
                 // By-value (`|x|`): `var x = __un.__payload.variant;` (a copy). By-reference (`|*x|`):
                 // `T* x = &(__un.__payload.variant);` — a pointer into the union's payload field, so
                 // `x.* = …` writes through to the (mutable) union value.
                 var bindType = captureByRef ? new CType.Pointer(payloadType) : payloadType;
                 var capSym = _symbols.Declare(new Symbol { Name = captureName, Kind = SymKind.Var, Type = bindType });
-                var payloadBase = new Member(unionRef, info.PayloadFieldName, isPtr) { Type = new CType.Named(info.PayloadTypeName!), IsLValue = true };
-                var payloadField = new Member(payloadBase, variant, false) { Type = payloadType, IsLValue = true };
-                CExpr capInit = captureByRef ? new Unary(UnOp.AddrOf, payloadField) { Type = bindType } : payloadField;
-                if (captureByRef && unionRef is VarRef { Sym: { } uvar }) { uvar.AddressTaken = true; }
-                var inner = LowerProngBody();
+                var combined = new List<CStmt>();
+                // A `void` capture is declared and never emitted, as a `void` local is.
+                if (!isVoid)
+                {
+                    var payloadName = info.PayloadTypeName
+                        ?? throw new IrUnsupportedException($"internal: union '{info.Name}' has no payload union");
+                    var payloadBase = new Member(unionRef, info.PayloadFieldName, isPtr) { Type = new CType.Named(payloadName), IsLValue = true };
+                    var payloadField = new Member(payloadBase, variant, false) { Type = payloadType, IsLValue = true };
+                    CExpr capInit = captureByRef ? new Unary(UnOp.AddrOf, payloadField) { Type = bindType } : payloadField;
+                    if (captureByRef && unionRef is VarRef { Sym: { } uvar }) { uvar.AddressTaken = true; }
+                    combined.Add(new DeclStmt(new List<LocalDecl> { new(capSym, capInit) }));
+                }
+                combined.AddRange(LowerProngBody());
                 symbolScope.Dispose();
-                var combined = new List<CStmt> { new DeclStmt(new List<LocalDecl> { new(capSym, capInit) }) };
-                combined.AddRange(inner);
                 body = new List<CStmt> { new Block(combined) };
             }
             else
@@ -610,14 +620,14 @@ internal sealed partial class ZigLowering
         // same payload type. One variant's payload field aliases the rest (all at offset 0).
         var first = variants[0];
         if (variants.Count == 1) { return first; }
-        var shared = info.Variants[first]?.Unqualified;
+        CType? shared = info.Variants[first].Unqualified;
         for (var i = 1; i < variants.Count; i++)
         {
-            shared = CommonType(shared, info.Variants[variants[i]]?.Unqualified) ?? throw new IrUnsupportedException(
+            shared = CommonType(shared, info.Variants[variants[i]].Unqualified) ?? throw new IrUnsupportedException(
                 $"a multi-variant capture prong `.{first}, .{variants[i]} => |{captureName}|` requires every " +
                 "listed variant to share the same payload type");
         }
-        return variants.Find(v => shared is not null && shared.Equals(info.Variants[v]?.Unqualified)) ?? throw new IrUnsupportedException(
+        return variants.Find(v => shared is not null && shared.Equals(info.Variants[v].Unqualified)) ?? throw new IrUnsupportedException(
             $"a multi-variant capture prong `.{first}, … => |{captureName}|` over slices with different sentinels is not supported");
     }
     /// <summary>Lower a prong's case values to switch labels: <c>else</c> → the single null

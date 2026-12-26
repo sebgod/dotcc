@@ -1076,12 +1076,14 @@ internal sealed partial class ZigLowering
     /// (__payload?) }</c>, and record the <see cref="ZigUnionInfo"/> for construction + <c>switch</c>.</summary>
     private void FinishUnion(string name, IReadOnlyList<(string name, CType? payload)> variants, CType.Enum tagType)
     {
-        var variantMap = new Dictionary<string, CType?>(System.StringComparer.Ordinal);
+        var variantMap = new Dictionary<string, CType>(System.StringComparer.Ordinal);
         var payloadFields = new List<StructField>();
         foreach (var (vname, payload) in variants)
         {
-            variantMap[vname] = payload;
-            if (payload is not null) { payloadFields.Add(new StructField(vname, payload)); }
+            // A bare variant and one whose type resolves to void are the same variant (GH #497).
+            var type = payload is null || IsVoidValueType(payload) ? CType.Void : payload;
+            variantMap[vname] = type;
+            if (type != CType.Void) { payloadFields.Add(new StructField(vname, type)); }
         }
         string? payloadTypeName = null;
         if (payloadFields.Count > 0)
@@ -1681,8 +1683,9 @@ internal sealed partial class ZigLowering
     /// <c>U{ .variant = value }</c> — as a <see cref="StructInit"/> that sets BOTH the
     /// <see cref="TagFieldName"/> discriminant (to the variant's tag constant) and the variant's
     /// payload field (the value lowered at the payload type as its sink). Exactly one variant must
-    /// be set; a void variant is constructed with the bare <c>.variant</c> form
-    /// (<see cref="BuildVoidVariant"/>), not this one.</summary>
+    /// be set. A void variant takes only a void value (<c>.{ .b = {} }</c>, <c>.{ .b = f() }</c>) and is then the
+    /// tag-only literal of <see cref="BuildVoidVariant"/>; a value with a side effect runs first, hoisted as a
+    /// statement, and is refused where nothing can be hoisted. It is never dropped.</summary>
     private CExpr BuildUnionInit(IReadOnlyList<Item> fieldInitItems, ZigUnionInfo info)
     {
         if (fieldInitItems.Count != 1)
@@ -1696,18 +1699,16 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException($"union '{info.Name}' has no variant '{variant}'");
         }
-        // `.{ .none = {} }` (std.fmt.Parser.specifier): a void variant given the void value is the bare `.none`.
-        if (payloadType is null && fi.Arg3.Content is Zig.VoidValue)
+        // `.{ .none = {} }` (std.fmt.Parser.specifier): a void variant given a void value is the bare `.none`.
+        if (payloadType.Unqualified is CType.VoidType)
         {
+            RunVoidVariantValue(info, variant, fi.Arg3);
             return BuildVoidVariant(info, variant);
         }
-        if (payloadType is null)
-        {
-            throw new IrUnsupportedException(
-                $"union '{info.Name}' variant '{variant}' is a void variant — construct it as `.{variant}`, not `.{{ .{variant} = … }}`");
-        }
         // Nested: new U { __tag = U_Tag.variant, __payload = new U_Payload { variant = value } }.
-        var payloadNamed = new CType.Named(info.PayloadTypeName!);
+        var payloadNamed = info.PayloadTypeName is { } payloadName
+            ? new CType.Named(payloadName)
+            : throw new IrUnsupportedException($"internal: union '{info.Name}' has no payload union");
         var payloadInit = new StructInit(new List<FieldInit>
         {
             new FieldInit(variant, payloadType, LowerExprSink(fi.Arg3, payloadType)),
@@ -1720,17 +1721,36 @@ internal sealed partial class ZigLowering
         return new StructInit(members) { Type = new CType.Named(info.Name) };
     }
 
+    /// <summary>The value of <c>.{ .variant = value }</c> for a void variant: it has no storage, so all that is left of
+    /// it is its effect. A value without one is erased; one with an effect runs ahead of the statement through the hoist
+    /// buffer (<see cref="HoistLowered"/>), which refuses where that would reorder or repeat it.</summary>
+    private void RunVoidVariantValue(ZigUnionInfo info, string variant, Item valueItem)
+    {
+        var savedImpure = _hoistImpureSeen;
+        var value = LowerExprSink(valueItem, CType.Void);
+        if (IsUnreachableCallExpr(value)) { value = value with { Type = CType.Void }; }
+        if (!IsVoidValueType(value.Type))
+        {
+            throw new IrUnsupportedException(
+                $"union '{info.Name}' variant '{variant}' is void, but its value has type {value.Type.Describe()}");
+        }
+        if (!IsErasableVoid(value))
+        {
+            HoistLowered($".{{ .{variant} = … }}` with a side-effecting void value", new List<CStmt>(), value, savedImpure);
+        }
+    }
+
     /// <summary>Build a tagged-union VOID variant — the bare <c>.variant</c> form at a union sink
     /// — as a <see cref="StructInit"/> that sets only the <see cref="TagFieldName"/> discriminant
-    /// (the payload fields take their zero default). The variant must be a void / tag-only
-    /// variant.</summary>
+    /// (the payload fields take their zero default). The variant must be a void one, bare or declared
+    /// (see <see cref="ZigUnionInfo"/>).</summary>
     private CExpr BuildVoidVariant(ZigUnionInfo info, string variant)
     {
         if (!info.Variants.TryGetValue(variant, out var payloadType))
         {
             throw new IrUnsupportedException($"union '{info.Name}' has no variant '{variant}'");
         }
-        if (payloadType is not null)
+        if (payloadType.Unqualified is not CType.VoidType)
         {
             throw new IrUnsupportedException(
                 $"union '{info.Name}' variant '{variant}' carries a payload — construct it as `.{{ .{variant} = … }}`");

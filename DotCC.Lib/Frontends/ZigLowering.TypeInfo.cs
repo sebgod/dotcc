@@ -554,8 +554,11 @@ internal sealed partial class ZigLowering
         var match = members.FirstOrDefault(m => m.Value.ConstValue == (long)tagInt.Value);
         if (match.Key is not { } name) { return false; }
         variant = name;
-        if (info.Variants.GetValueOrDefault(name) is not null
-            && value.Fields.GetValueOrDefault(info.PayloadFieldName) is IrModule.CtStruct payloadStruct
+        if (info.Variants.TryGetValue(name, out var variantType) && variantType.Unqualified is CType.VoidType)
+        {
+            payload = new DefaultLit { Type = CType.Void };
+        }
+        else if (value.Fields.GetValueOrDefault(info.PayloadFieldName) is IrModule.CtStruct payloadStruct
             && payloadStruct.Fields.TryGetValue(name, out var payloadValue))
         {
             payload = _ir.SpliceComptimeValue(payloadValue);

@@ -951,6 +951,9 @@ internal sealed partial class IrModule
             // Outside a frame (`_comptimeFrame` null — plain const folding) a variable read is not a
             // compile-time constant, so these fall through to null.
             case VarRef v:
+                // A `void` variable holds the one value there is, so it needs no binding (zig's `|x|` over a void
+                // variant declares none).
+                if (v.Type.Unqualified is CType.VoidType) { return CtVoid.Value; }
                 // A C23 `constexpr` object IS its value in any constant expression —
                 // this single substitution lights up every ICE position at once
                 // (array bounds, case labels, _Static_assert, bit-field widths,
