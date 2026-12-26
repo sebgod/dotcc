@@ -67,9 +67,8 @@ internal sealed partial class ZigLowering
                 return AsBytes(TryEvalComptime(d.Arg0, tier)) is { } deref ? StringValue(deref) : null;
             case Zig.PreAddrOf a:
                 return AsBytes(TryEvalComptime(a.Arg1, tier)) is { } addr ? StringValue(addr) : null;
-            case Zig.Concat c:
-                return AsBytes(TryEvalComptime(c.Arg0, tier)) is { } left && AsBytes(TryEvalComptime(c.Arg2, tier)) is { } right
-                    ? StringValue(left.Concat(right)) : null;
+            case Zig.Concat:
+                return JoinedText(item, tier) is { } joined ? StringValue(joined) : null;
             case Zig.Repeat r:
                 return AsBytes(TryEvalComptime(r.Arg0, tier)) is { } unit
                     && AsLong(TryEvalComptime(r.Arg2, tier)) is { } n && n >= 0 && n <= MaxRepeat
@@ -90,6 +89,26 @@ internal sealed partial class ZigLowering
             default:
                 return null;
         }
+    }
+
+    /// <summary>The text of a chain <c>a ++ b ++ c</c>, or null when an operand is not a comptime string. The operands are
+    /// joined once, not at every level of the chain, so a text of a thousand lines costs a thousand reads.</summary>
+    private List<byte>? JoinedText(Item chain, ComptimeTier tier)
+    {
+        var rest = new Stack<Item>();
+        while (chain.Content is Zig.Concat c)
+        {
+            rest.Push(c.Arg2);
+            chain = c.Arg0;
+        }
+        if (AsBytes(TryEvalComptime(chain, tier)) is not { } first) { return null; }
+        var text = new List<byte>(first);
+        while (rest.TryPop(out var operand))
+        {
+            if (AsBytes(TryEvalComptime(operand, tier)) is not { } next) { return null; }
+            text.AddRange(next);
+        }
+        return text;
     }
 
     /// <summary>A comptime integer: what <see cref="TryEvalComptime"/> reads, else anything the const-folder settles
