@@ -341,13 +341,7 @@ internal sealed partial class ZigLowering
             finally { ExitComptimeProng(); }
         }
         var subject = LowerExpr(subjectItem);
-        var uname = subject.Type.Unqualified switch
-        {
-            CType.Named nm => nm.Name,
-            CType.Pointer { Pointee: var pe } when pe.Unqualified is CType.Named pn => pn.Name,
-            _ => null,
-        };
-        if (uname is not null && _unions.TryGetValue(uname, out var valueUnion))
+        if (UnionSubject(subject) is { Info: var valueUnion })
         {
             return LowerUnionSwitch(subject, prongsItem, valueUnion, item => FillValueTemp(item, rt));
         }

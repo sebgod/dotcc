@@ -6628,7 +6628,8 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #207 (std.json's `Token` / `TokenType`): zig's primitive values are plain names after `.` and in a field
         // list, escaped as C# identifiers.
-        cs.ShouldContain("new Tok { __tag = Tok_Tag.@true } => 1");
+        // A value switch compares the tag (GH #492), so its labels are the tag constants.
+        cs.ShouldContain("((int)t.__tag) switch { (int)Tok_Tag.@true => 1");
         cs.ShouldContain("Kind k = Kind.@false;");
         cs.ShouldContain("__tag = Tok_Tag.@null");
     }
