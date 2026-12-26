@@ -340,6 +340,18 @@ public sealed unsafe class LibcPrintfTests
     }
 
     [Fact]
+    public void Two_lc_of_a_surrogate_pair_write_the_one_character()
+    {
+        var w = L16("\U0001F600\0");
+        int high = w[0], low = w[1];
+        Bytes("%lc%lc", b => b.Arg(high).Arg(low)).ShouldBe(U8("\U0001F600"));
+        Bytes("[%lc%lc]", b => b.Arg(high).Arg(low)).ShouldBe(U8("[\U0001F600]"));
+        // Anything written between them leaves two lone halves.
+        Bytes("%lc-%lc", b => b.Arg(high).Arg(low)).ShouldBe(U8("\uFFFD-\uFFFD"));
+        Bytes("%lc", b => b.Arg(high)).ShouldBe(U8("\uFFFD"));
+    }
+
+    [Fact]
     public void Snprintf_cut_inside_a_character_keeps_the_bytes_that_fit()
     {
         var dst = stackalloc byte[8];

@@ -1,4 +1,4 @@
-// sprintf / snprintf lowered to the fluent SprintfBuilder (.Arg(...).Done()).
+// sprintf / snprintf lowered to the fluent PrintfBuilder (.Arg(...).Done()).
 // Exercises the arg-overload surface (int, string, long) and the C99 snprintf
 // truncation + would-be-length return. Oracled against gcc/MSVC.
 

@@ -8,13 +8,13 @@ namespace DotCC.Ir;
 /// Backend-neutral parser for C99 <c>printf</c> format strings. Splits a format
 /// into an ordered list of <see cref="Segment"/>s — literal byte runs and
 /// conversion specs — so a backend can walk them and decide how to lower each.
-/// <para>This deliberately mirrors the grammar of the runtime
-/// <c>DotCC.Libc.PrintfBuilder.ParseSpec</c>; the two cannot literally share code
+/// <para>Its grammar is that of the runtime <c>DotCC.Libc.PrintfBuilder.ParseSpec</c>
+/// less <c>*</c> and the <c>j</c>, <c>t</c> and <c>q</c> modifiers: the wat backend
+/// sends a format using one to the run-time formatter. The two cannot share code
 /// (the compiler library is safe/managed and lives in a different assembly than
-/// the unsafe ref-struct runtime, and neither references the other), so they are
-/// kept in lockstep by tests instead. The wat backend uses this for compile-time
-/// printf expansion; the C# backend defers parsing to the runtime builder and
-/// does not use it.</para>
+/// the unsafe ref-struct runtime, and neither references the other). The wat backend
+/// uses this for compile-time printf expansion; the C# backend defers parsing to the
+/// runtime builder and does not use it.</para>
 /// </summary>
 internal static class PrintfFormat
 {
@@ -70,7 +70,7 @@ internal static class PrintfFormat
 
     /// <summary>Parse one spec starting just past the leading <c>%</c>, advancing
     /// <paramref name="i"/> past the conversion char (or to end-of-string for a
-    /// truncated spec). Mirrors <c>PrintfBuilder.ParseSpec</c>.</summary>
+    /// truncated spec). The class summary says where this differs from <c>PrintfBuilder.ParseSpec</c>.</summary>
     private static Spec ParseSpec(IReadOnlyList<int> fmt, ref int i)
     {
         bool left = false, zero = false, plus = false, space = false, alt = false;
