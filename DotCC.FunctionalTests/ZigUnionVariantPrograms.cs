@@ -609,6 +609,112 @@ public static class ZigUnionVariantPrograms
                 return comptime n(.b);
             }
             """, 9),
+        ("value_switch_else_first", """
+            const U = union(enum) { a: u8, b, c: void };
+            fn n(x: u8) u8 {
+                return switch (x) { else => 1, 2 => 4 };
+            }
+            pub fn main() u8 {
+                var x: u8 = 2;
+                var u: U = .c;
+                _ = .{ &x, &u };
+                const v: u8 = switch (x) { else => 1, 2 => 2 };
+                const w: u8 = switch (u) { else => 1, .c => 3 };
+                return v + w + n(x);
+            }
+            """, 9),
+        ("value_switch_else_in_the_middle_with_statements", """
+            fn pick(x: u8, o: ?u8) u8 {
+                const r: u8 = switch (x) { 1 => 7, else => o orelse return 1, 2...4 => 3 };
+                return r;
+            }
+            pub fn main() u8 {
+                return pick(3, null) + pick(9, 5) + pick(9, null);
+            }
+            """, 9),
+        ("value_switch_of_void_calls", """
+            const U = union(enum) { a: u8, b: void };
+            var total: u8 = 0;
+            fn bump() void { total += 1; }
+            fn bump3() void { total += 3; }
+            fn run(u: U) void { return switch (u) { .a => bump(), .b => bump3() }; }
+            fn runOrFail(u: U) !void { return switch (u) { .a => bump(), .b => bump3() }; }
+            fn g(x: void) u8 { _ = x; return 0; }
+            pub fn main() u8 {
+                var u: U = .b;
+                var k: u8 = 7;
+                _ = .{ &u, &k };
+                _ = switch (u) { .a => bump3(), .b => bump() };
+                run(u);
+                runOrFail(u) catch return 1;
+                const x = switch (k) { else => bump(), 1, 2 => bump3() };
+                _ = x;
+                const v: U = .{ .b = switch (u) { .a => bump3(), .b => bump() } };
+                return if (v == .b) total + g(switch (u) { .a => bump3(), .b => {} }) else 1;
+            }
+            """, 9),
+        ("value_switch_of_void_calls_with_a_capture", """
+            const U = union(enum) { a: u8, b: void };
+            var total: u8 = 0;
+            fn add(n: u8) void { total += n; }
+            pub fn main() u8 {
+                var u: U = .{ .a = 4 };
+                _ = &u;
+                const x = switch (u) { .a => |v| add(v), .b => add(1) }; _ = x;
+                u = .b;
+                const y = switch (u) { .a => |v| add(v), .b => add(5) }; _ = y;
+                return total;
+            }
+            """, 9),
+        ("union_void_value_from_a_labeled_block", """
+            const U = union(enum) { a: u8, b: void };
+            var total: u8 = 0;
+            fn bump() void { total += 1; }
+            fn g(x: void) u8 { _ = x; return 0; }
+            fn drop() void { return blk: { total += 1; break :blk {}; }; }
+            pub fn main() u8 {
+                const u: U = .{ .b = blk: { total += 2; break :blk {}; } };
+                const x = blk: { if (total == 2) break :blk bump(); total += 50; break :blk {}; };
+                _ = x;
+                _ = blk: { total += 1; break :blk {}; };
+                const y: void = blk: { total += 1; if (total > 4) break :blk; total += 50; break :blk; };
+                const n = g(blk: { total += 1; break :blk y; });
+                drop();
+                var s: struct { v: void, n: u8 } = .{ .v = {}, .n = 2 };
+                s.v = blk: { total += 0; break :blk {}; };
+                return if (u == .b) total + n + s.n else 1;
+            }
+            """, 9),
+        ("void_value_from_a_loop_and_an_if", """
+            var total: u8 = 0;
+            fn bump() void { total += 3; }
+            fn add(n: u8) void { total += n; }
+            pub fn main() u8 {
+                var i: u8 = 0;
+                const x = while (i < 5) : (i += 1) { if (i == 2) break bump(); } else {};
+                _ = x;
+                var o: ?u8 = 4;
+                _ = &o;
+                const y = if (o) |v| add(v) else bump();
+                _ = y;
+                const z = if (i == 2) blk: { total += 2; break :blk {}; } else {};
+                _ = z;
+                return total;
+            }
+            """, 9),
+        ("union_void_read_through_an_index_and_a_pointer", """
+            const U = union(enum) { a: u8, b: void };
+            fn one() u8 { return 1; }
+            fn g(x: u8, v: void) u8 { _ = v; return x; }
+            fn h(x: u8, u: U) u8 { return if (u == .b) x else 100; }
+            pub fn main() u8 {
+                var l = [_]U{ .b, .b };
+                var i: usize = 1;
+                _ = .{ &l, &i };
+                const p = &l[0];
+                return g(one(), l[i].b) + g(one(), p.*.b) + g(one(), p.b) + h(one(), .{ .b = l[i].b }) + h(one(), .{ .b = p.*.b }) + 4;
+            }
+            """, 9),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows.</summary>

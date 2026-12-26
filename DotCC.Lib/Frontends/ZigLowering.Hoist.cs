@@ -53,7 +53,7 @@ internal sealed partial class ZigLowering
         if (value.Type.Unqualified is CType.VoidType)
         {
             buf.AddRange(pre);
-            buf.Add(new ExprStmt(value));
+            buf.Add(RunVoid(value));
             return new DefaultLit { Type = CType.Void };
         }
         var sym = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = value.Type });
@@ -155,10 +155,32 @@ internal sealed partial class ZigLowering
 
     /// <summary>The statement that fills a result temp from one arm of a value <c>if</c>, switch, block or loop: the arm's
     /// value stored in <paramref name="target"/>, or, when the arm is <c>unreachable</c> (which has no value), the trap
-    /// run where it stands. A temp is never assigned an <c>unreachable</c>.</summary>
+    /// run where it stands. A temp is never assigned an <c>unreachable</c>. A <c>void</c> result has no temp
+    /// (<see cref="ResultTempDecl"/>), so only the arm's effect is left.</summary>
     private static CStmt FillFromArm(CExpr target, CExpr value, CType type) => IsUnreachableCallExpr(value)
         ? new ExprStmt(value)
+        : type.Unqualified is CType.VoidType
+        ? RunVoid(value)
         : new ExprStmt(new Assign(null, target, value) { Type = type });
+
+    /// <summary>The declaration of a result temp, set to <paramref name="init"/> when given. A <c>void</c> one has no
+    /// storage and no C# spelling: the symbol stands for the void value, as a <c>void</c> local does, and nothing is
+    /// emitted.</summary>
+    private static CStmt ResultTempDecl(Symbol temp, CType type, CExpr? init) => type.Unqualified is CType.VoidType
+        ? new Seq(new List<CStmt>())
+        : new DeclStmt(new List<LocalDecl> { new(temp, init) });
+
+    /// <summary>Run a value where a <c>void</c> one is wanted, for its effect alone: nothing when it has none. A value of
+    /// another type is refused, since dropping it would lose it (an error code beside a <c>void</c> arm).</summary>
+    private static CStmt RunVoid(CExpr value)
+    {
+        if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
+        if (!IsVoidValueType(value.Type))
+        {
+            throw new IrUnsupportedException($"expected a value of type 'void', found {value.Type.Describe()}");
+        }
+        return IsErasableVoid(value) ? new Seq(new List<CStmt>()) : new ExprStmt(value);
+    }
 
     /// <summary>A value <c>if</c> an arm of which hoisted statements (<see cref="LowerArmIsolated"/>): no longer a ternary,
     /// but a statement <c>if</c> hoisted ahead of the enclosing statement, each branch running its arm's statements and
@@ -171,8 +193,8 @@ internal sealed partial class ZigLowering
         var buf = RequireHoistable("value `if` whose arm needs a statement");
         if (type.Unqualified is CType.VoidType)
         {
-            thenPre.Add(new ExprStmt(then));
-            elsePre.Add(new ExprStmt(otherwise));
+            thenPre.Add(RunVoid(then));
+            elsePre.Add(RunVoid(otherwise));
             buf.Add(new If(cond, new Block(thenPre), new Block(elsePre)));
             return new DefaultLit { Type = CType.Void };
         }
@@ -213,8 +235,9 @@ internal sealed partial class ZigLowering
         throw new IrUnsupportedException("zig `orelse` requires an optional left operand");
     }
 
-    /// <summary>A switch expression an arm of which hoisted statements (<see cref="LowerArmIsolated"/>), the switch
-    /// counterpart of <see cref="HoistedValueIf"/>: a statement switch hoisted ahead of the enclosing statement, each
+    /// <summary>A switch expression an arm of which hoisted statements (<see cref="LowerArmIsolated"/>), or whose result is
+    /// <c>void</c> (C# has no switch expression of <c>void</c> calls), the switch counterpart of
+    /// <see cref="HoistedValueIf"/>: a statement switch hoisted ahead of the enclosing statement, each
     /// section running its arm's statements and filling one result temp. <paramref name="savedImpure"/> is the watermark
     /// before the subject was lowered.</summary>
     private CExpr HoistedValueSwitch(CExpr subject, bool savedImpure, IReadOnlyList<SwitchExprArm> arms,
@@ -232,7 +255,7 @@ internal sealed partial class ZigLowering
             var value = arms[i].Value;
             // A void result has no value to store.
             body.Add(temp is null
-                ? new ExprStmt(value)
+                ? RunVoid(value)
                 : FillFromArm(new VarRef(temp) { Type = type, IsLValue = true }, value, type));
             if (!EndsInJump(body)) { body.Add(new Break()); }
             sections.Add(new SwitchSection(arms[i].Labels ?? new List<SwitchLabel> { new SwitchLabel(null) },

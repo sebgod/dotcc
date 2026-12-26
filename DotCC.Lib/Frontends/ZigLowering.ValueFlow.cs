@@ -107,7 +107,7 @@ internal sealed partial class ZigLowering
         {
             // Default-initialized so C# definite-assignment is satisfied even though every real path
             // assigns the temp (a switch with no matching case is impossible in valid, exhaustive Zig).
-            new DeclStmt(new List<LocalDecl> { new(temp, new DefaultLit { Type = resultType }) }),
+            ResultTempDecl(temp, resultType, new DefaultLit { Type = resultType }),
             filler,
             consume(temp),
         });
@@ -204,7 +204,7 @@ internal sealed partial class ZigLowering
             if (target.IsStringLiteral) { _stringLiteralSyms.Add(temp); }
             return new Seq(new List<CStmt>
             {
-                new DeclStmt(new List<LocalDecl> { new(temp, new DefaultLit { Type = breakType }) }),
+                ResultTempDecl(temp, breakType, new DefaultLit { Type = breakType }),
                 loop,
                 elseItem is null ? new Seq(new List<CStmt>()) : LowerArmStmt(elseItem),
                 new Labeled(endLabel, new Block(new List<CStmt>())),
@@ -228,7 +228,7 @@ internal sealed partial class ZigLowering
 
         var stmts = new List<CStmt>
         {
-            new DeclStmt(new List<LocalDecl> { new(temp, new DefaultLit { Type = resultType }) }),
+            ResultTempDecl(temp, resultType, new DefaultLit { Type = resultType }),
             loop,
             FillFromArm(LvRef(target), elseVal, resultType),
         };
@@ -260,7 +260,7 @@ internal sealed partial class ZigLowering
         target.BreakUsed = true;
         return new Block(new List<CStmt>
         {
-            new ExprStmt(new Assign(null, LvRef(target), value) { Type = target.ResultType ?? value.Type }),
+            FillFromArm(LvRef(target), value, target.ResultType ?? value.Type),
             new Goto(target.EndLabel),
         });
     }
@@ -278,7 +278,7 @@ internal sealed partial class ZigLowering
             {
                 rt.Meet(loopTemp.Type, _untypedTemps.Contains(loopTemp));
                 rt.SupplyLiteral(StringLiteralLength(new VarRef(loopTemp) { Type = loopTemp.Type }));
-                return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(loopTemp) { Type = loopTemp.Type }) { Type = rt.ResultType ?? loopTemp.Type });
+                return FillFromArm(RtRef(rt), new VarRef(loopTemp) { Type = loopTemp.Type }, rt.ResultType ?? loopTemp.Type);
             });
         }
         if (IsLabeledValue(valueItem))
@@ -287,7 +287,7 @@ internal sealed partial class ZigLowering
             {
                 rt.Meet(blkTemp.Type, _untypedTemps.Contains(blkTemp));
                 rt.SupplyLiteral(StringLiteralLength(new VarRef(blkTemp) { Type = blkTemp.Type }));
-                return new ExprStmt(new Assign(null, RtRef(rt), new VarRef(blkTemp) { Type = blkTemp.Type }) { Type = rt.ResultType ?? blkTemp.Type });
+                return FillFromArm(RtRef(rt), new VarRef(blkTemp) { Type = blkTemp.Type }, rt.ResultType ?? blkTemp.Type);
             });
         }
         var value = rt.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);

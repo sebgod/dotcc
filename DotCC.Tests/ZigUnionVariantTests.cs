@@ -131,6 +131,47 @@ public sealed class ZigUnionVariantTests
                 + "pub fn main() u8 { return g(one(), mk().b); }\n", VoidPrelude))
             .Message.ShouldContain("can't be hoisted past an earlier side-effecting operand");
 
+    [Theory]
+    [InlineData("l[i].b")]
+    [InlineData("p.*.b")]
+    public void A_void_variant_read_through_a_plain_path_needs_no_hoist(string read)
+        => EmitZig("fn g(x: u8, u: U) u8 { _ = u; return x; }\nfn one() u8 { return 1; }\n"
+                + "pub fn main() u8 { var l = [_]U{ .b, .b }; var i: usize = 1; const p = &l[0]; _ = &i; _ = p; "
+                + $"return g(one(), .{{ .b = {read} }}); }}\n", VoidPrelude)
+            .ShouldContain("g(one(), new U { __tag = U_Tag.b })");
+
+    [Theory]
+    [InlineData("return switch (x) { else => 1, 2 => 9 };", "2 => 9, _ => 1 }")]
+    [InlineData("return switch (x) { 1 => 3, else => 1, 2 => 9 };", "1 => 3, 2 => 9, _ => 1 }")]
+    public void The_else_arm_of_a_value_switch_is_written_last(string main, string arms)
+        => EmitZig($"pub fn main() u8 {{ var x: u8 = 2; _ = &x; {main} }}\n").ShouldContain(arms);
+
+    [Fact]
+    public void A_value_switch_of_void_calls_is_a_statement_switch()
+    {
+        var cs = EmitZig("fn f() void {}\npub fn main() u8 { var u: U = .b; _ = &u; _ = switch (u) { .a => f(), .b => f() }; return 0; }\n", VoidPrelude);
+        cs.ShouldContain("switch (");
+        cs.ShouldNotContain(" switch {");
+    }
+
+    [Theory]
+    [InlineData("break :blk {};")]
+    [InlineData("break :blk;")]
+    [InlineData("break :blk f();")]
+    public void A_labeled_block_that_yields_void_has_no_temp(string jump)
+    {
+        var cs = EmitZig($"fn f() void {{}}\npub fn main() u8 {{ const u: U = .{{ .b = blk: {{ f(); {jump} }} }}; _ = u; return 0; }}\n", VoidPrelude);
+        cs.ShouldContain("goto __blk0_end;");
+        cs.ShouldNotContain("void __blk");
+        cs.ShouldNotContain("__blk0 =");
+    }
+
+    [Fact]
+    public void An_error_beside_a_void_arm_is_not_dropped()
+        => Should.Throw<IrUnsupportedException>(() => EmitZig(
+                "fn f() void {}\nfn n(c: bool) !void { return if (c) blk: { f(); break :blk {}; } else error.Bad; }\n"
+                + "pub fn main() u8 { n(false) catch return 9; return 0; }\n"));
+
     [Fact]
     public void A_value_that_is_not_void_is_refused_for_a_void_variant()
         => Should.Throw<IrUnsupportedException>(() => EmitZig(

@@ -88,7 +88,8 @@ internal sealed partial class ZigLowering
         {
             // `T __blkN = default;` — default-initialized so C# definite-assignment is satisfied even
             // though every real path assigns via a `break` (the gotos defeat flow analysis).
-            new DeclStmt(new List<LocalDecl> { new(temp, new DefaultLit { Type = resultType }) }),
+            // A `void` block has no temp: `break :blk {}` only jumps, and the consumer takes the void value.
+            ResultTempDecl(temp, resultType, new DefaultLit { Type = resultType }),
             body,
             new Labeled(endLabel, new Block(new List<CStmt>())),
             consume(temp),
@@ -161,7 +162,7 @@ internal sealed partial class ZigLowering
         // end label is legal C#; the assign-and-goto declare nothing, so the extra scope is harmless.
         return new Block(new List<CStmt>
         {
-            new ExprStmt(new Assign(null, tref, value) { Type = resultType }),
+            FillFromArm(tref, value, resultType),
             new Goto(target.EndLabel),
         });
     }

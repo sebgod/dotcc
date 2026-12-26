@@ -27,7 +27,7 @@ internal sealed partial class ZigLowering
         // the void call's (void) value; C# forbids a value on a void return, so the call is a statement first.
         if (_currentFnRet?.Unqualified is CType.VoidType)
         {
-            return new Seq(new List<CStmt> { new ExprStmt(LowerExpr(valueItem)), new Return(null) });
+            return new Seq(new List<CStmt> { RunVoid(LowerExpr(valueItem)), new Return(null) });
         }
         // The same in a `!void` function (`return self.insertAssumeCapacity(i, item);`): run the void call, then
         // return success.
@@ -223,7 +223,7 @@ internal sealed partial class ZigLowering
         if (fallbackHoisted.Count == 0) { return new CondExpr(isErr, fallback, value) { Type = payload }; }
         if (payload.Unqualified is CType.VoidType)
         {
-            fallbackHoisted.Add(new ExprStmt(fallback));
+            fallbackHoisted.Add(RunVoid(fallback));
             pre.Add(new If(isErr, new Block(fallbackHoisted), null));
             return new DefaultLit { Type = CType.Void };
         }
@@ -491,10 +491,10 @@ internal sealed partial class ZigLowering
                 // fills it with the payload, so the consumer reads one temp either way.
                 var resultRef = new VarRef(result) { Type = payload.Type, IsLValue = true };
                 onFail.Add(LowerValueControlFlowStmt(arm, payload.Type, temp =>
-                    new ExprStmt(new Assign(null, resultRef, new VarRef(temp) { Type = temp.Type }) { Type = payload.Type })));
-                pre.Add(new DeclStmt(new List<LocalDecl> { new(result, null) }));
+                    FillFromArm(resultRef, new VarRef(temp) { Type = temp.Type }, payload.Type)));
+                pre.Add(ResultTempDecl(result, payload.Type, null));
                 pre.Add(new If(test, new Block(onFail),
-                    new Block(new List<CStmt> { new ExprStmt(new Assign(null, resultRef, payload) { Type = payload.Type }) })));
+                    new Block(new List<CStmt> { FillFromArm(resultRef, payload, payload.Type) })));
                 // The consumer binds AFTER the failure scope closes (below) — a `const v = …` must be
                 // visible to the statements that follow, not only inside the arm.
                 payload = new VarRef(result) { Type = payload.Type };
@@ -505,10 +505,10 @@ internal sealed partial class ZigLowering
                 // fills the result on the failure path only, the payload fills it otherwise.
                 var resultRef = new VarRef(blkResult) { Type = payload.Type, IsLValue = true };
                 onFail.Add(LowerLabeledValueBlock(Tok(lb.Arg0), lb.Arg2, payload.Type, temp =>
-                    new ExprStmt(new Assign(null, resultRef, new VarRef(temp) { Type = temp.Type }) { Type = payload.Type })));
-                pre.Add(new DeclStmt(new List<LocalDecl> { new(blkResult, null) }));
+                    FillFromArm(resultRef, new VarRef(temp) { Type = temp.Type }, payload.Type)));
+                pre.Add(ResultTempDecl(blkResult, payload.Type, null));
                 pre.Add(new If(test, new Block(onFail),
-                    new Block(new List<CStmt> { new ExprStmt(new Assign(null, resultRef, payload) { Type = payload.Type }) })));
+                    new Block(new List<CStmt> { FillFromArm(resultRef, payload, payload.Type) })));
                 payload = new VarRef(blkResult) { Type = payload.Type };
             }
             else if (voidSwitch && arm.Content is Zig.SwitchExpr voidSw)

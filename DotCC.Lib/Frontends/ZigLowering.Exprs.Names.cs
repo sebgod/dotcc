@@ -403,9 +403,9 @@ internal sealed partial class ZigLowering
             // the base is not evaluated there, and one that may have an effect (`mk().b`) runs first, into a temp.
             if (vpayload.Unqualified is CType.VoidType)
             {
-                if (!IsPurePath(structExpr))
+                if (!IsPureReread(structExpr))
                 {
-                    structExpr = HoistLowered($".{fieldName}` of a side-effecting void variant read", new List<CStmt>(),
+                    structExpr = HoistLowered($"read of the void variant .{fieldName} through a side-effecting operand", new List<CStmt>(),
                         structExpr, impureBeforeBase ?? _hoistImpureSeen);
                 }
                 return new Member(structExpr, fieldName, arrow) { Type = CType.Void, IsLValue = true };

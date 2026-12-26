@@ -1736,7 +1736,7 @@ internal sealed partial class ZigLowering
         }
         if (!IsErasableVoid(value))
         {
-            HoistLowered($".{{ .{variant} = … }}` with a side-effecting void value", new List<CStmt>(), value, savedImpure);
+            HoistLowered($"side-effecting value of the void variant .{variant}", new List<CStmt>(), value, savedImpure);
         }
     }
 
