@@ -1168,22 +1168,23 @@ internal sealed partial class ZigLowering
             CType.Named n => n.Name,
             CType.Enum e => e.Name,
             CType.Pointer ptr => (ptr.Pointee.IsConst ? "pc_" : "p_") + MangleType(ptr.Pointee),   // `*const T` is not `*T`
-            CType.Slice { Sentinel: { } end } s => MangleType(s with { Sentinel = null }) + SentinelMangle(new ZigSentinel(true, end.Value)),
-            CType.Array { Sentinel: { } last } a => MangleType(a with { Sentinel = null }) + SentinelMangle(new ZigSentinel(true, last.Value)),
+            CType.Slice { Sentinel: { } end } s => MangleType(s with { Sentinel = null }) + SentinelMangle(new ZigSentinel(end)),
+            CType.Array { Sentinel: { } last } a => MangleType(a with { Sentinel = null }) + SentinelMangle(new ZigSentinel(last)),
             CType.Vector v => "v" + v.Count.ToString(CultureInfo.InvariantCulture) + "_" + MangleType(v.Element),
             _ => SanitizeIdent(t.Describe()),
         };
     }
 
     /// <summary>The mangled-name suffix of a spelled sentinel: <c>_s0</c> for <c>[:0]</c>, <c>_sn1</c> for a negative one,
-    /// <c>_sx</c> for one that is not an integer; empty when there is none.</summary>
-    private static string SentinelMangle(ZigSentinel? sentinel) => sentinel switch
+    /// <c>_sf</c> and its bits for a fraction, <c>_sx</c> for one that is not a number; empty when there is none.</summary>
+    private static string SentinelMangle(ZigSentinel? sentinel) => sentinel?.End switch
     {
-        { HasSentinel: true, Value: long v } => v < 0
+        null => "",
+        { Value: { } v } => v < 0
             ? "_sn" + (-v).ToString(System.Globalization.CultureInfo.InvariantCulture)
             : "_s" + v.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        { HasSentinel: true } => "_sx",
-        _ => "",
+        { Fraction: { } fraction } => "_sf" + System.BitConverter.DoubleToInt64Bits(fraction).ToString("x", System.Globalization.CultureInfo.InvariantCulture),
+        _ => "_sx",
     };
 
     /// <summary>Mangle a resolved comptime-TYPE argument for the instance key: its type (<see cref="MangleType"/>), and what
@@ -1198,7 +1199,7 @@ internal sealed partial class ZigLowering
         }
         // `[:0]u8` is not `[]u8` (task #213): a spelled sentinel keys its own instance; none keeps the plain name. A slice
         // type carries its own, and an array's may, which MangleType spells.
-        if (seed.Sentinel is { HasSentinel: true } && seed.Type.Unqualified is not (CType.Slice { Sentinel: not null } or CType.Array { Sentinel: not null }))
+        if (seed.Sentinel is { End: not null } && seed.Type.Unqualified is not (CType.Slice { Sentinel: not null } or CType.Array { Sentinel: not null }))
         {
             return MangleType(seed.Type) + SentinelMangle(seed.Sentinel);
         }

@@ -1418,7 +1418,7 @@ internal sealed partial class ZigLowering
                     }
                     continue;
                 }
-                if (row is not (VarRef or Member or DotCC.Ir.Index))
+                if (row is not (VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref, Operand: VarRef or LitStr }))
                 {
                     throw new IrUnsupportedException(
                         "zig multi-dimensional array literal: a row must be a literal `.{ … }` or name an array (a local, field or element)"
@@ -1518,7 +1518,7 @@ internal sealed partial class ZigLowering
                 // A zero-length array field (`.data = .{}`, task #197) has no storage to fill.
                 if (ftype.Unqualified is CType.Array { Slots: 0 }) { continue; }
                 // C#'s zero-init is what an all-zero array field needs.
-                if (ftype.Unqualified is CType.Array zeroable && IsZeroArrayValue(fi.Arg3) && IsZeroTerminated(zeroable)) { continue; }
+                if (ftype.Unqualified is CType.Array place && IsZeroArrayValue(fi.Arg3, place)) { continue; }
                 // Within the frame the watermark counts this field alone; an earlier field's impurity is held in the frame.
                 if (spill is not null) { _hoistImpureSeen = false; }
                 members.Add(new FieldInit(fname, ftype, FieldValue(LowerExprSink(fi.Arg3, ftype), ftype)));
@@ -1544,7 +1544,7 @@ internal sealed partial class ZigLowering
                 if (written.Contains(f.Name)) { continue; }
                 if (owner._structFieldDefaults.TryGetValue((named.Name, f.Name), out var defItem))
                 {
-                    if (f.Type.Unqualified is CType.Array defaulted && IsZeroArrayValue(defItem) && IsZeroTerminated(defaulted)) { continue; }
+                    if (f.Type.Unqualified is CType.Array defaulted && IsZeroArrayValue(defItem, defaulted)) { continue; }
                     members.Add(new FieldInit(f.Name, f.Type, FieldValue(owner.LowerFieldDefault(named.Name, f.Type, defItem), f.Type)));
                 }
                 // A `@Struct`-built field's default is already a literal (task #93).
@@ -1566,10 +1566,11 @@ internal sealed partial class ZigLowering
         _ => value,
     };
 
-    /// <summary>True for an array field value that C#'s zero-init already is: <c>undefined</c> or <c>@splat(0)</c>.</summary>
-    private static bool IsZeroArrayValue(Item valueItem)
+    /// <summary>True for a value of the array field type <paramref name="place"/> that C#'s zero-init already is:
+    /// <c>undefined</c>, which leaves the sentinel undefined too, or <c>@splat(0)</c> where the sentinel is zero.</summary>
+    private static bool IsZeroArrayValue(Item valueItem, CType.Array place)
         => valueItem.Content is Zig.UndefinedLit
-           || valueItem.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var splatTok } splat && Tok(splatTok) == "@splat"
+           || IsZeroTerminated(place) && valueItem.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var splatTok } splat && Tok(splatTok) == "@splat"
               && Flatten(splat.Arg2) is [{ Content: Zig.IntLit { Arg0: var zeroTok } }] && Tok(zeroTok) == "0";
 
     /// <summary>Lower a struct field's declared default for a literal that omits the field. A reified struct's default
@@ -2052,7 +2053,11 @@ internal sealed partial class ZigLowering
             // `var x: T = undefined;` (scalar) → `default(T)` (Zig's uninitialized; a zeroed
             // over-approximation). An array sink is handled earlier in DeclOf (stackalloc).
             case Zig.UndefinedLit:
-                return new DefaultLit { Type = sink ?? CType.Int };
+                // An array is its storage, which a `default` (a null pointer) is not (GH #480). One past `std.mem.zeroes`'s limit
+                // is not written out.
+                return sink?.Unqualified is CType.Array { Count: not null } blank && FlatElementCount(blank) <= MaxZeroElements
+                    ? new StackArray(blank.FlatElement, ZeroElements(blank)) { Type = blank }
+                    : new DefaultLit { Type = sink ?? CType.Int };
             default:
             {
                 var lowered = LowerExpr(expr);

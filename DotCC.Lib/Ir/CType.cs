@@ -88,7 +88,7 @@ public abstract partial record CType
         VoidType => "void",
         Pointer ptr => ptr.Pointee.Describe() + "*",
         Array a => a.Element.Describe() + "[" + (a.Count?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "")
-            + (a.Sentinel is { } last ? ":" + (last.Value?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null") : "") + "]",
+            + (a.Sentinel is { } last ? ":" + last.Describe() : "") + "]",
         Vector v => "@Vector(" + v.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + ", " + v.Element.Describe() + ")",
         Func f => f.Return.Describe() + "(*)(" + string.Join(", ", f.Params.Select(p => p.Describe())) + ")",
         Named n => n.Name,
@@ -98,7 +98,7 @@ public abstract partial record CType
         Optional o => "?" + o.Inner.Describe(),
         ErrorUnion eu => "!" + eu.Payload.Describe(),
         ErrorSetType => "anyerror",
-        Slice s => (s.Sentinel is { } end ? "[:" + (end.Value?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null") + "]" : "[]") + (s.Element.IsConst ? "const " : "") + s.Element.Unqualified.Describe(),
+        Slice s => (s.Sentinel is { } end ? "[:" + end.Describe() + "]" : "[]") + (s.Element.IsConst ? "const " : "") + s.Element.Unqualified.Describe(),
         Allocator => "std.mem.Allocator",
         ZigList l => "std.ArrayList(" + l.Element.Describe() + ")",
         Tuple t => "struct { " + string.Join(", ", t.Elements.Select(e => e.Describe())) + " }",
@@ -359,9 +359,17 @@ public abstract partial record CType
         public SliceSentinel? Sentinel { get; init; }
     }
 
-    /// <summary>A sentinel-terminated slice's or array's terminator: its value, or null for one that is not an integer
-    /// (<c>[:null]?*T</c>).</summary>
-    public sealed record SliceSentinel(long? Value);
+    /// <summary>A sentinel-terminated slice's or array's terminator: its value, an enum member's and a bool's as a number, or
+    /// null for one that is not an integer: <c>null</c> itself (<c>[:null]?*T</c>), or the <see cref="Fraction"/> of a float.</summary>
+    public sealed record SliceSentinel(System.Int128? Value)
+    {
+        /// <summary>The value of a float sentinel that is not a whole number (<c>[2:1.5]f32</c>).</summary>
+        public double? Fraction { get; init; }
+
+        /// <summary>The value as a message spells it.</summary>
+        internal string Describe() => Value?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            ?? Fraction?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) ?? "null";
+    }
 
     /// <summary>Zig's curated <c>std.ArrayList(T)</c> (wall-plan W0) — the modern UNMANAGED
     /// array list (no stored allocator; growing calls take one explicitly). The C# backend

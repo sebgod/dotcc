@@ -88,26 +88,22 @@ internal sealed partial class ZigLowering
     /// <summary>Lower the curated <c>std.mem.zeroes</c> call (a registry row; the dispatcher checks the arity).</summary>
     internal CExpr LowerMemZeroes(IReadOnlyList<Item> argItems)
     {
-        // std.mem.zeroes(T) — an all-zero value of T → C#'s `default(T)` (zero-fills a scalar
-        // or a struct uniformly). An ARRAY/slice type is a documented cut (arrays lower to a
-        // pointer, so `default` would be a null pointer, not a zeroed array).
+        // std.mem.zeroes(T): an all-zero value of T, C#'s `default(T)` for a scalar or a struct. An array lowers to a
+        // pointer, so its `default` would be a null pointer. A sentinel, a struct's array's too, is no zero (GH #480).
         var zt = LowerType(argItems[0]);
         // An ARRAY (std.mem.zeroInit's `std.mem.zeroes(@TypeOf(@field(value, f_name)))` over a `[3]u8` field, task
         // #162) is its elements zeroed, one flat run as a multi-dimensional array is laid out: the array value
         // `@splat(0)` builds, which a `default` (a null pointer) is not.
-        if (zt.Unqualified is CType.Array { Count: int length } zeroArray && length * RowFlatCount(zeroArray) is var zeroCount and <= 4096)
+        if (zt.Unqualified is CType.Array { Count: int length } zeroArray && length * RowFlatCount(zeroArray) <= MaxZeroElements)
         {
-            var zeroElement = zeroArray.Element;
-            while (zeroElement.Unqualified is CType.Array innerRow) { zeroElement = innerRow.Element; }
-            return new StackArray(zeroElement, Terminated(zeroArray,
-                Enumerable.Repeat<CExpr>(new DefaultLit { Type = zeroElement }, (int)zeroCount).ToList())) { Type = zeroArray };
+            return new StackArray(zeroArray.FlatElement, ZeroElements(zeroArray)) { Type = zeroArray };
         }
         if (zt.Unqualified is CType.Array or CType.Slice)
         {
             throw new IrUnsupportedException(
-                "zig `std.mem.zeroes` of a slice (or an array past 4096 elements) is not modeled yet");
+                $"zig `std.mem.zeroes` of a slice (or an array past {MaxZeroElements} elements) is not modeled yet");
         }
-        return new DefaultLit { Type = zt };
+        return ZeroOf(zt);
     }
 
     /// <summary>Lower the curated <c>std.mem.asBytes</c> call (a registry row; the dispatcher checks the arity).</summary>

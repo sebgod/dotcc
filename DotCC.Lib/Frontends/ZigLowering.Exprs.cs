@@ -136,8 +136,8 @@ internal sealed partial class ZigLowering
                 ? sa.Elems.Take(n)
                 : Enumerable.Range(0, n).Select(k => (CExpr)new DotCC.Ir.Index(arr,
                     new LitInt(k.ToString(System.Globalization.CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = element });
-            var joined = Elems(left, ln).Concat(Elems(right, rn)).ToList();
-            return new StackArray(element, joined) { Type = new CType.Array(element, ln + rn) };
+            var joined = new CType.Array(element, ln + rn) { Sentinel = JoinedSentinel(la, ra) };
+            return new StackArray(element, Terminated(joined, Elems(left, ln).Concat(Elems(right, rn)).ToList())) { Type = joined };
         }
         throw new IrUnsupportedException(
             "zig `a ++ b`: only string / array-literal concatenation (incl. a `const` bound to a comptime string/array, "
@@ -148,13 +148,49 @@ internal sealed partial class ZigLowering
     /// <summary>Fold <c>a ++ b</c> when both operands are comptime STRING values (a string literal, a
     /// <c>const</c> bound to one, or a nested string <c>++</c>/<c>**</c>): concatenate the raw quoted
     /// segments (C adjacent-string-literal concatenation, reusing the shared encode path so escapes /
-    /// UTF-8 / NUL are handled once). Returns null when either operand is not a comptime string — the
+    /// UTF-8 / NUL are handled once). Returns null when either operand is not a comptime string: the
     /// caller then tries the array-literal fold or the loud cut.</summary>
-    private LitStr? TryFoldStringConcat(Item leftItem, Item rightItem)
+    private CExpr? TryFoldStringConcat(Item leftItem, Item rightItem)
     {
-        return AsBytes(TryEvalComptime(leftItem)) is { } left && AsBytes(TryEvalComptime(rightItem)) is { } right
-            ? AsLitStr(StringValue(left.Concat(right))) : null;
+        if (AsBytes(TryEvalComptime(leftItem)) is not { } left || AsBytes(TryEvalComptime(rightItem)) is not { } right
+            || AsLitStr(StringValue(left.Concat(right))) is not { } text)
+        {
+            return null;
+        }
+        return StringArrayOperand(leftItem) is { } a && StringArrayOperand(rightItem) is { } b
+            ? StringArrayValue(text, JoinedSentinel(a, b)) : text;
     }
+
+    /// <summary>The type of an operand of <c>++</c> or <c>**</c> that is an array holding text (<c>"ab".*</c>), or null for a
+    /// pointer to one, as a string literal is. zig gives a pointer when either operand is one (GH #480).</summary>
+    private CType.Array? StringArrayOperand(Item operand)
+    {
+        using var _ = EnterThrowawayHoist();
+        CExpr value;
+        try { value = LowerExpr(operand); }
+        catch (IrUnsupportedException) { return null; }
+        if (_stringArrayConstants.Contains(value)) { return StringArrayType(value); }
+        return IsStringLiteralValue(value) ? null : value.Type?.Unqualified as CType.Array;
+    }
+
+    /// <summary>The array that the literal <paramref name="text"/> points at, as <c>"abc".*</c> is, with <paramref name="sentinel"/>.
+    /// Null when that is not the literal's NUL.</summary>
+    private CExpr? StringArrayValue(LitStr text, CType.SliceSentinel? sentinel)
+        => StringArrayType(text) is { } array && (sentinel is null || sentinel == array.Sentinel)
+            ? new Unary(UnOp.Deref, text) { Type = array with { Sentinel = sentinel }, IsLValue = true } : null;
+
+    /// <summary>Does the initializer of a constant spell an array holding text, not the pointer to one that a literal is:
+    /// <c>"abc".*</c>, <c>s.*</c>, or the <c>++</c> or <c>**</c> of such arrays? The spelling alone answers, since nothing may
+    /// be lowered where constants are recorded.</summary>
+    private bool IsStringArray(Item value) => value.Content switch
+    {
+        Zig.Grouped g => IsStringArray(g.Arg1),
+        Zig.Deref { Arg0.Content: Zig.StrLit or Zig.Ident } => true,
+        Zig.Concat c => IsStringArray(c.Arg0) && IsStringArray(c.Arg2),
+        Zig.Repeat r => IsStringArray(r.Arg0),
+        Zig.Ident id => _comptimeValues.TryGetValue(Tok(id.Arg0), out var known) && _stringArrayConstants.Contains(known),
+        _ => false,
+    };
 
     /// <summary>Lower a Zig comptime repeat <c>a ** n</c> with a comptime-integer count. V1 folds the
     /// LITERAL case, symmetric with <see cref="LowerConcat"/>: a STRING literal repeats its raw segments
@@ -178,7 +214,8 @@ internal sealed partial class ZigLowering
             var segs = new List<string>(ls.Segments.Count * (int)n);
             for (var i = 0; i < n; i++) { segs.AddRange(ls.Segments); }
             DotCC.EmitHelpers.EncodeStringLiteral(segs, out var byteLen);
-            return new LitStr(segs) { Type = new CType.Array(CType.Char, byteLen) };
+            var repeated = new LitStr(segs) { Type = new CType.Array(CType.Char, byteLen) };
+            return StringArrayOperand(leftItem) is { } unit && StringArrayValue(repeated, unit.Sentinel) is { } array ? array : repeated;
         }
         // Array-literal fold — a typed `[N]T{…}` or a `const` bound to one (an anon `.{…} ** n` has no
         // element type to borrow, so it stays a loud cut below).

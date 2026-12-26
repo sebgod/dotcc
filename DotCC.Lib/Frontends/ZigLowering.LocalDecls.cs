@@ -394,9 +394,9 @@ internal sealed partial class ZigLowering
                 var count = new LitInt(n.ToString(CultureInfo.InvariantCulture), n) { Type = CType.Int };
                 var decl = new ArrayDecl(sym, arr.FlatElement, count, null);
                 // Local storage begins as zeros, also when a loop reuses it, and nothing but the sentinel is stored in its slot.
-                if (IsZeroTerminated(arr)) { return decl; }
+                if (arr.Sentinel is not { } sentinel || IsZeroTerminated(arr)) { return decl; }
                 var slot = ElementOf(new VarRef(sym) { Type = arr, IsLValue = true }, arr, arr.Count ?? 0);
-                return new Seq(new List<CStmt> { decl, new ExprStmt(new Assign(null, slot, SentinelLiteral(arr)) { Type = arr.Element }) });
+                return new Seq(new List<CStmt> { decl, new ExprStmt(new Assign(null, slot, SentinelLiteral(sentinel, arr.Element)) { Type = arr.Element }) });
             }
             // `const blk: [4]u64 = @bitCast([_][16]u8{ … });` and `const wide: [2]u64 = @bitCast(@as(u128, a) *% b);`
             // (std.hash.XxHash3, task #176): the local gets its own storage and the operand's bytes are copied in, an

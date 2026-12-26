@@ -226,7 +226,7 @@ internal sealed partial class ZigLowering
         }
         if (AsExpr(TryEvalComptime(rhs)) is { } comptimeVal)
         {
-            if (comptimeVal is LitStr && rhs.Content is Zig.Deref { Arg0.Content: Zig.StrLit or Zig.Ident }) { _stringArrayConstants.Add(comptimeVal); }
+            if (comptimeVal is LitStr && IsStringArray(rhs)) { _stringArrayConstants.Add(comptimeVal); }
             _comptimeValues.Bind(name, comptimeVal);
         }
         // A comptime ARRAY literal (`const a = [_]u8{1,2};`) — record its raw element-type + element
@@ -743,7 +743,7 @@ internal sealed partial class ZigLowering
         // `[N:s]T` sentinel-terminated array (Milestone O, part 4; non-zero sentinel in Milestone Z)
         // → CType.Array(element, N) with its Sentinel: the LOGICAL length N (so `.len` / slicing exclude the
         // sentinel, like Zig), and N+1 slots of storage wherever a value of it lives (GH #480).
-        Zig.TySentArray a => new CType.Array(LowerDataType(a.Arg5), ConstEvalArraySize(a.Arg1)) { Sentinel = new(SpelledSentinel(a.Arg3).Value) },
+        Zig.TySentArray a => SentinelArray(LowerDataType(a.Arg5), a.Arg1, a.Arg3),
         // Tuple TYPE `struct { T1, T2, … }` (Milestone G) → CType.Tuple → C# System.ValueTuple<…>.
         // Used as a function return type or a var/param annotation; nested tuple types compose.
         Zig.TyTuple t => LowerTupleType(t.Arg2),

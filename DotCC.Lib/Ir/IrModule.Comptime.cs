@@ -770,7 +770,13 @@ internal sealed partial class IrModule
                 if (ZeroValue(arr.Element) is not { } ev) { return null; }
                 elems[k] = ev;
             }
-            if (arr.Sentinel?.Value is { } last) { elems[ac - 1] = ConvertTo(new CtInt(last, arr.Element), arr.Element); }
+            // The slot after the elements. A sentinel of `null` is the zero value that is there already.
+            if (arr.Sentinel?.Value is { } last)
+            {
+                var place = arr.Element.Unqualified is CType.Optional { Inner: var payload } ? payload : arr.Element;
+                elems[ac - 1] = ConvertTo(new CtInt(last, place), place);
+            }
+            else if (arr.Sentinel?.Fraction is { } fraction) { elems[ac - 1] = ConvertTo(new CtFloat(fraction, arr.Element), arr.Element); }
             return new CtArray(elems, arr.Element, arr);
         }
         return null;

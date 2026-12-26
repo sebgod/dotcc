@@ -155,6 +155,38 @@ public sealed class ZigUnreachableValueTests
         cs.ShouldContain("fixed byte t[4]");
     }
 
+    [Theory]
+    [InlineData("const h = H{ .t = undefined, .b = 9 }; return h.b;")]
+    [InlineData("const d: D = .{}; return d.b;")]
+    [InlineData("var h = H{ .t = .{ 1, 2, 3 }, .b = 9 }; h.t = undefined; return h.b;")]
+    [InlineData("return taken(undefined);")]
+    [InlineData("return blank()[0];")]
+    public void An_undefined_array_is_never_a_null_pointer(string main)
+        => EmitZig("const H = struct { t: [3:7]u8, b: u8 };\nconst D = struct { t: [3:7]u8 = undefined, b: u8 = 9 };\n"
+                + "fn taken(v: [3:7]u8) u8 { return v[0]; }\nfn blank() [3:7]u8 { return undefined; }\n"
+                + $"pub fn main() u8 {{ {main} }}\n")
+            .ShouldNotContain("default(byte*)");
+
+    [Theory]
+    [InlineData("[2:.green]Color", ".{ .none, .red }", "Color[]{ Color.none, Color.red, (Color)2 }")]
+    [InlineData("[2:true]bool", ".{ false, false }", "CBool[]{ false, false, true }")]
+    [InlineData("[2:1.5]f32", ".{ 2.5, 3.5 }", "float[]{ 2.5F, 3.5F, 1.5F }")]
+    [InlineData("[2:null]?u8", ".{ 1, 2 }", "byte?[]{ 1, 2, default(byte?) }")]
+    public void A_sentinel_has_the_type_of_the_elements(string type, string value, string stored)
+        => EmitZig($"const Color = enum {{ none, red, green }};\npub fn main() u8 {{ const x: {type} = {value}; _ = &x; return 0; }}\n")
+            .Replace("(byte)", "").ShouldContain("stackalloc " + stored);
+
+    [Fact]
+    public void A_sentinel_that_is_no_scalar_is_refused()
+        => Should.Throw<IrUnsupportedException>(() => EmitZig(
+                "const Point = struct { x: u8 };\nconst Held = struct { t: [2:.{ .x = 1 }]Point };\npub fn main() u8 { var h: Held = undefined; _ = &h; return 0; }\n"))
+            .Message.ShouldContain("the sentinel must be a compile-time number");
+
+    [Fact]
+    public void A_string_literal_is_a_pointer_that_no_sentinel_array_takes()
+        => Should.Throw<CompileException>(() => EmitZig("fn last(v: [4:0]u8) u8 { return v[3]; }\npub fn main() u8 { return last(\"ab\" ++ \"cd\"); }\n"))
+            .Message.ShouldContain("expected type 'unsigned char[4:0]'");
+
     [Fact]
     public void An_array_of_function_pointers_is_copied_as_words()
         => EmitZig("fn f() u8 { return 1; }\npub fn main() u8 { const u = [_]*const fn () u8{&f}; var t = blk: { break :blk u; }; _ = &t; const h = t[0]; return h(); }\n")
