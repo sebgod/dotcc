@@ -511,6 +511,47 @@ public static class ZigUnionVariantPrograms
                 }
             }
             """, 9),
+        ("union_void_read_through_a_call", """
+            const U = union(enum) { a: u8, b: void };
+            var total: u8 = 0;
+            fn mk() U { total += 1; return .b; }
+            fn g(x: void) u8 { _ = x; return 1; }
+            fn drop() void { return mk().b; }
+            fn at(p: *usize) usize { p.* += 1; return 0; }
+            pub fn main() u8 {
+                _ = mk().b;
+                drop();
+                const u: U = .{ .b = mk().b };
+                const x = mk().b;
+                _ = x;
+                const n = g(mk().b);
+                var l = [_]U{ .b, .b };
+                var i: usize = 0;
+                _ = .{ &l, &i };
+                _ = l[at(&i)].b;
+                return if (u == .b) total + @as(u8, @intCast(i)) * 3 + n else 1;
+            }
+            """, 9),
+        ("union_void_read_through_a_call_of_a_bare_variant", """
+            const U = union(enum) { a: u8, b };
+            var total: u8 = 0;
+            fn mk() U { total += 9; return .b; }
+            fn drop() void { return mk().b; }
+            pub fn main() u8 {
+                _ = mk().b;
+                const a = total;
+                total = 0;
+                drop();
+                const b = total;
+                total = 0;
+                const u: U = .{ .b = mk().b };
+                const c = total;
+                total = 0;
+                const x = mk().b;
+                _ = x;
+                return if (u == .b and a == 9 and b == 9 and c == 9 and total == 9) 9 else 1;
+            }
+            """, 9),
         ("union_void_capture", """
             const U = union(enum) { a: u8, b: void };
             fn g(x: void) u8 { _ = x; return 9; }
