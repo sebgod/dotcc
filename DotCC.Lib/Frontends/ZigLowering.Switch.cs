@@ -779,7 +779,10 @@ internal sealed partial class ZigLowering
         }
         // The result type is the sink, else what the arms meet at.
         var resultType = sink ?? PeerOfArms(armValues);
-        return armHoists.Any(h => h.Count > 0)
+        // Arms that are all `void` (`_ = switch (u) { .a => bump(), .b => bump() };`) leave a statement switch, run ahead.
+        var isVoid = resultType.Unqualified is CType.VoidType
+            && arms.All(a => IsVoidValueType(a.Value.Type) || IsUnreachableCallExpr(a.Value));
+        return isVoid || armHoists.Any(h => h.Count > 0)
             ? HoistedValueSwitch(subject, subjectImpure, arms, armHoists, HoistedResultType(sink, resultType, armValues))
             : new SwitchExpr(subject, arms) { Type = resultType };
     }

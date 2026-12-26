@@ -302,6 +302,8 @@ internal sealed partial class ZigLowering
     private CStmt DeclOfFilledTemp(Item nameTok, CType? declared, Symbol temp)
     {
         var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = temp.Type });
+        // A `void` local has no storage: the name stays declared, and the declaration emits nothing.
+        if (temp.Type.Unqualified is CType.VoidType) { return new Seq(new List<CStmt>()); }
         var value = new VarRef(temp) { Type = temp.Type, IsLValue = true };
         var isLiteral = declared is null && _stringLiteralSyms.Contains(temp);
         if (!isLiteral && temp.Type.Unqualified is CType.Array { Count: not null } array)

@@ -610,7 +610,8 @@ internal sealed partial class ZigLowering
 
     private static bool IsErasableVoid(CExpr e) => e is DefaultLit or VarRef || e is Paren p && IsErasableVoid(p.Inner)
         // A `void` FIELD read (std.sort's `lessThanFn(ctx.sub_ctx, …)` with `context: void`) has no effect either.
-        || e is Member { Base: var fieldBase } && IsPurePath(fieldBase);
+        // The path to it may index or go through a pointer (`l[i].b`, `p.*.b`), which has none either.
+        || e is Member { Base: var fieldBase } && IsPureReread(fieldBase);
 
     /// <summary>An open-ended slice <c>a[lo..]</c>. Over a slice or an array (or a pointer to one) it is the sub-slice to the
     /// end. Over a MANY-item pointer (<c>[*]T</c> / <c>[*c]T</c>), which has no length, zig's result is the pointer advanced

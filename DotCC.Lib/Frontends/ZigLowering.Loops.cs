@@ -447,6 +447,13 @@ internal sealed partial class ZigLowering
         var t = _labeledLoops.FirstOrDefault(l => l.Label == label);
         if (t is null)
         {
+            // `break :blk;` out of a labeled block in value position yields its void value, as `break :blk {};` does.
+            if (!isContinue && _labeledBlocks.FirstOrDefault(b => b.Label == label) is { } voidBlock
+                && (voidBlock.ResultType is null || voidBlock.ResultType.Unqualified is CType.VoidType))
+            {
+                voidBlock.Meet(CType.Void);
+                return new Goto(voidBlock.EndLabel);
+            }
             var what = isContinue ? "continue" : "break";
             if (_labeledBlocks.Any(b => b.Label == label))
             {

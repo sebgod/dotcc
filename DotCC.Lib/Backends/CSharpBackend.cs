@@ -3014,7 +3014,10 @@ internal sealed partial class CSharpBackend
                             ? $"_ => {val}"
                             : $"{string.Join(" or ", a.Labels.Select(LabelPat))} => {val}";
                     });
-                    return ($"({Sub(DecayEnum(sw.Subject), PPostfix)} switch {{ {string.Join(", ", sw.Arms.Select(ArmText))} }})", PPrimary);
+                    // The `_` arm goes last wherever the source has its `else`: C# tries the arms in order, and one after `_`
+                    // is an error (CS8510). The order of the others changes nothing, since zig's prongs do not overlap.
+                    var ordered = sw.Arms.OrderBy(a => a.Labels is null);
+                    return ($"({Sub(DecayEnum(sw.Subject), PPostfix)} switch {{ {string.Join(", ", ordered.Select(ArmText))} }})", PPrimary);
                 }
             case CommaSeq cs:
                 return (string.Join(", ", cs.Items.Select(it => Sub(it, PAssign))), PComma);

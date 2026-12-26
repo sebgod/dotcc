@@ -1046,7 +1046,7 @@ internal sealed partial class ZigLowering
             if (IsLabeledValue(rhsItem))
             {
                 return LowerLabeledValue(rhsItem, target.Type,
-                    temp => new ExprStmt(new Assign(null, target, new VarRef(temp) { Type = temp.Type }) { Type = target.Type }));
+                    temp => FillFromArm(target, new VarRef(temp) { Type = temp.Type }, target.Type));
             }
             // `x = switch (y) { … blk: {…} };` / `x = if (c) blk:{…} else …;` — a value-position
             // if/switch with a statement-producing branch (Milestone Y, part 1): temp-fill against
@@ -1054,7 +1054,7 @@ internal sealed partial class ZigLowering
             if (IsValueControlFlowStmt(rhsItem))
             {
                 return LowerValueControlFlowStmt(rhsItem, target.Type,
-                    temp => new ExprStmt(new Assign(null, target, new VarRef(temp) { Type = temp.Type }) { Type = target.Type }));
+                    temp => FillFromArm(target, new VarRef(temp) { Type = temp.Type }, target.Type));
             }
             var value = LowerExprSink(rhsItem, target.Type);   // target type is the sink (`x = .member;`)
             // Storing a void value into void storage (`unit = {};`) moves no data; nor into void-as-data storage (the runtime
