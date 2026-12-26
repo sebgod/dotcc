@@ -110,102 +110,33 @@ public unsafe ref struct PrintfBuilder
         public bool Alt;             // the `#` flag (e.g. %#o forces a leading 0)
     }
 
-    /// <summary>Format a double as a C99 <c>%a</c> hex float (e.g.
-    /// <c>0x1.921fb54442d18p+1</c> for pi). The hex representation is
-    /// round-trippable (exact in both directions), which is exactly what
-    /// Lua's <c>quotefloat</c> needs for <c>%q</c>.</summary>
-    private static string FormatHexFloat(double v, bool upper, CultureInfo ci, int precision = -1)
+    /// <summary>The C99 <c>%a</c> digits of a finite <paramref name="v"/> that is not negative (e.g.
+    /// <c>0x1.921fb54442d18p+1</c> for pi), in lowercase. Without a precision they are exact, which is what
+    /// Lua's <c>quotefloat</c> needs for <c>%q</c>; a precision rounds ties to even, as glibc does.</summary>
+    private static string HexDigits(double v, int precision)
     {
-        if (double.IsNaN(v))
+        const ulong fraction = 0x000F_FFFF_FFFF_FFFF;
+        var bits = BitConverter.DoubleToUInt64Bits(v);
+        var biased = (int)((bits >> 52) & 0x7FF);
+        // The leading hex digit is the implicit bit: 0 for zero and for a subnormal, whose exponent is the least.
+        var m = (bits & fraction) | (biased == 0 ? 0 : 1UL << 52);
+        var exp = v == 0 ? 0 : biased == 0 ? -1022 : biased - 1023;
+        if (precision is >= 0 and < 13)
         {
-            // A negative NaN prints its sign, as glibc does (and as %f's does, FormatNonFinite).
-            var nan = upper ? "NAN" : "nan";
-            return double.IsNegative(v) ? "-" + nan : nan;
+            var drop = 52 - 4 * precision;
+            var kept = m >> drop;
+            var rest = m & ((1UL << drop) - 1);
+            var half = 1UL << (drop - 1);
+            if (rest > half || (rest == half && (kept & 1) != 0)) { kept++; }
+            m = kept << drop;
         }
-        if (double.IsInfinity(v))
-        {
-            var hex = upper ? "INF" : "inf";
-            return v < 0 ? "-" + hex : hex;
-        }
-        if (v == 0.0)
-        {
-            var sb0 = new System.Text.StringBuilder();
-            if (double.IsNegative(v)) { sb0.Append('-'); }
-            sb0.Append(upper ? "0X0" : "0x0");
-            if (precision > 0 || (precision < 0 && precision != 0))
-            {
-                sb0.Append('.');
-                int count = precision >= 0 ? precision : 1;
-                sb0.Append('0', count);
-            }
-            sb0.Append(upper ? "P+0" : "p+0");
-            return sb0.ToString();
-        }
-        bool neg = double.IsNegative(v);
-        if (neg) { v = -v; }
-        // Extract mantissa and exponent from the IEEE 754 representation
-        ulong bits = BitConverter.DoubleToUInt64Bits(v);
-        long biasedExp = (long)((bits >> 52) & 0x7FF);
-        ulong mantissa = bits & 0x000F_FFFF_FFFF_FFFF;
-        long exp;
-        if (biasedExp == 0)
-        {
-            exp = 1 - 1023;
-        }
-        else
-        {
-            mantissa |= 1UL << 52;
-            exp = biasedExp - 1023;
-        }
-        int firstNibble = (int)(mantissa >> 52);
-        ulong fracPart  = mantissa & 0x000F_FFFF_FFFF_FFFF;
-        // Build 13 hex fractional nibbles (52 bits / 4).
-        int[] nibbles = new int[13];
-        for (int i = 0; i < 13; i++)
-            nibbles[i] = (int)(fracPart >> (48 - i * 4)) & 0xF;
-        // If precision is specified, round to that many fractional hex digits.
-        int fullLen = 13;
-        while (fullLen > 0 && nibbles[fullLen - 1] == 0) { fullLen--; }
-        int outLen = precision >= 0 ? precision : fullLen;
-        if (outLen < 13)
-        {
-            // Round at position outLen.
-            int roundPos = outLen;
-            if (roundPos < 13 && nibbles[roundPos] >= 8)
-            {
-                // Round up: propagate carry.
-                int carry = 1;
-                for (int i = roundPos - 1; i >= 0 && carry > 0; i--)
-                {
-                    int vv = nibbles[i] + 1;
-                    nibbles[i] = vv & 0xF;
-                    carry = vv >> 4;
-                }
-                if (carry > 0)
-                {
-                    // Fraction overflowed into the integer part.
-                    firstNibble++;
-                    if (firstNibble >= 16) { firstNibble = 1; exp += 4; }
-                }
-            }
-        }
-        // Build the result string.
-        char toHex(int n) => n < 10 ? (char)('0' + n)
-            : upper ? (char)('A' + n - 10) : (char)('a' + n - 10);
-        var sb = new System.Text.StringBuilder(30);
-        if (neg) { sb.Append('-'); }
-        sb.Append(upper ? "0X" : "0x");
-        sb.Append(toHex(firstNibble));
-        if (outLen > 0)
-        {
-            sb.Append('.');
-            for (int i = 0; i < outLen; i++)
-                sb.Append(toHex(nibbles[i]));
-        }
-        sb.Append(upper ? 'P' : 'p');
-        sb.Append(exp >= 0 ? "+" : "");
-        sb.Append(exp.ToString(ci));
-        return sb.ToString();
+        var ci = CultureInfo.InvariantCulture;
+        var digits = (m & fraction).ToString("x13", ci);
+        if (precision < 0) { digits = digits.TrimEnd('0'); }
+        else if (precision < 13) { digits = digits[..precision]; }
+        else { digits = digits.PadRight(precision, '0'); }
+        var point = digits.Length > 0 ? "." : "";
+        return "0x" + (m >> 52).ToString("x", ci) + point + digits + (exp >= 0 ? "p+" : "p") + exp.ToString(ci);
     }
 
     /// <summary>One recorded argument's value as a 64-bit integer: an integer's bits, a pointer's address, a floating
@@ -307,58 +238,95 @@ public unsafe ref struct PrintfBuilder
         return new string(buf[i..]);
     }
 
-    /// <summary>The floating conversions. The argument's type, not the <c>L</c> modifier, picks the precision: a
-    /// <c>_Float128</c> formats at full quad precision through its own correctly rounded decimal conversion.</summary>
+    /// <summary>The floating conversions, <c>f e g a</c> and their capital forms (C11 7.21.6.1). The argument's type,
+    /// not the <c>L</c> modifier, picks the precision: a <c>_Float128</c> takes its digits from its own correctly
+    /// rounded decimal conversion. The digits are those of the magnitude, and the sign (the value's sign bit), the
+    /// flags and the field are laid out here, the same for every one of them.</summary>
     private void FormatFloating(in Rec r, Spec spec)
     {
-        var ci = CultureInfo.InvariantCulture;
-        string s;
-        bool finite;
-        if (r.Kind == 'F')
+        double v = 0;
+        Float128 q = default;
+        var quad = r.Kind == 'F';
+        bool negative, finite, nan;
+        if (quad)
         {
-            var q = Quad(r);
-            var prec = spec.Precision >= 0 ? spec.Precision : 6;
-            var nonNeg = !Float128.IsNegative(q) && !Float128.IsNaN(q);
-            s = spec.Conv switch
-            {
-                (byte)'e' => q.ToScientificString(prec, upper: false),
-                (byte)'E' => q.ToScientificString(prec, upper: true),
-                (byte)'g' => q.ToGeneralString(prec, upper: false),
-                (byte)'G' => q.ToGeneralString(prec, upper: true),
-                (byte)'F' => q.ToFixedString(prec).ToUpperInvariant(), // INF/NAN
-                _ => q.ToFixedString(prec),                            // 'f' and fallback
-            };
-            if (spec.Plus && nonNeg) { s = "+" + s; }
-            else if (spec.Space && nonNeg) { s = " " + s; }
-            finite = true;
+            q = Quad(r);
+            negative = Float128.IsNegative(q);
+            finite = Float128.IsFinite(q);
+            nan = Float128.IsNaN(q);
+            q = Float128.Abs(q);
         }
         else
         {
-            var v = r.Kind switch
+            v = r.Kind switch
             {
                 'd' => BitConverter.Int64BitsToDouble(r.A),
                 'v' => BitConverter.Int64BitsToDouble(r.B),
                 'H' => (double)new System.Int128(unchecked((ulong)r.B), unchecked((ulong)r.A)),
                 _ => (double)r.A,
             };
+            negative = double.IsNegative(v);
             finite = double.IsFinite(v);
-            if (spec.Conv is (byte)'a' or (byte)'A')
-            {
-                s = FormatHexFloat(v, upper: spec.Conv == (byte)'A', ci, spec.Precision);
-                if (spec.Plus && !double.IsNegative(v)) { s = "+" + s; }
-                else if (spec.Space && !double.IsNegative(v)) { s = " " + s; }
-            }
-            else
-            {
-                s = FormatFloat(v, spec, ci);
-            }
+            nan = double.IsNaN(v);
+            v = System.Math.Abs(v);
         }
+        // A _Float128 has no hex form here: %La of one prints as %Lf does.
+        var hex = !quad && spec.Conv is (byte)'a' or (byte)'A';
+        var body = !finite ? (nan ? "nan" : "inf")
+            : hex ? HexDigits(v, spec.Precision)
+            : DecimalDigits(v, q, quad, spec);
+        // `#` keeps the point, before the exponent.
+        if (finite && spec.Alt && !body.Contains('.'))
+        {
+            var exponent = body.IndexOf(hex ? 'p' : 'e');
+            body = body.Insert(exponent < 0 ? body.Length : exponent, ".");
+        }
+        if (spec.Conv is (byte)'F' or (byte)'E' or (byte)'G' or (byte)'A') { body = body.ToUpperInvariant(); }
+        var sign = negative ? "-" : spec.Plus ? "+" : spec.Space ? " " : "";
         // Zeros go after the sign (and %a's 0x); an infinity or NaN is padded with spaces, the 0 flag
         // notwithstanding, as glibc does.
-        var head = s.Length > 0 && s[0] is '-' or '+' or ' ' ? 1 : 0;
-        if (finite && spec.Conv is (byte)'a' or (byte)'A') { head += 2; }
         if (!finite) { spec.Zero = false; }
-        Field(s, head, spec);
+        Field(sign + body, sign.Length + (finite && hex ? 2 : 0), spec);
+    }
+
+    /// <summary>The <c>%f %e %g</c> digits of a finite magnitude, <paramref name="q"/> under
+    /// <paramref name="quad"/> and else <paramref name="v"/>, in lowercase.</summary>
+    private static string DecimalDigits(double v, in Float128 q, bool quad, Spec spec)
+    {
+        var precision = spec.Precision >= 0 ? spec.Precision : 6;
+        switch (spec.Conv)
+        {
+            case (byte)'e': case (byte)'E':
+                return ExponentDigits(v, q, quad, precision);
+            case (byte)'g': case (byte)'G':
+                // C11 7.21.6.1p8: P significant digits, in the %f style when the exponent X that the %e style
+                // would have, after rounding, is at least -4 and below P. Trailing zeros go unless `#`.
+                var p = precision == 0 ? 1 : precision;
+                var s = ExponentDigits(v, q, quad, p - 1);
+                var x = int.Parse(s.AsSpan(s.IndexOf('e') + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+                if (x >= -4 && x < p) { s = FixedDigits(v, q, quad, p - 1 - x); }
+                return spec.Alt ? s : Float128.StripTrailingZeros(s, upper: false);
+            default:
+                return FixedDigits(v, q, quad, precision);
+        }
+    }
+
+    /// <summary>A finite magnitude with <paramref name="precision"/> digits after the point (<c>%f</c>).</summary>
+    private static string FixedDigits(double v, in Float128 q, bool quad, int precision)
+        => quad ? q.ToFixedString(precision)
+            : v.ToString("F" + precision.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+
+    /// <summary>A finite magnitude in the exponent style with <paramref name="precision"/> digits after the point
+    /// (<c>%e</c>): the exponent has at least two digits, where .NET writes three.</summary>
+    private static string ExponentDigits(double v, in Float128 q, bool quad, int precision)
+    {
+        if (quad) { return q.ToScientificString(precision, upper: false); }
+        var ci = CultureInfo.InvariantCulture;
+        var s = v.ToString("e" + precision.ToString(ci), ci);
+        var sign = s.IndexOf('e') + 1;
+        var digits = sign + 1;
+        while (s.Length - digits > 2 && s[digits] == '0') { digits++; }
+        return string.Concat(s.AsSpan(0, sign + 1), s.AsSpan(digits));
     }
 
     /// <summary><c>%s</c> and <c>%ls</c>: a C string, a wide string or a zig byte slice. The precision is the most
@@ -702,43 +670,6 @@ public unsafe ref struct PrintfBuilder
         }
         return n;
     }
-
-    private static string FormatFloat(double v, Spec spec, CultureInfo ci)
-    {
-        if (!double.IsFinite(v)) { return FormatNonFinite(v, spec); }
-        var prec = spec.Precision >= 0 ? spec.Precision : 6;
-        string s = spec.Conv switch
-        {
-            (byte)'e' => v.ToString("e" + prec.ToString(ci), ci),
-            (byte)'E' => v.ToString("E" + prec.ToString(ci), ci),
-            (byte)'g' => spec.Precision >= 0
-                ? v.ToString("g" + prec.ToString(ci), ci)
-                : v.ToString("g", ci),
-            (byte)'G' => spec.Precision >= 0
-                ? v.ToString("G" + prec.ToString(ci), ci)
-                : v.ToString("G", ci),
-            _ => v.ToString("F" + prec.ToString(ci), ci),
-        };
-        // '#' flag for floats: force a decimal point even when precision is 0
-        // (e.g. %#.0f with value 100 → "100.")
-        if (spec.Alt && !s.Contains('.')) { s += "."; }
-        if (spec.Plus && v >= 0) { s = "+" + s; }
-        else if (spec.Space && v >= 0) { s = " " + s; }
-        return s;
-    }
-
-    /// <summary>An infinity or NaN as C prints it under <c>%f %e %g</c> and their uppercase forms
-    /// (C11 7.21.6.1p8): <c>inf</c> / <c>nan</c>, <c>INF</c> / <c>NAN</c> for <c>F E G</c>, the
-    /// precision ignored, a <c>-</c> when the sign bit is set (a negative NaN's too, as glibc
-    /// prints it), else <c>+</c> or a space by the flags.</summary>
-    private static string FormatNonFinite(double v, Spec spec)
-    {
-        var upper = spec.Conv is (byte)'F' or (byte)'E' or (byte)'G';
-        var body = double.IsNaN(v) ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
-        return double.IsNegative(v) ? "-" + body : spec.Plus ? "+" + body : spec.Space ? " " + body : body;
-    }
-
-
 
     /// <summary>Write the format's next UTF-8 code point as text and step past it (a sequence the format cuts short
     /// is written as far as it goes).</summary>

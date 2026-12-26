@@ -191,4 +191,87 @@ public sealed unsafe class LibcPrintfTests
                 .ShouldBe("[hi] [wide] [B] [2.5]");
         }
     }
+
+    // ---- the float conversions (GH #275) --------------------------------
+
+    /// <summary>Both routes to the formatter must give <paramref name="expected"/> for doubles.</summary>
+    private static void Floats(string fmt, string expected, params double[] values)
+    {
+        Sn(fmt, b => { foreach (var v in values) { b = b.Arg(v); } return b; }).ShouldBe(expected);
+        Vs(fmt, Array.ConvertAll(values, v => (VaArg)v)).ShouldBe(expected);
+    }
+
+    [Fact]
+    public void G_has_precision_6_and_picks_the_style_from_the_rounded_exponent()
+    {
+        Floats("[%g] [%g] [%g] [%.3g] [%g] [%e] [%f]",
+            "[0.333333] [1.23457e+06] [0.3] [0.333] [100] [3.333333e-01] [0.333333]",
+            1.0 / 3, 1234567.0, 0.1 + 0.2, 1.0 / 3, 100.0, 1.0 / 3, 1.0 / 3);
+        Floats("[%g] [%g] [%g] [%g]", "[999999] [1e+06] [100000] [1e+06]", 999999.4, 999999.5, 100000.0, 1000000.0);
+        Floats("[%g] [%g] [%g] [%g]", "[0.0001] [1e-05] [0.0001] [1e+100]", 0.0001, 0.00001, 0.00009999995, 1e100);
+        Floats("[%g] [%g] [%G] [%G]", "[0] [-0] [1E-10] [2.5E+20]", 0.0, -0.0, 1e-10, 2.5e20);
+        Floats("[%.0g] [%.0g] [%.1g] [%.10g]", "[2] [0] [1e+01] [0.1]", 2.5, 0.0, 9.6, 0.1);
+    }
+
+    [Fact]
+    public void E_has_at_least_two_exponent_digits()
+    {
+        Floats("[%e] [%E] [%e] [%e]", "[3.333333e-01] [1.234568E+04] [0.000000e+00] [-0.000000e+00]",
+            1.0 / 3, 12345.678, 0.0, -0.0);
+        Floats("[%e] [%e] [%.0e] [%E]", "[1.000000e+100] [1.000000e-100] [2e+00] [4.940656E-324]",
+            1e100, 1e-100, 2.5, double.Epsilon);
+    }
+
+    [Fact]
+    public void The_alternate_form_keeps_the_point_and_the_zeros_of_g()
+    {
+        Floats("[%#.0e] [%#.0f] [%#e] [%#.0E]", "[3.e+00] [3.] [1.000000e+00] [-3.E+00]", 3.0, 3.0, 1.0, -3.0);
+        Floats("[%#g] [%#.3g] [%#g] [%#.0g]", "[1.00000] [100.] [1.00000e+06] [3.]", 1.0, 100.0, 1e6, 3.0);
+    }
+
+    [Fact]
+    public void Plus_and_space_follow_the_sign_bit()
+    {
+        Floats("[%+f] [% f] [%+e] [%+g]", "[-0.000000] [-0.000000] [-0.000000e+00] [-0]", -0.0, -0.0, -0.0, -0.0);
+        Floats("[%+.1f] [% f]", "[-0.0] [ 0.000000]", -0.04, 0.0);
+    }
+
+    [Fact]
+    public void The_zero_flag_stays_with_a_precision_and_pads_infinity_with_spaces()
+    {
+        Floats("[%010.2f] [%+010.2f] [%012.3e] [%010g]", "[-000001.50] [+000001.50] [-001.500e+00] [-0000001.5]",
+            -1.5, 1.5, -1.5, -1.5);
+        Floats("[%010f] [%+010.3e] [%-010g|] [%010.2G]", "[       inf] [      -inf] [inf       |] [      -INF]",
+            double.PositiveInfinity, double.NegativeInfinity, double.PositiveInfinity, double.NegativeInfinity);
+    }
+
+    [Fact]
+    public void Hex_floats_round_ties_to_even_and_zero_has_no_point()
+    {
+        Floats("[%a] [%A] [%.2a] [%a]", "[0x0p+0] [-0X0P+0] [0x0.00p+0] [0x1p+0]", 0.0, -0.0, 0.0, 1.0);
+        Floats("[%.0a] [%.0a] [%.0a] [%.1a] [%.1a]", "[0x2p+0] [0x1p+1] [0x1p+0] [0x1.0p+0] [0x1.2p+0]",
+            1.5, 2.5, 1.25, 1.03125, 1.09375);
+        Floats("[%.1a] [%.1a] [%.15a]", "[0x2.0p+0] [0x1.1p+0] [0x1.800000000000000p+0]",
+            1.96875, 1.031494140625, 1.5);
+        Floats("[%a] [%.3a]", "[0x0.0000000000001p-1022] [0x0.800p-1022]", double.Epsilon, BitConverter.Int64BitsToDouble(0x0008_0000_0000_0000));
+        Floats("[%#a] [%#.0a] [%+a] [% a]", "[0x1.p+0] [0x0.p+0] [+0x1.8p+0] [ 0x1.8p+0]", 1.0, 0.0, 1.5, 1.5);
+        Floats("[%012a] [%+012.2A] [%-12a|] [%010a]", "[0x00001.8p+0] [+0X001.80P+0] [-0x1p+0     |] [      -inf]",
+            1.5, 1.5, -1.0, double.NegativeInfinity);
+    }
+
+    [Fact]
+    public void A_Float128_is_laid_out_as_a_double_is()
+    {
+        var third = (Float128)1 / 3;
+        Sn("[%Lg] [%Le] [%Lg] [%Lg]", b => b.Arg(third).Arg(third).Arg((Float128)1234567).Arg((Float128)999999.5))
+            .ShouldBe("[0.333333] [3.333333e-01] [1.23457e+06] [1e+06]");
+        Sn("[%#Lg] [%#.0Le] [%#.0Lf]", b => b.Arg((Float128)1).Arg((Float128)3).Arg((Float128)3))
+            .ShouldBe("[1.00000] [3.e+00] [3.]");
+        Sn("[%+Lf] [%Le] [%+Lg] [%.0Lf]",
+            b => b.Arg(Float128.NegativeZero).Arg(Float128.NegativeZero).Arg(Float128.NegativeZero).Arg((Float128)(-0.25)))
+            .ShouldBe("[-0.000000] [-0.000000e+00] [-0] [-0]");
+        Sn("[%012.3Lf] [%+012.3Le] [%010Lf] [%+LG]",
+            b => b.Arg((Float128)(-1.5)).Arg((Float128)1.5).Arg(Float128.NegativeInfinity).Arg(Float128.PositiveInfinity))
+            .ShouldBe("[-0000001.500] [+001.500e+00] [      -inf] [+INF]");
+    }
 }

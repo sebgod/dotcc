@@ -1440,7 +1440,9 @@ public readonly struct Float128 : IEquatable<Float128>, IComparable<Float128>,
         return StripTrailingZeros(s, upper);
     }
 
-    private static string StripTrailingZeros(string s, bool upper)
+    /// <summary>Drop the zeros that end a number's fraction, and a point left bare, keeping any exponent
+    /// (<c>%g</c> without <c>#</c>).</summary>
+    internal static string StripTrailingZeros(string s, bool upper)
     {
         int e = s.IndexOf(upper ? 'E' : 'e');
         string mant = e < 0 ? s : s[..e];
