@@ -563,6 +563,169 @@ public static class ZigUnreachableValuePrograms
                 return 42;
             }
             """),
+        ("unreachable_value_sentinel_undefined", """
+            const H = struct { t: [3:7]u8, b: u8 };
+            const D = struct { t: [3:7]u8 = undefined, b: u8 = 9 };
+            var g: H = .{ .t = undefined, .b = 9 };
+            var gd: D = .{};
+            fn blank() [3:7]u8 { return undefined; }
+            fn sum(v: [3:7]u8, w: [3]u8, k: u8) u8 {
+                var x = v;
+                var y = w;
+                x[0] = k;
+                y[0] = k;
+                return x[0] + y[0];
+            }
+            pub fn main() u8 {
+                var end: usize = 3;
+                _ = &end;
+                var h = H{ .t = undefined, .b = 9 };
+                var d: D = .{};
+                if (h.b != 9 or d.b != 9 or g.b != 9 or gd.b != 9) return 1;
+                h.t = .{ 1, 2, 3 };
+                d.t = h.t;
+                g.t = h.t;
+                gd.t = d.t;
+                if (h.t[end] != 7 or d.t[end] != 7 or g.t[end] != 7 or gd.t[end] != 7 or gd.t[2] != 3) return 2;
+                h.t = undefined;
+                h.t = .{ 4, 5, 6 };
+                if (h.b != 9 or h.t[1] != 5 or h.t[end] != 7) return 3;
+                var r = blank();
+                r = h.t;
+                var rows: [2][3:7]u8 = .{ undefined, .{ 1, 2, 3 } };
+                rows[0] = r;
+                if (rows[0][0] != 4 or rows[0][end] != 7 or rows[1][end] != 7) return 4;
+                return sum(undefined, undefined, 21);
+            }
+            """),
+        ("unreachable_value_sentinel_zeroes", """
+            const std = @import("std");
+            const H = struct { t: [2:7]u8, b: u8 };
+            const N = struct { h: H, r: [2][2:7]u8, p: [2]u8 };
+            pub fn main() u8 {
+                var end: usize = 2;
+                _ = &end;
+                var rows = std.mem.zeroes([2][2:7]u8);
+                _ = &rows;
+                if (rows[0][end] != 7 or rows[1][end] != 7 or rows[1][0] != 0) return 1;
+                var one = std.mem.zeroes([2:7]u8);
+                _ = &one;
+                if (one[end] != 7 or one[1] != 0) return 2;
+                var n = std.mem.zeroes(N);
+                _ = &n;
+                if (n.h.t[end] != 7 or n.h.t[0] != 0 or n.h.b != 0 or n.r[1][end] != 7 or n.p[1] != 0) return 3;
+                var many = std.mem.zeroes([2]H);
+                _ = &many;
+                if (many[1].t[end] != 7 or many[1].b != 0) return 4;
+                return 42;
+            }
+            """),
+        ("unreachable_value_sentinel_enum", """
+            const Color = enum { none, red, green };
+            const H = struct { t: [2:.none]Color, u: [2:stop]Color = .{ .red, .none }, b: u8 };
+            const stop: Color = .green;
+            var g: [2:.green]Color = .{ .red, .none };
+            var blank: [2:.green]Color = undefined;
+            fn first(v: [2:.none]Color) Color { return v[0]; }
+            fn make() [2:.none]Color { return .{ .red, .green }; }
+            fn makeGreen() [2:stop]Color { return .{ .red, .none }; }
+            fn count(p: [*:.none]const Color) u8 {
+                var n: u8 = 0;
+                while (p[n] != .none) n += 1;
+                return n;
+            }
+            pub fn main() u8 {
+                var end: usize = 2;
+                _ = &end;
+                const h: H = .{ .t = .{ .red, .green }, .b = 9 };
+                if (h.t[end] != .none or h.t[1] != .green or h.u[end] != .green or h.b != 9) return 1;
+                const m = make();
+                const n = makeGreen();
+                if (m[end] != .none or n[end] != .green or first(m) != .red) return 2;
+                blank = n;
+                if (g[end] != .green or blank[end] != .green or blank[0] != .red) return 3;
+                const s: [:.none]const Color = &m;
+                if (count(&m) != 2 or s.len != 2 or s[end] != .none) return 4;
+                if (@TypeOf(n) != [2:.green]Color or @TypeOf(n) == [2:.none]Color or @TypeOf(n) == [2]Color) return 5;
+                const rows: [2][1:stop]Color = .{ .{.red}, .{.none} };
+                if (rows[0][end - 1] != .green or rows[1][0] != .none or rows[1][end - 1] != stop) return 6;
+                return 42;
+            }
+            """),
+        ("unreachable_value_sentinel_elements", """
+            const H = struct {
+                b: [2:true]bool = .{ false, false },
+                f: [2:1.5]f32 = .{ 2, 3 },
+                w: [2:1]f64 = .{ 2, 3 },
+                i: [2:-1]i8 = .{ 1, 2 },
+                u: [2:0xffff_ffff_ffff_ffff]u64 = .{ 1, 2 },
+                p: [2:null]?*const u8 = .{ &five, null },
+                o: [2:null]?u8 = .{ 1, 2 },
+                z: [2:0]?u8 = .{ 1, null },
+            };
+            const five: u8 = 5;
+            var g: H = .{};
+            fn halves() [2:1.5]f32 { return .{ 2, 3 }; }
+            fn first(v: [2:1.5]f32) f32 { return v[0]; }
+            fn none() [2:null]?u8 { return .{ 1, 2 }; }
+            fn twice(p: *const u8) [2:null]?*const u8 { return .{ p, p }; }
+            fn check(h: H, end: usize) u8 {
+                if (!h.b[end] or h.b[0] or h.f[end] != 1.5 or h.w[end] != 1 or h.i[end] != -1) return 1;
+                if (h.u[end] != 0xffff_ffff_ffff_ffff or h.p[end] != null or h.p[0].?.* != 5) return 2;
+                if (h.o[end] != null or h.o[1].? != 2 or h.z[end] == null or h.z[end].? != 0 or h.z[1] != null) return 3;
+                return 0;
+            }
+            pub fn main() u8 {
+                var end: usize = 2;
+                _ = &end;
+                const h: H = .{};
+                if (check(h, end) != 0) return check(h, end);
+                if (check(g, end) != 0) return 10 + check(g, end);
+                const f = halves();
+                if (f[end] != 1.5 or first(f) != 2 or none()[end] != null) return 4;
+                const t = twice(&five);
+                if (t[1].?.* != 5 or t[end] != null) return 6;
+                if (@TypeOf(f) == [2:2.5]f32 or @TypeOf(h.w) != [2:1.0]f64) return 5;
+                return 42;
+            }
+            """),
+        ("unreachable_value_sentinel_join", """
+            const x: [2:0]u8 = "ab".*;
+            const y: [2:0]u8 = "cd".*;
+            const z = x ++ y;
+            const s: [2:7]u8 = .{ 1, 2 };
+            const H = struct { t: [4:0]u8 = z, u: [4]u8 = x ++ y, b: u8 };
+            var g: H = .{ .t = x ++ y, .b = 9 };
+            var gt: [4:0]u8 = x ++ y;
+            fn last(v: [4:0]u8) u8 { return v[3]; }
+            fn lastPlain(v: [4]u8) u8 { return v[3]; }
+            fn make() [4:0]u8 { return x ++ y; }
+            fn ends(v: [4:7]u8, end: usize) u8 { return v[3] + v[end]; }
+            pub fn main() u8 {
+                var end: usize = 4;
+                _ = &end;
+                const h: H = .{ .t = x ++ y, .b = 9 };
+                if (last(x ++ y) != 'd' or lastPlain(x ++ y) != 'd' or last(z) != 'd' or h.t[3] != 'd' or h.t[end] != 0 or h.b != 9) return 1;
+                if (g.t[3] != 'd' or g.t[end] != 0 or g.b != 9 or g.u[2] != 'c' or make()[end] != 0) return 2;
+                var l: [4:0]u8 = x ++ y;
+                var i = x ++ y;
+                gt[0] = 'q';
+                l[0] = 'q';
+                i[0] = 'q';
+                if (l[1] != 'b' or l[end] != 0 or i[end] != 0 or z[0] != 'a' or make()[0] != 'a' or gt[1] != 'b') return 3;
+                if (@TypeOf(i) != [4:0]u8 or @sizeOf(@TypeOf(z)) != 5 or @sizeOf(@TypeOf(x ++ y)) != 5) return 4;
+                var a: [2:0]u8 = x;
+                var b: [2]u8 = .{ 5, 6 };
+                a[0] = 4;
+                b[0] = 5;
+                const j = a ++ b;
+                if (@TypeOf(j) != [4:0]u8 or j[0] != 4 or j[3] != 6 or j[end] != 0) return 5;
+                const rows: [2][4:0]u8 = .{ x ++ y, z };
+                if (rows[0][3] != 'd' or rows[1][0] != 'a' or rows[1][end] != 0) return 7;
+                if (ends(s ++ s, end) != 9 or @TypeOf(s ++ x) != [4]u8 or @TypeOf(s ++ b) != [4:7]u8) return 6;
+                return 42;
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows.</summary>

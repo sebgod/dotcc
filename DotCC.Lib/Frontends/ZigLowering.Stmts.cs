@@ -1037,8 +1037,8 @@ internal sealed partial class ZigLowering
             if (target.Type.Unqualified is CType.Array { Count: not null } assignArr
                 && target is VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref })
             {
+                if (rhsItem.Content is Zig.UndefinedLit) { return new Seq(new List<CStmt>()); }
                 var assigned = LowerExprSink(rhsItem, assignArr);
-                if (assigned is DefaultLit) { return new Seq(new List<CStmt>()); }
                 return new ExprStmt(ArrayElementCopy(target, assigned, assignArr));
             }
             // `x = blk: { … break :blk v; };` — a labeled value-block assignment (Milestone L,

@@ -2681,7 +2681,10 @@ internal sealed partial class CSharpBackend
             case ArrayByValReturn abr:
             {
                 var elem = Cs(abr.Element.Unqualified);
-                return ($"ZigAlloc.CopyArrayResult<{elem}>({Expr(abr.Source)}, {abr.Count})", PPostfix);
+                // Pointers are copied as the words they are, since C# takes no pointer type argument (CS0306).
+                return IsPointerType(abr.Element)
+                    ? ($"({elem}*)ZigAlloc.CopyArrayResult<nint>((nint*){Sub(abr.Source, PUnary)}, {abr.Count})", PUnary)
+                    : ($"ZigAlloc.CopyArrayResult<{elem}>({Expr(abr.Source)}, {abr.Count})", PPostfix);
             }
             // An array of pointers the runtime has no slice of (function pointers, `*anyopaque`, a pointer to a pointer; C#
             // takes none as a type argument, CS0306) is copied as the pointer-sized words it is.

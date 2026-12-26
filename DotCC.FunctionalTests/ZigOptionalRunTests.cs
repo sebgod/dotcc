@@ -54,6 +54,26 @@ public class ZigOptionalRunTests
         Run(source).exit.ShouldBe(42);
     }
 
+    // Not an oracle row: `**` is in zig 0.16.0, but later versions of zig have removed it.
+    [Fact]
+    public void An_array_of_text_repeated_is_an_array_with_its_sentinel()
+        => Run("""
+            const x: [2:0]u8 = "ab".*;
+            const H = struct { t: [4:0]u8, u: [4]u8, b: u8 };
+            fn last(v: [4:0]u8) u8 { return v[3]; }
+            fn plain(v: [4]u8) u8 { return v[3]; }
+            pub fn main() u8 {
+                if (last(x ** 2) != 'b' or last("ab".* ** 2) != 'b' or plain(x ** 2) != 'b') return 1;
+                const h = H{ .t = x ** 2, .u = x ** 2, .b = 9 };
+                var i = x ** 2;
+                i[0] = 'q';
+                var end: usize = 4;
+                _ = &end;
+                if (h.t[end] != 0 or h.t[2] != 'a' or h.u[3] != 'b' or h.b != 9 or i[1] != 'b' or i[end] != 0) return 2;
+                return 42;
+            }
+            """).exit.ShouldBe(42);
+
     [Fact]
     public void Orelse_unreachable_over_null_throws()
     {

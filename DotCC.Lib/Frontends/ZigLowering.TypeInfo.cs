@@ -156,7 +156,7 @@ internal sealed partial class ZigLowering
                                        t.Unqualified is CType.Pointer ? PointerSizeOfTypeArg(args[0]) : null,
                                        t.Unqualified switch
                                        {
-                                           CType.Array { Sentinel: var last } => new ZigSentinel(last is not null, last?.Value),
+                                           CType.Array { Sentinel: var last } => new ZigSentinel(last),
                                            CType.Pointer or CType.Slice => SentinelOfTypeArg(args[0]),
                                            _ => null,
                                        });
@@ -659,11 +659,11 @@ internal sealed partial class ZigLowering
                     $"zig `@typeInfo({typeInfo.Type.Describe()}).{typeInfo.Tag}.sentinel()`: dotcc erases a sentinel in the "
                     + "lowered type, and nothing that spelled this one is in reach (a type argument, a type alias or a struct "
                     + "field spelled `[:0]T` or `[]T` carries it)");
-            case { HasSentinel: false }:
+            case { End: null }:
                 info = (false, 0, element.Unqualified);
                 return true;
-            case { Value: long sentinel }:
-                info = (true, sentinel, element.Unqualified);
+            case { End.Value: { } sentinel } when sentinel >= long.MinValue && sentinel <= long.MaxValue:
+                info = (true, (long)sentinel, element.Unqualified);
                 return true;
             default:
                 throw new IrUnsupportedException(

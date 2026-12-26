@@ -88,11 +88,22 @@ internal sealed partial class ZigLowering
 
     /// <summary>The slice type <c>[:s]T</c> over <paramref name="element"/>, its sentinel spelled by <paramref name="sentinelExpr"/>.</summary>
     private CType.Slice SentinelSlice(CType element, Item sentinelExpr)
-        => new(element) { Sentinel = new(SpelledSentinel(sentinelExpr).Value) };
+        => new(element) { Sentinel = SentinelValue(sentinelExpr, element) ?? new(null) };
+
+    /// <summary>The array type <c>[N:s]T</c>, whose storage holds the sentinel, so its value must be known.</summary>
+    private CType.Array SentinelArray(CType element, Item sizeExpr, Item sentinelExpr)
+    {
+        var size = ConstEvalArraySize(sizeExpr);
+        return new(element, size)
+        {
+            Sentinel = SentinelValue(sentinelExpr, element) ?? throw new IrUnsupportedException(
+                $"zig `[{size}:s]T` of {element.Describe()}: the sentinel must be a compile-time number, enum member, bool or `null`"),
+        };
+    }
 
     /// <summary>A slice cut with an explicit sentinel (<c>buf[0..n :0]</c>) as the <c>[:s]T</c> it is.</summary>
     private CExpr Terminated(CExpr slice, Item sentinelExpr) => slice.Type.Unqualified is CType.Slice type
-        ? slice with { Type = type with { Sentinel = new(SpelledSentinel(sentinelExpr).Value) } }
+        ? slice with { Type = type with { Sentinel = SentinelValue(sentinelExpr, type.Element) ?? new(null) } }
         : slice;
 
     /// <summary>The type of a value that is one of several (an <c>if</c>'s or a <c>switch</c>'s arms, <c>orelse</c>,
@@ -132,34 +143,88 @@ internal sealed partial class ZigLowering
         ? new Call("ZigAlloc.AbsorbSentinel", new List<CExpr> { slice }) { Type = type with { Sentinel = null } }
         : slice;
 
-    /// <summary>The value in an array's sentinel slot.</summary>
-    private static CExpr SentinelLiteral(CType.Array array)
+    /// <summary>The value in the slot of <paramref name="sentinel"/>, at the array's element type.</summary>
+    private static CExpr SentinelLiteral(CType.SliceSentinel sentinel, CType elementType)
     {
-        // The only sentinel of a pointer that is no integer is `null` (`[N:null]?[*:0]const u8`, an argv).
-        if (array is { Sentinel.Value: null, Element: var element } && IsNullablePointer(element)) { return new DefaultLit { Type = element }; }
-        if (array.Sentinel is not { Value: { } value })
+        var element = elementType.Unqualified;
+        var payload = element is CType.Optional { Inner: var inner } ? inner.Unqualified : element;
+        if (sentinel.Fraction is { } fraction)
         {
-            throw new IrUnsupportedException(
-                $"zig `{array.Describe()}`: a `[N:s]T` sentinel array requires a compile-time integer sentinel");
+            return new LitFloat(fraction.ToString("R", System.Globalization.CultureInfo.InvariantCulture)) { Type = payload };
         }
+        // The only other sentinel that is no number is `null` (`[N:null]?[*:0]const u8`, an argv).
+        if (sentinel.Value is not { } value) { return new DefaultLit { Type = element }; }
+        if (payload == CType.Bool) { return new LitBool(value != 0) { Type = payload }; }
         // An `int` literal, not an element-typed one: it renders bare (`5`), which C#'s constant conversion takes into any
-        // element type, where `5u` would not go into a byte.
-        return new LitInt(value.ToString(System.Globalization.CultureInfo.InvariantCulture), value) { Type = CType.Int };
+        // number type, where `5u` would not go into a byte.
+        var number = new LitInt(value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            value >= long.MinValue && value <= long.MaxValue ? (long)value : null) { Type = CType.Int };
+        return payload is CType.Enum || !ReferenceEquals(payload, element) ? new Cast(payload, number) { Type = payload } : number;
     }
 
-    /// <summary>Is the slot of <paramref name="array"/>'s sentinel right in storage that is all zeros? So it is without one.</summary>
-    private static bool IsZeroTerminated(CType.Array array) => array.Sentinel is null || SentinelLiteral(array) is not LitInt { Value: not 0 };
+    /// <summary>Is the slot of <paramref name="array"/>'s sentinel right in storage that is all zeros? So it is without one.
+    /// The zero of an optional is <c>null</c>, not a zero payload.</summary>
+    private static bool IsZeroTerminated(CType.Array array) => array.Sentinel switch
+    {
+        null => true,
+        { Value: { } value } => value == 0 && array.Element.Unqualified is not CType.Optional,
+        var sentinel => sentinel.Fraction is null,
+    };
 
     /// <summary>The elements an array literal of type <paramref name="type"/> stores: <paramref name="elems"/>, then the
     /// sentinel of a <c>[N:s]T</c>.</summary>
     private static IReadOnlyList<CExpr> Terminated(CType.Array type, IReadOnlyList<CExpr> elems)
-        => type.Sentinel is null ? elems : [.. elems, SentinelLiteral(type)];
+        => type.Sentinel is not { } sentinel ? elems : [.. elems, SentinelLiteral(sentinel, type.Element)];
+
+    /// <summary>The most elements an array of zeros is written out with.</summary>
+    private const int MaxZeroElements = 4096;
+
+    /// <summary>What an array of zeros stores: a zero for each innermost element, and each sentinel in its slot, which only the
+    /// rows of a multi-dimensional array may have.</summary>
+    private List<CExpr> ZeroElements(CType.Array array)
+    {
+        var count = array.Count ?? throw new IrUnsupportedException($"zig `{array.Describe()}`: an array of zeros needs a comptime-known length");
+        return array.Element.Unqualified is CType.Array row
+            ? Enumerable.Repeat(ZeroElements(row), count).SelectMany(cells => cells).ToList()
+            : [.. Terminated(array, Enumerable.Repeat(ZeroOf(array.Element), count).ToList())];
+    }
+
+    /// <summary>The all-zero value of <paramref name="type"/>: C#'s <c>default</c>, except that a struct's arrays keep their
+    /// sentinels.</summary>
+    private CExpr ZeroOf(CType type)
+    {
+        if (type.Unqualified is not CType.Named named || _ir.StructIsUnion.GetValueOrDefault(named.Name) || _ir.StructFieldsOf(named.Name) is not { } fields)
+        {
+            return new DefaultLit { Type = type };
+        }
+        var members = new List<FieldInit>();
+        foreach (var field in fields)
+        {
+            if (field.Type.Unqualified is CType.Array array && !IsZeroStorage(array))
+            {
+                members.Add(new FieldInit(field.Name, field.Type, new ArrayValue(array.FlatElement, ZeroElements(array)) { Type = field.Type }));
+            }
+            else if (ZeroOf(field.Type) is StructInit part) { members.Add(new FieldInit(field.Name, field.Type, part)); }
+        }
+        return members.Count == 0 ? new DefaultLit { Type = type } : new StructInit(members) { Type = named };
+    }
+
+    /// <summary>Is storage that is all zeros an <paramref name="array"/> of zeros, the sentinels in it included?</summary>
+    private bool IsZeroStorage(CType.Array array) => array.Element.Unqualified is CType.Array row
+        ? IsZeroStorage(row)
+        : IsZeroTerminated(array) && ZeroOf(array.Element) is DefaultLit;
+
+    /// <summary>The sentinel of <c>a ++ b</c>: the one both have, or the one that only one of them has.</summary>
+    private static CType.SliceSentinel? JoinedSentinel(CType.Array a, CType.Array b)
+        => a.Sentinel is null ? b.Sentinel : b.Sentinel is null || a.Sentinel == b.Sentinel ? a.Sentinel : null;
 
     /// <summary>The value <paramref name="value"/> at the array type <paramref name="sink"/>: one with the sentinel
     /// <paramref name="sink"/> has, or no matter which when that has none. An array literal takes the sink's sentinel for its
     /// own. Of any other value it is an error, as in zig, which coerces no <c>[N]T</c> to a <c>[N:s]T</c>.</summary>
-    private static CExpr AtArray(CExpr value, CType.Array sink)
+    private CExpr AtArray(CExpr value, CType.Array sink)
     {
+        // The recorded literal of a `const a = "abc".*;` stands for the array.
+        if (_stringArrayConstants.Contains(value) && StringArrayType(value) is { } text) { value = new Unary(UnOp.Deref, value) { Type = text, IsLValue = true }; }
         if (value.Type.Unqualified is not CType.Array array || array.Sentinel == sink.Sentinel) { return value; }
         if (value is StackArray literal)
         {
@@ -170,10 +235,10 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>A pointer, slice or array type's SENTINEL as its spelling gives it (task #213, <c>@typeInfo(T).pointer.sentinel()</c>).
-    /// dotcc erases a pointer's sentinel in the lowered type, so like the size class it rides alongside: <see cref="HasSentinel"/> false for a type spelled without one (<c>[]const u8</c>), true with the
-    /// integer <see cref="Value"/> for <c>[:0]T</c> / <c>[:s]T</c> / <c>[N:s]T</c>, and a null value for a sentinel that is
-    /// not an integer (<c>[*:null]?*T</c>). A type no spelling describes has no <see cref="ZigSentinel"/> at all.</summary>
-    internal sealed record ZigSentinel(bool HasSentinel, long? Value);
+    /// dotcc erases a pointer's sentinel in the lowered type, so like the size class it rides alongside: <see cref="End"/> is null
+    /// for a type spelled without one (<c>[]const u8</c>), and the sentinel of <c>[:0]T</c> / <c>[:s]T</c> / <c>[N:s]T</c>.
+    /// A type no spelling describes has no <see cref="ZigSentinel"/> at all.</summary>
+    internal sealed record ZigSentinel(CType.SliceSentinel? End);
 
     /// <summary>Each type-binding name → the sentinel of the type bound to it, set and cleared alongside
     /// <see cref="_declaredPtrSize"/> (a type alias, a generic's type seed, a comptime <c>field_types</c> capture).</summary>
@@ -193,28 +258,68 @@ internal sealed partial class ZigLowering
         Zig.TySlice or Zig.TySliceConst or Zig.TySliceAlign or Zig.TySliceConstAlign
             or Zig.TyPointer or Zig.TyPtrConst or Zig.TyPointerAlign or Zig.TyPtrConstAlign
             or Zig.TyManyPtr or Zig.TyManyPtrConst or Zig.TyManyPtrAlign or Zig.TyManyPtrConstAlign
-            or Zig.TyCPtr or Zig.TyCPtrConst or Zig.TyArray => new ZigSentinel(false, null),
+            or Zig.TyCPtr or Zig.TyCPtrConst or Zig.TyArray => new ZigSentinel(null),
         Zig.TySentSlice or Zig.TySentSliceConst or Zig.TySentPtr or Zig.TySentPtrConst
-            or Zig.TySentPtrAlign or Zig.TySentPtrConstAlign => new ZigSentinel(true, 0),
-        Zig.TySentSliceExpr s           => SpelledSentinel(s.Arg2),
-        Zig.TySentSliceConstExpr s      => SpelledSentinel(s.Arg2),
-        Zig.TySentSliceAlignExpr s      => SpelledSentinel(s.Arg2),
-        Zig.TySentSliceConstAlignExpr s => SpelledSentinel(s.Arg2),
-        Zig.TySentPtrExpr p             => SpelledSentinel(p.Arg3),
-        Zig.TySentPtrConstExpr p        => SpelledSentinel(p.Arg3),
-        Zig.TySentArray a               => SpelledSentinel(a.Arg3),
+            or Zig.TySentPtrAlign or Zig.TySentPtrConstAlign => new ZigSentinel(new CType.SliceSentinel(0)),
+        Zig.TySentSliceExpr s           => SpelledSentinel(s.Arg2, s.Arg4),
+        Zig.TySentSliceConstExpr s      => SpelledSentinel(s.Arg2, s.Arg5),
+        Zig.TySentSliceAlignExpr s      => SpelledSentinel(s.Arg2, s.Arg5),
+        Zig.TySentSliceConstAlignExpr s => SpelledSentinel(s.Arg2, s.Arg6),
+        Zig.TySentPtrExpr p             => SpelledSentinel(p.Arg3, p.Arg5),
+        Zig.TySentPtrConstExpr p        => SpelledSentinel(p.Arg3, p.Arg6),
+        Zig.TySentArray a               => SpelledSentinel(a.Arg3, a.Arg5),
         Zig.Ident id => _declaredSentinel.GetValueOrDefault(Tok(id.Arg0)),
         _ => null,
     };
 
-    /// <summary>A spelled sentinel expression's value: an integer the const evaluator folds, else a sentinel that is not
-    /// an integer (<c>null</c> for an optional-pointer element), which a fold of it rejects.</summary>
-    private ZigSentinel SpelledSentinel(Item sentinelExpr)
+    /// <summary>The sentinel <paramref name="sentinelExpr"/> of a type whose element type is spelled <paramref name="elementItem"/>.
+    /// Only an enum literal needs that type to have a value, and a struct's field may name one that is not ready yet, so no
+    /// other sentinel lowers it. One dotcc does not evaluate counts as not a number.</summary>
+    private ZigSentinel SpelledSentinel(Item sentinelExpr, Item elementItem)
     {
-        using (EnterThrowawayHoist())
+        CType? element = null;
+        if (sentinelExpr.Content is Zig.EnumLit)
         {
-            try { return new ZigSentinel(true, _ir.ConstEval(LowerExpr(sentinelExpr))); }
-            catch (IrUnsupportedException) { return new ZigSentinel(true, null); }
+            try { element = LowerDataType(elementItem); }
+            catch (IrUnsupportedException) { return new ZigSentinel(new CType.SliceSentinel(null)); }
         }
+        return new ZigSentinel(SentinelValue(sentinelExpr, element) ?? new(null));
+    }
+
+    /// <summary>The value of a sentinel that names a constant of the file (<c>[2:stop]Color</c>): that of its initializer. A field
+    /// and a signature are lowered before the constants are declared, and a declared enum constant does not fold. Null for any other.</summary>
+    private CType.SliceSentinel? NamedSentinelValue(Item sentinelExpr, CType? element)
+    {
+        if (sentinelExpr.Content is Zig.Ident { Arg0: var nameTok } && Tok(nameTok) is var name && _symbols.Resolve(name) is null or { IsGlobal: true }
+            && _topLevelConstRhs.TryGetValue(name, out var initializer) && _foldingTopLevelConsts.Add(name))
+        {
+            try { return SentinelValue(initializer, element); }
+            finally { _foldingTopLevelConsts.Remove(name); }
+        }
+        return null;
+    }
+
+    /// <summary>The value of the sentinel <paramref name="sentinelExpr"/>, which zig evaluates at compile time and at the type
+    /// of the elements, <paramref name="element"/> (<c>[2:.none]Color</c>), or null for one that dotcc does not evaluate.</summary>
+    private CType.SliceSentinel? SentinelValue(Item sentinelExpr, CType? element)
+    {
+        CExpr value;
+        using (EnterThrowawayHoist())
+        using (EnterComptime())
+        {
+            try { value = LowerExprSink(sentinelExpr, element?.Unqualified); }
+            catch (IrUnsupportedException) { return NamedSentinelValue(sentinelExpr, element); }
+        }
+        if (value is NullPtr or DefaultLit) { return new(null); }
+        return _ir.EvalComptimeValue(value) switch
+        {
+            IrModule.CtInt whole => new(whole.Value),
+            IrModule.CtBool flag => new(flag.Value ? 1 : 0),
+            // `1.0` and `1` are one sentinel of an f32.
+            IrModule.CtFloat real when double.IsInteger(real.Value) && System.Math.Abs(real.Value) < long.MaxValue => new((long)real.Value),
+            IrModule.CtFloat real when double.IsFinite(real.Value) => new(null) { Fraction = real.Value },
+            IrModule.CtNull => new(null),
+            _ => NamedSentinelValue(sentinelExpr, element),
+        };
     }
 }
