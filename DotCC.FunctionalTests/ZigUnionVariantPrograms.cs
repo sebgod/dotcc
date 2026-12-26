@@ -5,8 +5,8 @@ using System.Linq;
 
 namespace DotCC.FunctionalTests;
 
-/// <summary>The zig programs of GH #492, a <c>switch</c> over a tagged union used as a value without a capture, each with
-/// the exit code zig gives it: run by <see cref="ZigOptionalRunTests"/> and compared with zig by the
+/// <summary>The zig programs of GH #492, a <c>switch</c> over a tagged union used as a value without a capture, and of
+/// GH #497, a variant whose type is <c>void</c> (the <c>union_void_*</c> ones), each with the exit code zig gives it: run by <see cref="ZigOptionalRunTests"/> and compared with zig by the
 /// <c>union_variant_*</c> rows of <see cref="ZigOracleTests"/>.</summary>
 public static class ZigUnionVariantPrograms
 {
@@ -224,6 +224,350 @@ public static class ZigUnionVariantPrograms
                 return a * 10 + n(w) + n(.x) + n(.y);
             }
             """, 46),
+        ("union_void_alias", """
+            const Nothing = void;
+            const U = union(enum) { a: u32, b: Nothing };
+            pub fn main() u8 {
+                var u: U = .b;
+                _ = &u;
+                switch (u) {
+                    .a => return 1,
+                    .b => return 9,
+                }
+            }
+            """, 9),
+        ("union_void_argument", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            pub fn main() u8 {
+                return n(.b);
+            }
+            """, 9),
+        ("union_void_as", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            pub fn main() u8 {
+                return n(@as(U, .b));
+            }
+            """, 9),
+        ("union_void_assigned", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            pub fn main() u8 {
+                var u: U = .{ .a = 1 };
+                u = .b;
+                return n(u);
+            }
+            """, 9),
+        ("union_void_array_element", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            pub fn main() u8 {
+                const l = [_]U{ .b, .{ .a = 1 } };
+                return n(l[0]) * 10 + n(l[1]);
+            }
+            """, 91),
+        ("union_void_compared", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            pub fn main() u8 {
+                var u: U = .b;
+                _ = &u;
+                return if (u == .b) 1 else 2;
+            }
+            """, 1),
+        ("union_void_error_union", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            fn make(k: bool) !U {
+                if (k) return error.X;
+                return .b;
+            }
+            pub fn main() u8 {
+                return n(make(false) catch return 1);
+            }
+            """, 9),
+        ("union_void_field_default", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            const S = struct { u: U = .b, k: u8 = 1 };
+            pub fn main() u8 {
+                const s: S = .{};
+                const t = S{ .u = .b };
+                return n(s.u) * 10 + n(t.u);
+            }
+            """, 99),
+        ("union_void_type_argument", """
+            fn R(comptime T: type) type {
+                return union(enum) { ok: T, err: u8 };
+            }
+            pub fn main() u8 {
+                const r: R(void) = .ok;
+                switch (r) {
+                    .ok => return 3,
+                    .err => |e| return e,
+                }
+            }
+            """, 3),
+        ("union_void_if_arm", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            pub fn main() u8 {
+                var k = true;
+                _ = &k;
+                const u: U = if (k) .b else .{ .a = 1 };
+                return n(u);
+            }
+            """, 9),
+        ("union_void_optional", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            pub fn main() u8 {
+                var u: ?U = .b;
+                _ = &u;
+                return if (u) |v| n(v) else 1;
+            }
+            """, 9),
+        ("union_void_returned", """
+            const U = union(enum) { a: u32, b: void };
+            fn n(u: U) u8 {
+                switch (u) {
+                    .a => |v| return @intCast(v),
+                    .b => return 9,
+                }
+            }
+            fn make() U {
+                return .b;
+            }
+            pub fn main() u8 {
+                return n(make());
+            }
+            """, 9),
+        ("union_void_read", """
+            const U = union(enum) { a: u8, b: void };
+            fn g(x: void) u8 { _ = x; return 9; }
+            pub fn main() u8 {
+                var u: U = .{ .b = {} };
+                _ = &u;
+                return g(u.b);
+            }
+            """, 9),
+        ("union_void_read_of_a_bare_variant", """
+            const U = union(enum) { a: u8, b };
+            fn g(x: void) u8 { _ = x; return 9; }
+            pub fn main() u8 {
+                var u: U = .b;
+                _ = &u;
+                return g(u.b);
+            }
+            """, 9),
+        ("union_void_field_type", """
+            const U = union(enum) { a: u8, b: void };
+            pub fn main() u8 {
+                return if (@FieldType(U, "b") == void and @FieldType(U, "a") == u8) 9 else 1;
+            }
+            """, 9),
+        ("union_void_field_type_of_a_bare_variant", """
+            const U = union(enum) { a: u8, b };
+            pub fn main() u8 {
+                return if (@FieldType(U, "b") == void) 9 else 1;
+            }
+            """, 9),
+        ("union_void_every_variant", """
+            const U = union(enum) { a: void, b: void };
+            pub fn main() u8 {
+                var u: U = .{ .b = {} };
+                _ = &u;
+                switch (u) {
+                    .a => return 1,
+                    .b => return 9,
+                }
+            }
+            """, 9),
+        ("union_void_literal_compared", """
+            const U = union(enum) { a: u8, b: void };
+            pub fn main() u8 {
+                var u: U = .{ .b = {} };
+                _ = &u;
+                return if (u == .b) 9 else 1;
+            }
+            """, 9),
+        ("union_void_at_comptime", """
+            const U = union(enum) { a: u8, b: void };
+            fn isB(u: U) bool { return u == .b; }
+            pub fn main() u8 {
+                const x = comptime isB(.{ .b = {} });
+                return if (x) 9 else 1;
+            }
+            """, 9),
+        ("union_void_untagged", """
+            const U = union { a: u8, b: void };
+            fn g(x: void) u8 { _ = x; return 9; }
+            pub fn main() u8 {
+                var u: U = .{ .b = {} };
+                _ = &u;
+                return g(u.b);
+            }
+            """, 9),
+        ("union_void_untagged_generic", """
+            fn R(comptime T: type) type {
+                return union { ok: T, err: u8 };
+            }
+            pub fn main() u8 {
+                var r: R(void) = .{ .ok = {} };
+                _ = &r;
+                r = .{ .err = 9 };
+                return r.err;
+            }
+            """, 9),
+        ("union_void_value_with_an_effect", """
+            const U = union(enum) { a: u8, b: void };
+            var total: u8 = 0;
+            fn f() void { total += 9; }
+            pub fn main() u8 {
+                const u: U = .{ .b = f() };
+                return if (u == .b) total else 1;
+            }
+            """, 9),
+        ("union_void_value_with_an_effect_returned_and_passed", """
+            const U = union(enum) { a: u8, b: void };
+            var total: u8 = 0;
+            fn f() void { total += 3; }
+            fn make() U { return .{ .b = f() }; }
+            fn n(u: U) u8 { return if (u == .b) 0 else 1; }
+            pub fn main() u8 {
+                const a = n(make());
+                const b = n(.{ .b = f() });
+                var u: U = .{ .a = 1 };
+                u = .{ .b = f() };
+                return total + a + b + n(u);
+            }
+            """, 9),
+        ("union_void_value_in_the_arm_not_taken", """
+            const U = union(enum) { a: u8, b: void };
+            var total: u8 = 9;
+            fn f() void { total += 1; }
+            pub fn main() u8 {
+                var k = false;
+                _ = &k;
+                const u: U = if (k) .{ .b = f() } else .{ .a = 1 };
+                return if (u == .a) total else 1;
+            }
+            """, 9),
+        ("union_void_generic_value", """
+            fn R(comptime T: type) type {
+                return union(enum) { ok: T, err: u8 };
+            }
+            fn wrap(comptime T: type, v: T) R(T) { return .{ .ok = v }; }
+            pub fn main() u8 {
+                switch (wrap(void, {})) {
+                    .ok => return 9,
+                    .err => |e| return e,
+                }
+            }
+            """, 9),
+        ("union_void_capture", """
+            const U = union(enum) { a: u8, b: void };
+            fn g(x: void) u8 { _ = x; return 9; }
+            pub fn main() u8 {
+                var u: U = .b;
+                _ = &u;
+                switch (u) {
+                    .a => return 1,
+                    .b => |x| return g(x),
+                }
+            }
+            """, 9),
+        ("union_void_capture_of_a_bare_and_a_declared_variant", """
+            const U = union(enum) { a: u8, b, c: void };
+            fn g(x: void) u8 { _ = x; return 9; }
+            pub fn main() u8 {
+                var u: U = .c;
+                _ = &u;
+                switch (u) {
+                    .a => return 1,
+                    .b, .c => |x| return g(x),
+                }
+            }
+            """, 9),
+        ("union_void_capture_of_a_type_argument", """
+            fn R(comptime T: type) type {
+                return union(enum) { ok: T, err: u8 };
+            }
+            fn g(x: void) u8 { _ = x; return 9; }
+            pub fn main() u8 {
+                const r: R(void) = .ok;
+                switch (r) {
+                    .ok => |v| return g(v),
+                    .err => |e| return e,
+                }
+            }
+            """, 9),
+        ("union_void_capture_in_a_value_switch", """
+            const U = union(enum) { a: u8, b: void };
+            fn g(x: void) u8 { _ = x; return 9; }
+            pub fn main() u8 {
+                var u: U = .b;
+                _ = &u;
+                const r = switch (u) { .a => |v| v, .b => |x| g(x) };
+                return r;
+            }
+            """, 9),
+        ("union_void_capture_at_comptime", """
+            const U = union(enum) { a: u8, b: void };
+            fn g(x: void) u8 { _ = x; return 9; }
+            fn n(u: U) u8 {
+                return switch (u) { .a => |v| v, .b => |x| g(x) };
+            }
+            pub fn main() u8 {
+                return comptime n(.b);
+            }
+            """, 9),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows.</summary>

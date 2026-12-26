@@ -1300,7 +1300,9 @@ internal sealed partial class ZigLowering
     /// nested <c>[StructLayout(Explicit)]</c> union (every payload variant overlaid at offset 0,
     /// via the shared C union machinery — <c>IsUnion=true</c>). Overlapping payloads match Zig's
     /// memory model (correct size). A union with only void variants has no <c>__payload</c> (it is
-    /// just a tag). Holds what construction (<see cref="BuildUnionInit"/>) and a union
+    /// just a tag). A variant whose type is <c>void</c>, written or resolved (<c>b</c>, <c>b: void</c>, an alias of
+    /// void, <c>ok: T</c> with T = void), is one thing: <see cref="Variants"/> holds <see cref="CType.Void"/> for it and it
+    /// has no field in the payload union. Holds what construction (<see cref="BuildUnionInit"/>) and a union
     /// <c>switch</c> (<see cref="LowerUnionSwitch"/>) need.</summary>
     internal sealed record ZigUnionInfo(
         string Name,                    // the outer discriminated-union struct name (`U`)
@@ -1308,7 +1310,7 @@ internal sealed partial class ZigLowering
         string TagFieldName,
         string? PayloadTypeName,        // the nested overlapping-payload union type (null if every variant is void)
         string PayloadFieldName,
-        IReadOnlyDictionary<string, CType?> Variants);  // variant name → payload type (null = void)
+        IReadOnlyDictionary<string, CType> Variants);   // variant name → payload type (CType.Void = none)
 
     /// <summary>Registered tagged unions: the union struct name → its <see cref="ZigUnionInfo"/>.</summary>
     private Dictionary<string, ZigUnionInfo> _unions => _shared.Unions;   // shared: a switch in one module over another's union

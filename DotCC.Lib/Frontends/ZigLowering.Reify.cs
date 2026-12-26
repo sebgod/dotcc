@@ -190,6 +190,12 @@ internal sealed partial class ZigLowering
         }
         var name = AsString(TryEvalComptime(args[1])) ?? TryComptimeTagName(args[1])
             ?? throw new IrUnsupportedException("zig `@FieldType`: the field name must be comptime-known");
+        // A tagged union's void variant has no field in any of its aggregates; the union knows it.
+        if (_unions.TryGetValue(containerName, out var union) && union.Variants.TryGetValue(name, out var variantType)
+            && variantType.Unqualified is CType.VoidType)
+        {
+            return variantType;
+        }
         foreach (var agg in AggregatesOf(containerName))
         {
             if (_ir.StructFields.TryGetValue(agg, out var fields) && fields.FirstOrDefault(f => f.Name == name) is { Type: { } fieldType })
