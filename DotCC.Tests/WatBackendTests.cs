@@ -955,9 +955,9 @@ public sealed class WatBackendTests
     [Fact]
     public void A_programs_own_definition_of_a_libc_name_wins()
     {
-        // The library's definitions are weak: the program's strlen is the only one.
+        // The library's definitions are weak: the program's strlen is the only one, body included.
         var wat = Wat("#include <string.h>\nsize_t strlen(const char *s){ return 7; }\nint main(void){ return (int)strlen(\"ab\"); }");
-        wat.ShouldContain("(func $strlen (param $s i32) (result i64)");
+        wat.ShouldContain("(func $strlen (param $s i32) (result i64)\n    i32.const 7");
         wat.Split("(func $strlen ").Length.ShouldBe(2);
     }
 
