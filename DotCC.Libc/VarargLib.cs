@@ -87,6 +87,14 @@ public struct VaList
     public VaArg Next() => _args[_i++];
     public unsafe void* NextPtr() => (void*)_args[_i++];
 
+    /// <summary>The next argument, or false when none is left (the <c>v…printf</c> family takes them all).</summary>
+    internal bool TryNext(out VaArg arg)
+    {
+        if (_args is { } args && _i < args.Length) { arg = args[_i++]; return true; }
+        arg = default;
+        return false;
+    }
+
     public void End() { }
 }
 

@@ -374,6 +374,16 @@ public sealed class WatBackendTests
     }
 
     [Fact]
+    public void printf_h_and_hh_narrow_the_value_in_the_inline_expansion()
+    {
+        // C converts the promoted argument to short or char before printing it (C11 7.21.6.1p7).
+        var signed = Wat("#include <stdio.h>\nint main(void){ int v = 300; printf(\"%hhd\", v); return 0; }");
+        Body(signed, "main").ShouldContain("i32.extend8_s");
+        var unsigned = Wat("#include <stdio.h>\nint main(void){ int v = -1; printf(\"%hu\", v); return 0; }");
+        Body(unsigned, "main").ShouldContain("i32.const 65535");
+    }
+
+    [Fact]
     public void sprintf_expands_inline_with_a_buffer_sink()
     {
         // sprintf points the output sink at the destination buffer, runs the shared

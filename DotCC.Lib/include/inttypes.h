@@ -5,11 +5,9 @@
    <stdint.h> fixed-width types, plus greatest-width integer functions
    (DotCC.Libc/InttypesLib.cs). Includes <stdint.h> per the standard.
 
-   Length modifiers below follow dotcc's LP64 model: the 8/16/32-bit
-   types promote to int in a varargs call so they need no modifier for
-   printf; the 64-bit / MAX / PTR types are 64-bit and use the "ll"
-   modifier. (dotcc's printf builder parses and strips the l/ll modifier
-   and formats by the actual argument type, so either spelling is safe.)
+   Length modifiers below follow dotcc's LP64 model, as glibc and MSVC
+   spell them: the 8 and 16-bit types take "hh" and "h" (printf narrows to
+   them), the 32-bit ones no modifier, and the 64-bit / MAX / PTR types "ll".
 
    The d/i/o/u/x/X families all work (dotcc's printf formats %o as unsigned
    octal, including the `#` flag for a leading 0). */
@@ -17,43 +15,43 @@
 #include <stdint.h>
 
 /* ---- fprintf macros ---- */
-#define PRId8   "d"
-#define PRId16  "d"
+#define PRId8   "hhd"
+#define PRId16  "hd"
 #define PRId32  "d"
 #define PRId64  "lld"
 #define PRIdMAX "lld"
 #define PRIdPTR "lld"
 
-#define PRIi8   "i"
-#define PRIi16  "i"
+#define PRIi8   "hhi"
+#define PRIi16  "hi"
 #define PRIi32  "i"
 #define PRIi64  "lli"
 #define PRIiMAX "lli"
 #define PRIiPTR "lli"
 
-#define PRIo8   "o"
-#define PRIo16  "o"
+#define PRIo8   "hho"
+#define PRIo16  "ho"
 #define PRIo32  "o"
 #define PRIo64  "llo"
 #define PRIoMAX "llo"
 #define PRIoPTR "llo"
 
-#define PRIu8   "u"
-#define PRIu16  "u"
+#define PRIu8   "hhu"
+#define PRIu16  "hu"
 #define PRIu32  "u"
 #define PRIu64  "llu"
 #define PRIuMAX "llu"
 #define PRIuPTR "llu"
 
-#define PRIx8   "x"
-#define PRIx16  "x"
+#define PRIx8   "hhx"
+#define PRIx16  "hx"
 #define PRIx32  "x"
 #define PRIx64  "llx"
 #define PRIxMAX "llx"
 #define PRIxPTR "llx"
 
-#define PRIX8   "X"
-#define PRIX16  "X"
+#define PRIX8   "hhX"
+#define PRIX16  "hX"
 #define PRIX32  "X"
 #define PRIX64  "llX"
 #define PRIXMAX "llX"

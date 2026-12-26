@@ -3801,7 +3801,7 @@ internal sealed partial class WatBackend
                 break;
             case 'd': case 'i':
                 NeedRuntime("__pf_int_s");
-                EmitIntArgAsI64(arg, signed: true);
+                EmitIntArgAsI64(arg, signed: true, spec.Length);
                 Line($"i32.const {(spec.Plus ? 43 : spec.Space ? 32 : 0)}");        // sign for non-negative
                 Line($"i32.const {IntMinDigits(spec)}");
                 Line($"i32.const {width}");
@@ -3854,7 +3854,7 @@ internal sealed partial class WatBackend
             }
         }
         NeedRuntime("__pf_int_u");
-        EmitIntArgAsI64(arg, signed: false);
+        EmitIntArgAsI64(arg, signed: false, spec.Length);
         Line($"i64.const {radix}");
         Line($"i32.const {alpha}");
         Line($"i32.const {IntMinDigits(spec)}");
@@ -3935,10 +3935,24 @@ internal sealed partial class WatBackend
 
     /// <summary>Push a printf integer argument as an i64 for the formatting helpers:
     /// an i32 is widened by the conversion's signedness (sign-extend for <c>%d</c>,
-    /// zero-extend for unsigned/hex/octal); an already-64-bit value passes through.</summary>
-    private void EmitIntArgAsI64(CExpr arg, bool signed)
+    /// zero-extend for unsigned/hex/octal); an already-64-bit value passes through. Under
+    /// <c>h</c> or <c>hh</c> (<paramref name="length"/> <c>'h'</c> / <c>'H'</c>) the value is narrowed
+    /// to that width first, as C converts it (C11 7.21.6.1p7).</summary>
+    private void EmitIntArgAsI64(CExpr arg, bool signed, char length)
     {
         EmitExpr(arg);
+        if (length is 'h' or 'H')
+        {
+            if (ValType(arg.Type) == "i64") { Line("i32.wrap_i64"); }
+            if (signed) { Line(length == 'H' ? "i32.extend8_s" : "i32.extend16_s"); }
+            else
+            {
+                Line($"i32.const {(length == 'H' ? 0xFF : 0xFFFF)}");
+                Line("i32.and");
+            }
+            Line(signed ? "i64.extend_i32_s" : "i64.extend_i32_u");
+            return;
+        }
         if (ValType(arg.Type) == "i32") { Line(signed ? "i64.extend_i32_s" : "i64.extend_i32_u"); }
     }
 

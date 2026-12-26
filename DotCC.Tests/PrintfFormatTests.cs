@@ -86,6 +86,14 @@ public sealed class PrintfFormatTests
     }
 
     [Fact]
+    public void hh_is_recorded_apart_from_h()
+    {
+        PrintfFormat.Parse(Bytes("%hhd"))[0].Conversion!.Value.Length.ShouldBe('H');
+        PrintfFormat.Parse(Bytes("%hd"))[0].Conversion!.Value.Length.ShouldBe('h');
+        PrintfFormat.Parse(Bytes("%lld"))[0].Conversion!.Value.Length.ShouldBe('l');
+    }
+
+    [Fact]
     public void width_zero_flag_and_plain_width_are_distinguished()
     {
         PrintfFormat.Parse(Bytes("%05d"))[0].Conversion!.Value.Zero.ShouldBeTrue();

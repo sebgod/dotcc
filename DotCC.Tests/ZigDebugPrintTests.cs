@@ -63,6 +63,30 @@ public sealed class ZigDebugPrintTests
     }
 
     [Fact]
+    public void An_unsigned_argument_prints_with_percent_u()
+    {
+        // The conversion decides the sign, so {d} and {} of an unsigned integer are %u, a signed one %d.
+        var cs = EmitZig(StdImport + """
+            pub fn main() void {
+                const a: u32 = 4294967295;
+                const b: u64 = 18446744073709551615;
+                const c: i32 = -1;
+                std.debug.print("a={d} b={} c={d}\n", .{ a, b, c });
+            }
+            """);
+        cs.ShouldContain("a=%u b=%u c=%d\\n");
+    }
+
+    [Fact]
+    public void An_int128_above_long_max_keeps_its_value_under_percent_d()
+    {
+        // A zig comptime_int is a signed Int128, so {d} is %d; above long.MaxValue it must not come out negative.
+        var w = new StringWriter();
+        new DotCC.Libc.PrintfBuilder(w, "%d"u8).Arg((Int128)ulong.MaxValue).Done();
+        w.ToString().ShouldBe("18446744073709551615");
+    }
+
+    [Fact]
     public void Braces_and_percent_are_escaped_for_printf()
     {
         // {{ / }} fold to literal braces; a literal % is doubled to %% (printf-escaped, so the runtime

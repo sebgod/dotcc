@@ -16,9 +16,9 @@ namespace DotCC.Frontends;
 /// tuple's elements — the tuple is right there in the call, its arity and element types already known.
 /// Each placeholder is translated to the equivalent C <c>printf</c> conversion, and the whole thing
 /// lowers to <c>fprintf(stderr, "&lt;C-fmt&gt;").Arg(…).Done()</c> over dotcc's existing printf-builder
-/// (the "printf-builder precedent"). Because the runtime <c>PrintfBuilder</c> keys formatting off the
-/// actual <c>.Arg(…)</c> overload (int / long / ulong / byte* / …), the C conversion needs no length
-/// modifier — <c>{d}</c>/<c>{}</c> → <c>%d</c> for every integer width, <c>{x}</c> → <c>%x</c>,
+/// (the "printf-builder precedent"). The runtime <c>PrintfBuilder</c> keeps a 64-bit argument's 64 bits, so
+/// the C conversion needs no length modifier; it decides the sign, as C's does, so <c>{d}</c>/<c>{}</c>
+/// is <c>%d</c> for a signed integer and <c>%u</c> for an unsigned one. <c>{x}</c> → <c>%x</c>,
 /// <c>{c}</c> → <c>%c</c>, <c>{s}</c> → <c>%s</c>.</para>
 ///
 /// <para>Curated subset (the rest is a loud, specific cut — <c>std</c> stays a curated-paths resolver):
@@ -193,9 +193,9 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Map one Zig format placeholder spec (the text between the braces) + its argument's type
-    /// to the equivalent C <c>printf</c> conversion. The runtime builder keys off the actual argument
-    /// overload, so no length modifier is needed. The curated subset (wall-plan W6): <c>{}</c>/<c>{d}</c>
-    /// (integer decimal), <c>{c}</c> (char), <c>{x}</c>/<c>{X}</c> (hex), <c>{s}</c> (string pointer).
+    /// to the equivalent C <c>printf</c> conversion. A 64-bit argument keeps its 64 bits, so no length
+    /// modifier is needed, and the conversion decides the sign. The curated subset (wall-plan W6): <c>{}</c>/<c>{d}</c>
+    /// (integer decimal, <c>%u</c> for an unsigned type), <c>{c}</c> (char), <c>{x}</c>/<c>{X}</c> (hex), <c>{s}</c> (string pointer).
     /// A width / alignment / named specifier, <c>{any}</c>, or a type the conversion doesn't fit is a
     /// loud, specific cut.</summary>
     private static string DebugConv(string spec, CType? argType)
@@ -209,7 +209,7 @@ internal sealed partial class ZigLowering
         switch (spec)
         {
             case "":
-            case "d": RequireInt(spec, argType); return "%d";
+            case "d": RequireInt(spec, argType); return argType?.Unqualified is CType.Prim { Signed: false } ? "%u" : "%d";
             case "c": RequireInt(spec, argType); return "%c";
             case "x": RequireInt(spec, argType); return "%x";
             case "X": RequireInt(spec, argType); return "%X";

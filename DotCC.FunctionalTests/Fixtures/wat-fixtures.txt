@@ -191,6 +191,7 @@ predefined-ids
 preproc-cond
 printf-arg-order
 printf-format
+printf-int-specs
 printf-octal
 ptr-arith-arrow
 ptr-to-array
