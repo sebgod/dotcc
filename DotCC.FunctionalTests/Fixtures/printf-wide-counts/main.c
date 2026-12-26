@@ -38,6 +38,9 @@ int main(void)
     printf("swprintf precision n=%d [%ls]\n", n, wide);
     n = swprintf(wide, 64, L"%4s|", "\xc3\xa9");
     printf("swprintf bytes n=%d [%ls]\n", n, wide);
+    int at = 0;
+    n = swprintf(wide, 64, L"%.1s|%lc%n|", "\xc3\xa9x", L'\xe9', &at);
+    printf("swprintf count n=%d at=%d [%ls]\n", n, at, wide);
     n = swprintf(wide, 4, L"%ls", L"h\xe9llo");
     printf("swprintf short n=%d\n", n);
     return 0;

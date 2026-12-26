@@ -7,4 +7,5 @@ char n=6 len=6 [é €]
 swprintf %ls n=6 [héllo!]
 swprintf precision n=7 [hé|  é|]
 swprintf bytes n=5 [   é|]
+swprintf count n=4 at=3 [é|é|]
 swprintf short n=-1

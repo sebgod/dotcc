@@ -3695,7 +3695,7 @@ internal sealed partial class WatBackend
         _ => false,
     };
 
-    /// <summary>The runtime functions the libc's <c>vsnprintf</c> (compiled from C) formats
+    /// <summary>The runtime functions the libc's <c>__vformat</c> (behind <c>vsnprintf</c>, compiled from C) formats
     /// through, under the names its <c>&lt;printf_impl.h&gt;</c> declares them by, each with
     /// the runtime function's parameters: so a format read at run time prints exactly what
     /// the inline expansion of the same literal format does.</summary>

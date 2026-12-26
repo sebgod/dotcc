@@ -2,7 +2,7 @@
 #define _PRINTF_IMPL_H
 
 /* The wat backend's formatter, which the inline expansion of a printf with a literal format calls,
-   under the names the libc's vsnprintf calls it by (WatBackend.FormatIntrinsics). Each takes the
+   under the names the libc's __vformat (behind vsnprintf) calls it by (WatBackend.FormatIntrinsics). Each takes the
    runtime function's own parameters: sign is '+', ' ' or 0 for a value that is not negative; mode
    1 left-justifies, 2 pads with zeros and 0 with spaces; min is an integer's least digit count. */
 
