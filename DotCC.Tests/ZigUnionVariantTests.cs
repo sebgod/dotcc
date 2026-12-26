@@ -113,6 +113,24 @@ public sealed class ZigUnionVariantTests
                 + "pub fn main() u8 { return g(one(), .{ .b = f() }); }\n", VoidPrelude))
             .Message.ShouldContain("can't be hoisted past an earlier side-effecting operand");
 
+    [Theory]
+    [InlineData("_ = mk().b; return 0;")]
+    [InlineData("const u: U = .{ .b = mk().b }; _ = u; return 0;")]
+    [InlineData("const x = mk().b; _ = x; return 0;")]
+    public void A_void_variant_read_through_a_call_keeps_the_call(string main)
+    {
+        var cs = EmitZig($"fn mk() U {{ return .b; }}\npub fn main() u8 {{ {main} }}\n", VoidPrelude);
+        cs.IndexOf("= mk();", StringComparison.Ordinal).ShouldBeGreaterThan(0);
+        cs.ShouldNotContain("void x");
+    }
+
+    [Fact]
+    public void A_void_variant_read_through_a_call_is_refused_where_nothing_can_be_hoisted()
+        => Should.Throw<IrUnsupportedException>(() => EmitZig(
+                "fn mk() U { return .b; }\nfn g(x: u8, v: void) u8 { _ = v; return x; }\nfn one() u8 { return 1; }\n"
+                + "pub fn main() u8 { return g(one(), mk().b); }\n", VoidPrelude))
+            .Message.ShouldContain("can't be hoisted past an earlier side-effecting operand");
+
     [Fact]
     public void A_value_that_is_not_void_is_refused_for_a_void_variant()
         => Should.Throw<IrUnsupportedException>(() => EmitZig(

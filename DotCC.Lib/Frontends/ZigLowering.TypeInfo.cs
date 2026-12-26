@@ -514,8 +514,8 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>The payload of the comptime union <see cref="TryEvalComptimeTag"/> last matched, spliced to a
-    /// literal, for the selected prong's <c>|v|</c> capture (<see cref="EnterComptimeProng"/>). Null for a void
-    /// variant.</summary>
+    /// literal, for the selected prong's <c>|v|</c> capture (<see cref="EnterComptimeProng"/>). The void value for a
+    /// void variant.</summary>
     private CExpr? _comptimeUnionPayload;
 
     /// <summary>What each <see cref="EnterComptimeProng"/> bound for a comptime union's capture in
@@ -524,7 +524,8 @@ internal sealed partial class ZigLowering
 
     /// <summary>Read a comptime tagged-union value: <paramref name="expr"/> is rooted at a comptime aggregate
     /// (<c>const placeholder = comptime Placeholder.parse(…)</c>, held by the interpreter), and evaluates to a
-    /// union. Yields the active variant's name and its payload spliced to a literal (null for a void variant).
+    /// union. Yields the active variant's name and its payload spliced to a literal (the void value for a void
+    /// variant).
     /// Anything else is false, so the switch lowers at runtime as before.</summary>
     private bool TryEvalComptimeUnion(Item expr, out string variant, out CExpr? payload)
     {

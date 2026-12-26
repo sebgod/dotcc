@@ -306,12 +306,15 @@ internal sealed partial class ZigLowering
         {
             return FunctionValue(containerFn);
         }
-        return LowerFieldOfValue(LowerExpr(fld.Arg0), fld.Arg0, fieldName);
+        var impureBeforeBase = _hoistImpureSeen;
+        return LowerFieldOfValue(LowerExpr(fld.Arg0), fld.Arg0, fieldName, impureBeforeBase);
     }
 
     /// <summary>The field <paramref name="fieldName"/> of the value <paramref name="structExpr"/>, lowered from
-    /// <paramref name="baseItem"/>: a struct's, a slice's or an array's, read through a pointer when the value is one.</summary>
-    private CExpr LowerFieldOfValue(CExpr structExpr, Item baseItem, string fieldName)
+    /// <paramref name="baseItem"/>: a struct's, a slice's or an array's, read through a pointer when the value is one.
+    /// <paramref name="impureBeforeBase"/> is <see cref="_hoistImpureSeen"/> as it was before the value was lowered; a
+    /// caller that lowered it with no effect of its own leaves it null.</summary>
+    private CExpr LowerFieldOfValue(CExpr structExpr, Item baseItem, string fieldName, bool? impureBeforeBase = null)
     {
         var arrow = structExpr.Type.Unqualified is CType.Pointer;   // Zig `p.x` auto-derefs
         // Slice `.len` / `.ptr` — the runtime Slice<T> exposes `Len` (ulong) and
@@ -396,9 +399,15 @@ internal sealed partial class ZigLowering
             && _unions.TryGetValue(cname, out var uinfo)
             && uinfo.Variants.TryGetValue(fieldName, out var vpayload))
         {
-            // A void variant has no storage: the read is the void value, which the backend spells without the access.
+            // A void variant has no storage: the read is the void value, which the backend spells without the access. So
+            // the base is not evaluated there, and one that may have an effect (`mk().b`) runs first, into a temp.
             if (vpayload.Unqualified is CType.VoidType)
             {
+                if (!IsPurePath(structExpr))
+                {
+                    structExpr = HoistLowered($".{fieldName}` of a side-effecting void variant read", new List<CStmt>(),
+                        structExpr, impureBeforeBase ?? _hoistImpureSeen);
+                }
                 return new Member(structExpr, fieldName, arrow) { Type = CType.Void, IsLValue = true };
             }
             if (uinfo.PayloadTypeName is { } payloadName)
