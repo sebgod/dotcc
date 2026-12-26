@@ -653,6 +653,40 @@ public static class ZigUnionVariantPrograms
                 return if (v == .b) total + g(switch (u) { .a => bump3(), .b => {} }) else 1;
             }
             """, 9),
+        ("value_switch_of_void_blocks", """
+            const U = union(enum) { a: u8, b: void };
+            var total: u8 = 0;
+            fn bump() void { total += 1; }
+            pub fn main() u8 {
+                var u: U = .b;
+                var k: u8 = 2;
+                _ = .{ &u, &k };
+                _ = switch (u) { .a => {}, .b => { total += 2; } };
+                _ = switch (k) { else => {}, 2 => bump() };
+                const x = switch (k) { 1 => {}, 2 => { total += 3; }, else => bump() };
+                _ = x;
+                const v: U = .{ .b = switch (u) { .a => bump(), .b => { total += 3; } } };
+                return if (v == .b) total else 1;
+            }
+            """, 9),
+        ("value_switch_break_in_a_prong_leaves_the_loop", """
+            var total: u8 = 0;
+            fn id(x: u8) u8 { return x; }
+            pub fn main() u8 {
+                var o: ?u8 = null;
+                _ = &o;
+                var i: u8 = 0;
+                while (i < 9) : (i += 1) {
+                    _ = switch (i) { 4 => { if (o == null) break; }, else => {} };
+                    total += 1;
+                }
+                var j: u8 = 0;
+                while (j < 9) : (j += 1) {
+                    total += id(switch (j) { 5 => o orelse break, else => 1 });
+                }
+                return total;
+            }
+            """, 9),
         ("value_switch_of_void_calls_with_a_capture", """
             const U = union(enum) { a: u8, b: void };
             var total: u8 = 0;

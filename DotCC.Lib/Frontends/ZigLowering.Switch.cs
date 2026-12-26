@@ -220,7 +220,7 @@ internal sealed partial class ZigLowering
     }
     /// <summary>Run <paramref name="lowerSwitch"/>, which builds a C# <c>switch</c>, as a barrier for an
     /// unlabeled <c>break</c> in its prongs (<see cref="LoopBreakTarget"/>).</summary>
-    private CStmt WithSwitchBarrier(Func<CStmt> lowerSwitch)
+    private T WithSwitchBarrier<T>(Func<T> lowerSwitch)
     {
         var loop = _loopBreakTargets.Count > 0 ? _loopBreakTargets.Peek() : null;
         if (loop is not null) { loop.SwitchDepth++; }
@@ -742,9 +742,22 @@ internal sealed partial class ZigLowering
         var armValues = new List<(Item, CExpr)>();
         // What each arm hoisted: an arm runs only when selected, so its statements stay with it (task #203).
         var armHoists = new List<List<CStmt>>();
+        var hasBlockProng = false;
         foreach (var prongItem in Flatten(prongsItem))
         {
-            if (DecomposeProng(prongItem) is not { Expr: { } peValue, CaptureName: null } pe || prongItem.Content is Zig.InlineProng)
+            var pe = DecomposeProng(prongItem);
+            // A block prong (`.b => {}`) is a void value, which only a switch that is void altogether takes (see below).
+            if (pe is { Block: { } voidBlock, Expr: null, CaptureName: null, Comptime: false } && prongItem.Content is not Zig.InlineProng)
+            {
+                if (union is { Info: var blockRanged }) { RejectUnionRange(pe.CaseVals, blockRanged); }
+                hasBlockProng = true;
+                armHoists.Add(new List<CStmt> { WithSwitchBarrier(() => LowerBlock(voidBlock)) });
+                var voidValue = new DefaultLit { Type = CType.Void };
+                armValues.Add((voidBlock, voidValue));
+                arms.Add(new SwitchExprArm(pe.CaseVals.Content is Zig.CaseElse ? null : LowerCaseVals(pe.CaseVals, subject.Type), voidValue));
+                continue;
+            }
+            if (pe is not { Expr: { } peValue, CaptureName: null } || prongItem.Content is Zig.InlineProng)
             {
                 throw new IrUnsupportedException(
                     "zig switch-expression prong must yield a value (`v => expr`); a block-bodied prong " +
@@ -752,7 +765,8 @@ internal sealed partial class ZigLowering
                     "(Milestone Y, part 1), not in a sub-expression; a `|x|` capture in a switch expression is not supported yet");
             }
             if (union is { Info: var ranged }) { RejectUnionRange(pe.CaseVals, ranged); }
-            var (value, hoisted) = LowerArmIsolated(() => LowerExprSink(peValue, sink));
+            // A jump the arm hoists (`o orelse break`) ends up in the statement switch, and leaves the loop around it.
+            var (value, hoisted) = WithSwitchBarrier(() => LowerArmIsolated(() => LowerExprSink(peValue, sink)));
             armHoists.Add(hoisted);
             armValues.Add((peValue, value));
             // `else` → the `_` default arm; otherwise the prong's case values become the arm's
@@ -782,6 +796,13 @@ internal sealed partial class ZigLowering
         // Arms that are all `void` (`_ = switch (u) { .a => bump(), .b => bump() };`) leave a statement switch, run ahead.
         var isVoid = resultType.Unqualified is CType.VoidType
             && arms.All(a => IsVoidValueType(a.Value.Type) || IsUnreachableCallExpr(a.Value));
+        if (hasBlockProng && !isVoid)
+        {
+            throw new IrUnsupportedException(
+                "a block-bodied prong in a zig switch expression yields 'void', where the switch yields "
+                + $"{resultType.Describe()}; a value from a block (`v => blk: {{… break :blk v;}}`) is supported only as a full "
+                + "`const`/`var`/`return`/assignment RHS");
+        }
         return isVoid || armHoists.Any(h => h.Count > 0)
             ? HoistedValueSwitch(subject, subjectImpure, arms, armHoists, HoistedResultType(sink, resultType, armValues))
             : new SwitchExpr(subject, arms) { Type = resultType };
