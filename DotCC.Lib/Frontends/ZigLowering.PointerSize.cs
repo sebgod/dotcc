@@ -214,9 +214,9 @@ internal sealed partial class ZigLowering
         ? IsZeroStorage(row)
         : IsZeroTerminated(array) && ZeroOf(array.Element) is DefaultLit;
 
-    /// <summary>The sentinel of <c>a ++ b</c>: the one both have, or the one that only one of them has.</summary>
-    private static CType.SliceSentinel? JoinedSentinel(CType.Array a, CType.Array b)
-        => a.Sentinel is null ? b.Sentinel : b.Sentinel is null || a.Sentinel == b.Sentinel ? a.Sentinel : null;
+    /// <summary>The sentinel of <c>a ++ b</c>, given each array's own: the one both have, or the one that only one of them has.</summary>
+    private static CType.SliceSentinel? JoinedSentinel(CType.SliceSentinel? a, CType.SliceSentinel? b)
+        => a is null ? b : b is null || a == b ? a : null;
 
     /// <summary>The value <paramref name="value"/> at the array type <paramref name="sink"/>: one with the sentinel
     /// <paramref name="sink"/> has, or no matter which when that has none. An array literal takes the sink's sentinel for its

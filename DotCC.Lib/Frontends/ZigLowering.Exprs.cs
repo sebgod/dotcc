@@ -136,7 +136,7 @@ internal sealed partial class ZigLowering
                 ? sa.Elems.Take(n)
                 : Enumerable.Range(0, n).Select(k => (CExpr)new DotCC.Ir.Index(arr,
                     new LitInt(k.ToString(System.Globalization.CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = element });
-            var joined = new CType.Array(element, ln + rn) { Sentinel = JoinedSentinel(la, ra) };
+            var joined = new CType.Array(element, ln + rn) { Sentinel = JoinedSentinel(la.Sentinel, ra.Sentinel) };
             return new StackArray(element, Terminated(joined, Elems(left, ln).Concat(Elems(right, rn)).ToList())) { Type = joined };
         }
         throw new IrUnsupportedException(
@@ -157,20 +157,35 @@ internal sealed partial class ZigLowering
         {
             return null;
         }
-        return StringArrayOperand(leftItem) is { } a && StringArrayOperand(rightItem) is { } b
+        return IsStringArrayOperand(leftItem, out var a) && IsStringArrayOperand(rightItem, out var b)
             ? StringArrayValue(text, JoinedSentinel(a, b)) : text;
     }
 
-    /// <summary>The type of an operand of <c>++</c> or <c>**</c> that is an array holding text (<c>"ab".*</c>), or null for a
-    /// pointer to one, as a string literal is. zig gives a pointer when either operand is one (GH #480).</summary>
-    private CType.Array? StringArrayOperand(Item operand)
+    /// <summary>Is an operand of <c>++</c> or <c>**</c> an array holding text (<c>"ab".*</c>), with <paramref name="sentinel"/>,
+    /// and not a pointer to one, as a string literal is? zig gives a pointer when either operand is one (GH #480). The operands
+    /// of a nested <c>++</c> or <c>**</c> answer for it: lowering it here would fold a chain again at each of its levels.</summary>
+    private bool IsStringArrayOperand(Item operand, out CType.SliceSentinel? sentinel)
     {
+        sentinel = null;
+        switch (operand.Content)
+        {
+            case Zig.Grouped g:
+                return IsStringArrayOperand(g.Arg1, out sentinel);
+            case Zig.Repeat r:
+                return IsStringArrayOperand(r.Arg0, out sentinel);
+            case Zig.Concat c:
+                if (!IsStringArrayOperand(c.Arg0, out var left) || !IsStringArrayOperand(c.Arg2, out var right)) { return false; }
+                sentinel = JoinedSentinel(left, right);
+                return true;
+        }
         using var _ = EnterThrowawayHoist();
         CExpr value;
         try { value = LowerExpr(operand); }
-        catch (IrUnsupportedException) { return null; }
-        if (_stringArrayConstants.Contains(value)) { return StringArrayType(value); }
-        return IsStringLiteralValue(value) ? null : value.Type?.Unqualified as CType.Array;
+        catch (IrUnsupportedException) { return false; }
+        var array = _stringArrayConstants.Contains(value) ? StringArrayType(value)
+            : IsStringLiteralValue(value) ? null : value.Type?.Unqualified as CType.Array;
+        sentinel = array?.Sentinel;
+        return array is not null;
     }
 
     /// <summary>The array that the literal <paramref name="text"/> points at, as <c>"abc".*</c> is, with <paramref name="sentinel"/>.
@@ -215,7 +230,7 @@ internal sealed partial class ZigLowering
             for (var i = 0; i < n; i++) { segs.AddRange(ls.Segments); }
             DotCC.EmitHelpers.EncodeStringLiteral(segs, out var byteLen);
             var repeated = new LitStr(segs) { Type = new CType.Array(CType.Char, byteLen) };
-            return StringArrayOperand(leftItem) is { } unit && StringArrayValue(repeated, unit.Sentinel) is { } array ? array : repeated;
+            return IsStringArrayOperand(leftItem, out var unit) && StringArrayValue(repeated, unit) is { } array ? array : repeated;
         }
         // Array-literal fold — a typed `[N]T{…}` or a `const` bound to one (an anon `.{…} ** n` has no
         // element type to borrow, so it stays a loud cut below).

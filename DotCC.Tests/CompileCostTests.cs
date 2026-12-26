@@ -12,7 +12,8 @@ namespace DotCC.Tests;
 /// <summary>
 /// How the work of a compile grows with the program. Each shape here once cost twice as much, or five times, with every
 /// level: a chain of conditions whose operands need statements (GH #423), a call inside a call's argument in zig (#424),
-/// a chain of constants in an imported zig file (#425). A program twice as deep may cost twice as much, not the square.
+/// a chain of constants in an imported zig file (#425). A text joined from lines with zig's <c>++</c> cost the cube of its
+/// lines (#480). A program twice as deep, or as long, may cost twice as much, not the square.
 /// The measure is what the compiling thread allocates, which does not depend on how busy the machine is.
 /// </summary>
 [Collection("ZigFrontend")]
@@ -101,6 +102,17 @@ public sealed class CompileCostTests
     [InlineData("+%")]
     public void Constants_of_a_zig_container_are_lowered_once(string op) =>
         ShouldNotExplode(18, n => [("main.zig", $"const C = struct {{\n{Constants("", op, n)}}};\npub fn main() u8 {{ return @truncate(C.k{n}); }}\n")]);
+
+    /// <summary>A usage text is one line after another. Each line is read once, however many follow it.</summary>
+    [Theory]
+    [InlineData("\"a line of the usage text\\n\"")]
+    [InlineData("\"a line of the usage text\\n\".*")]
+    [InlineData("line")]
+    [InlineData("(\"a line of the \" ++ \"usage text\\n\")")]
+    [InlineData("\"usage \" ** 4")]
+    public void A_zig_text_joined_from_lines_costs_its_length(string line) =>
+        ShouldNotExplode(200, n => [("main.zig", "const line = \"a line of the usage text\\n\".*;\n"
+            + $"const help = {string.Join(" ++ ", Enumerable.Repeat(line, n))};\npub fn main() u8 {{ return help[0]; }}\n")]);
 
     /// <summary>A constant is the number it comes to where it is read, in the type it has.</summary>
     [Fact]
