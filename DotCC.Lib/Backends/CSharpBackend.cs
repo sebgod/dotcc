@@ -4497,9 +4497,9 @@ internal sealed partial class CSharpBackend
                 "scanf" => (1, $"scanf({Arg(a, 0)})"),
                 "fscanf" => (2, $"fscanf({Arg(a, 0)}, {Arg(a, 1)})"),
                 "sscanf" => (2, $"sscanf({Arg(a, 0)}, {Arg(a, 1)})"),
-                // Wide formatted I/O — the same fluent lowering; the runtime
-                // transcodes the wide format to UTF-8 and reuses the byte
-                // PrintfBuilder/ScanfReader (a wide %s/%c arg is a char*).
+                // Wide formatted I/O — the same fluent lowering into the same
+                // PrintfBuilder/ScanfReader, which read a wide format as it
+                // stands (a wide %s/%c arg is a char*).
                 "wprintf" => (1, $"wprintf({Arg(a, 0)})"),
                 "fwprintf" => (2, $"fwprintf({Arg(a, 0)}, {Arg(a, 1)})"),
                 "swprintf" => (3, $"swprintf({Arg(a, 0)}, {Arg(a, 1)}, {Arg(a, 2)})"),
@@ -4539,8 +4539,7 @@ internal sealed partial class CSharpBackend
 
     /// <summary>The libc names the C# backend lowers to the fluent
     /// <c>printf(fmt).Arg(x).Done()</c> form (variadic format functions) — narrow
-    /// plus the wide <c>w*printf</c> family (same lowering; the wide format is
-    /// transcoded to UTF-8 at runtime).</summary>
+    /// plus the wide <c>w*printf</c> family (same lowering).</summary>
     /// <summary>The string literal a <c>printf</c> call's format is, or null (a format from a variable).</summary>
     private static LitStr? LiteralFormat(Call c) => c.Args.Count == 0 ? null : LiteralString(c.Args[0]);
 

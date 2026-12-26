@@ -22,8 +22,8 @@ internal static class RuntimeTypeNames
     {
         "Alignment", "Allocator", "AllocatorVTable", "ArenaAllocator", "ArenaChunk", "Atomic", "CBool",
         "ConstPtrSlice", "ConstSlice", "ErrUnion", "FixedBufferAllocator", "Float128", "IZigMemory", "Libc", "NativeImports",
-        "PrintfBuilder", "PtrSlice", "ScanfReader", "Slice", "SprintfBuilder", "Unit", "VTableMemory",
-        "WSprintfBuilder", "ZigAlloc", "ZigAllocRules", "ZigErrorReturn", "ZigList", "ZigListOptionals", "ZigMath", "ZigMem", "ZigTesting", "ZigVec",
+        "PrintfBuilder", "PtrSlice", "ScanfReader", "Slice", "Unit", "VTableMemory",
+        "ZigAlloc", "ZigAllocRules", "ZigErrorReturn", "ZigList", "ZigListOptionals", "ZigMath", "ZigMem", "ZigTesting", "ZigVec",
     };
 
     /// <summary>The classes the C# program SHELL emits around the user code (<c>CSharpBackend.BuildShell</c>

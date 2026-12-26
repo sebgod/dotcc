@@ -1,0 +1,4 @@
+The fixture pins glibc's behaviour for %ls and %lc: UTF-8 out, a precision
+counting bytes and keeping whole characters. MSVC converts wide characters
+through the locale's code page and has no "C.UTF-8" locale by that name, so its
+narrow output is not the reference here.

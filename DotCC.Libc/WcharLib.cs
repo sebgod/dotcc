@@ -26,9 +26,9 @@ namespace DotCC.Libc;
 /// and wide formatted I/O (<c>wprintf</c>/<c>fwprintf</c>/<c>swprintf</c> and the
 /// <c>w*scanf</c> family) are provided too — see further down. Output goes through
 /// the stream's UTF-8 <c>TextWriter</c>; input assembles UTF-8 off the byte reader;
-/// the printf family transcodes the wide format to UTF-8 and reuses the byte
-/// <see cref="PrintfBuilder"/>, and the scanf family shares <see cref="ScanfReader"/>,
-/// which reads a wide format and source as they stand. NOT provided: the explicit
+/// the printf family shares <see cref="PrintfBuilder"/>, which formats a wide
+/// function's output in UTF-16 units and writes a stream UTF-8, and the scanf family
+/// shares <see cref="ScanfReader"/>. Both read a wide format as it stands. NOT provided: the explicit
 /// multibyte&lt;-&gt;wide conversion model (<c>mbrtowc</c> / <c>wcrtomb</c> /
 /// <c>mbstate_t</c>). dotcc maps C <c>size_t</c> to <c>ulong</c>, which the wide length-returning
 /// functions return, as <see cref="Libc.strlen"/> does.
@@ -457,26 +457,27 @@ public static unsafe partial class Libc
     // Wide formatted output (wprintf / fwprintf / swprintf)
     //
     // The emitter lowers these to the SAME fluent builder as printf/sprintf
-    // (see CSharpBackend's printf-family lowering). The wide format is kept as a
-    // pointer and transcoded to UTF-8 in Done (so the byte PrintfBuilder parses the
-    // identical spec grammar, and reads the format after every argument, as the
-    // narrow forms do); only a wide %s arg differs, handled by PrintfBuilder.Arg(char*).
+    // (see CSharpBackend's printf-family lowering). PrintfBuilder reads the wide
+    // format as it stands, after every argument, as the narrow forms do, and
+    // formats into UTF-16 units: widths, precisions and the count returned are in
+    // wide characters. A stream gets the output as UTF-8. The argument's type says
+    // whether a %s is wide (PrintfBuilder.Arg(char*)).
     // Wide formatted INPUT (w*scanf) lowers the same way to ScanfReader, which reads
     // the wide format as it stands.
     // ---------------------------------------------------------------------
 
     /// <summary><c>wprintf(fmt, …)</c> — wide formatted output to stdout. The emitter
     /// expands the variadic tail into the fluent <c>.Arg(…).Done()</c> chain.</summary>
-    public static PrintfBuilder wprintf(char* fmt) => new PrintfBuilder(WriterFor(stdout), fmt);
+    public static PrintfBuilder wprintf(char* fmt) => new PrintfBuilder(stdout, fmt);
 
     /// <summary><c>fwprintf(stream, fmt, …)</c> — wide formatted output to a stream.</summary>
-    public static PrintfBuilder fwprintf(FILE* stream, char* fmt) => new PrintfBuilder(WriterFor(stream), fmt);
+    public static PrintfBuilder fwprintf(FILE* stream, char* fmt) => new PrintfBuilder(stream, fmt);
 
     /// <summary><c>swprintf(s, n, fmt, …)</c> — wide formatted output into
     /// <paramref name="s"/>, at most <paramref name="n"/> wide chars including the
     /// terminating NUL (returns a negative value if it doesn't fit — C's swprintf
     /// contract, unlike snprintf).</summary>
-    public static WSprintfBuilder swprintf(char* s, ulong n, char* fmt) => new WSprintfBuilder(s, fmt, (int)Math.Min(n, int.MaxValue));
+    public static PrintfBuilder swprintf(char* s, ulong n, char* fmt) => new PrintfBuilder(s, (int)Math.Min(n, int.MaxValue), fmt);
 
     // ---------------------------------------------------------------------
     // Wide formatted input (wscanf / fwscanf / swscanf)

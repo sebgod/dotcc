@@ -281,7 +281,7 @@ public sealed unsafe class LibcTests
     [Fact]
     public void sprintf_long_arg_formats_as_integer()
     {
-        // Regression for SprintfBuilder.Arg(long): before it existed, a long
+        // Regression for sprintf's Arg(long): before it existed, a long
         // bound to Arg(float) and misformatted. A 10-digit value (beyond the
         // int range) exercises the dedicated overload.
         var dst = (byte*)malloc(32);

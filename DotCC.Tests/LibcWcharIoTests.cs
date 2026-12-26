@@ -78,6 +78,54 @@ public sealed unsafe class LibcWcharIoTests
         Wstr(buf).ShouldBe("abc");   // 3 chars + NUL fit
     }
 
+    [Fact]
+    public void swprintf_counts_wide_characters_and_keeps_a_lone_surrogate()
+    {
+        char* buf = stackalloc char[32];
+        swprintf(buf, 32, L16("w:%ls %d\n\0")).Arg(L16("\u00e9\0")).Arg(5).Done().ShouldBe(6);
+        Wstr(buf).ShouldBe("w:\u00e9 5\n");
+        char* lone = stackalloc char[2] { '\ud800', '\0' };
+        swprintf(buf, 32, L16("[%ls|%lc]\0")).Arg(lone).Arg((int)'\udc00').Done().ShouldBe(5);
+        Wstr(buf).ShouldBe("[\ud800|\udc00]");
+    }
+
+    /// <summary>In the wide functions the argument's type says whether <c>%s</c> is wide: a byte string is
+    /// decoded from UTF-8, and its width and precision count wide characters.</summary>
+    [Fact]
+    public void swprintf_takes_a_byte_string_in_wide_characters()
+    {
+        char* buf = stackalloc char[32];
+        swprintf(buf, 32, L16("[%4s|%.1s]\0")).Arg(L("\u00e9a\0"u8)).Arg(L("\u00e9a\0"u8)).Done().ShouldBe(8);
+        Wstr(buf).ShouldBe("[  \u00e9a|\u00e9]");
+    }
+
+    [Fact]
+    public void fwprintf_writes_utf8_and_returns_wide_characters()
+    {
+        var path = TempPath();
+        var w = Fopen(path, "w");
+        fwprintf(w, L16("w:%ls %d\n\0")).Arg(L16("\u00e9\0")).Arg(5).Done().ShouldBe(6);
+        fclose(w);
+        try
+        {
+            File.ReadAllBytes(path).ShouldBe(Encoding.UTF8.GetBytes("w:\u00e9 5\n"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void wprintf_returns_wide_characters()
+    {
+        var saved = Console.Out;
+        var captured = new StringWriter();
+        Console.SetOut(captured);
+        var n = 0;
+        try { n = wprintf(L16("w:%ls %d\n\0")).Arg(L16("\u00e9\0")).Arg(5).Done(); }
+        finally { Console.SetOut(saved); }
+        n.ShouldBe(6);
+        captured.ToString().ShouldBe("w:\u00e9 5\n");
+    }
+
     // ---- swscanf (wide formatted input from a string) --------------------
 
     [Fact]

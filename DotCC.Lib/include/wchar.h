@@ -24,7 +24,7 @@
    The wide-string library, wide character/line I/O, and wide formatted I/O are all
    provided (see the prototypes below): dotcc's narrow encoding is UTF-8, so wide I/O
    is a UTF-8<->UTF-16 conversion against the same byte streams <stdio.h> uses, and
-   the wide printf formats are transcoded to UTF-8 to reuse the byte engine; the
+   the wide printf forms format into wide characters and write a stream as UTF-8; the
    scanf engine reads a wide format and a wide source as they stand.
 
    NOT provided (out of scope): the explicit multibyte<->wide conversion model
@@ -107,8 +107,8 @@ wint_t   getwchar(void);
 wint_t   ungetwc(wint_t c, FILE* stream);
 wchar_t* fgetws(wchar_t* restrict s, int n, FILE* restrict stream);
 
-/* Wide formatted I/O. The printf forms transcode the wide format to UTF-8 and reuse
-   the byte engine; the scanf forms read it as it stands, and count widths and %n in
+/* Wide formatted I/O. The printf forms format into wide characters, so their counts
+   are wide characters, and write a stream as UTF-8; the scanf forms read it as it stands, and count widths and %n in
    wide characters. A wide %s/%c argument is a wchar_t*. swprintf bounds the
    write to n wide chars including the NUL (returning negative on overflow, per C —
    unlike snprintf). */

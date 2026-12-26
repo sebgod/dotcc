@@ -81,9 +81,12 @@ public sealed class ZigDebugPrintTests
     public void An_int128_above_long_max_keeps_its_value_under_percent_d()
     {
         // A zig comptime_int is a signed Int128, so {d} is %d; above long.MaxValue it must not come out negative.
-        var w = new StringWriter();
-        new DotCC.Libc.PrintfBuilder(w, "%d"u8).Arg((Int128)ulong.MaxValue).Done();
-        w.ToString().ShouldBe("18446744073709551615");
+        unsafe
+        {
+            var dst = stackalloc byte[32];
+            DotCC.Libc.Libc.snprintf(dst, 32, DotCC.Libc.Libc.L("%d\0"u8)).Arg((Int128)ulong.MaxValue).Done().ShouldBe(20);
+            System.Text.Encoding.ASCII.GetString(dst, 20).ShouldBe("18446744073709551615");
+        }
     }
 
     [Fact]

@@ -1,0 +1,10 @@
+precision 2 n=1 len=1 [h]
+precision 3 n=3 len=3 [hé]
+two accents n=2 len=2 [é]
+whole n=6 len=6 [héllo]
+width n=13 len=13 [   é|€   |]
+char n=6 len=6 [é €]
+swprintf %ls n=6 [héllo!]
+swprintf precision n=7 [hé|  é|]
+swprintf bytes n=5 [   é|]
+swprintf short n=-1

@@ -120,14 +120,16 @@ public static unsafe partial class Libc
         return one[0];
     }
 
-    /// <summary>One byte onto a socket (the <c>fputc</c>-on-an-fdopen'd-socket path).</summary>
-    private static bool SocketWriteByte(FileSlot s, byte b)
+    /// <summary>Bytes onto a socket (the <c>fputc</c>/<c>fprintf</c>-on-an-fdopen'd-socket path).</summary>
+    private static bool SocketWriteBytes(FileSlot s, ReadOnlySpan<byte> bytes)
     {
         if (s.Socket is not { } sock) { errno = ENOTSOCK; s.Err = true; return false; }
-        Span<byte> one = stackalloc byte[1];
-        one[0] = b;
-        int sent = sock.Send(one, SocketFlags.None, out var serr);
-        if (serr != SocketError.Success || sent != 1) { errno = SocketErrno(serr); s.Err = true; return false; }
+        while (!bytes.IsEmpty)
+        {
+            int sent = sock.Send(bytes, SocketFlags.None, out var serr);
+            if (serr != SocketError.Success || sent <= 0) { errno = SocketErrno(serr); s.Err = true; return false; }
+            bytes = bytes[sent..];
+        }
         return true;
     }
 
