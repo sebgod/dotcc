@@ -63,6 +63,8 @@ public unsafe ref struct PrintfBuilder
     private int _len;                 // the units written so far: printf's return value (C99 7.21.6.3)
     private Rec[]? _args;             // the recorded arguments, allocated by the first Arg
     private int _n;                   // how many are recorded
+    private char _high;               // the high surrogate of the last narrow %lc, waiting for its low one
+    private int _highEnd;             // where that %lc's U+FFFD ends in the output, 0 when there is none
 
     private PrintfBuilder(Sink sink)
     {
@@ -80,6 +82,8 @@ public unsafe ref struct PrintfBuilder
         _len = 0;
         _args = null;
         _n = 0;
+        _high = '\0';
+        _highEnd = 0;
     }
 
     /// <summary>A builder for <c>fprintf</c> over the NUL-terminated format at <paramref name="fmt"/>. The format is a
@@ -461,14 +465,30 @@ public unsafe ref struct PrintfBuilder
     }
 
     /// <summary><c>%c</c> and <c>%lc</c>. A narrow <c>%c</c> writes one byte as it is and <c>%lc</c> the UTF-8 of the
-    /// wide character; a wide function writes one wide character for either.</summary>
+    /// wide character; a wide function writes one wide character for either. A character past U+FFFF is two 16-bit
+    /// <c>wchar_t</c>s, so it takes two <c>%lc</c>: a narrow function joins them when nothing was written between.</summary>
     private void FormatChar(in Rec r, Spec spec)
     {
         var value = IntegerBits(r);
         if (IsWide || spec.Size == 64)
         {
             char c = unchecked((char)value);
+            if (!IsWide && _highEnd != 0 && _highEnd == _len && char.IsLowSurrogate(c))
+            {
+                // Take back the U+FFFD that stands for the high half and write the character whole.
+                _len -= 3;
+                _highEnd = 0;
+                ReadOnlySpan<char> pair = [_high, c];
+                TextField(pair, spec);
+                return;
+            }
             TextField(new ReadOnlySpan<char>(in c), spec);
+            // Padding after the U+FFFD (the `-` flag) would leave nothing to join onto.
+            if (!IsWide && char.IsHighSurrogate(c) && !(spec.Left && spec.Width > 3))
+            {
+                _high = c;
+                _highEnd = _len;
+            }
             return;
         }
         if (!spec.Left) { Fill(' ', spec.Width - 1); }

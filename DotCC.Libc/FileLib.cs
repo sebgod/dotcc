@@ -173,7 +173,19 @@ public static unsafe partial class Libc
 
     internal static bool WriteByteTo(FILE* f, byte b) => Slot(f) is { } s && WriteByteSlot(s, b);
 
-    private static bool WriteByteSlot(FileSlot s, byte b) => WriteSlot(s, new ReadOnlySpan<byte>(in b));
+    /// <summary>One byte, for <c>fputc</c>. A file takes it through <see cref="Stream.WriteByte"/>, which only fills
+    /// its buffer; every other backing, and a stream that cannot be written, goes the way of
+    /// <see cref="WriteSlot"/>.</summary>
+    private static bool WriteByteSlot(FileSlot s, byte b)
+    {
+        if (s.Stream is not { CanWrite: true } st) { return WriteSlot(s, new ReadOnlySpan<byte>(in b)); }
+        try
+        {
+            lock (s) { st.WriteByte(b); }
+        }
+        catch (IOException) { errno = EIO; s.Err = true; return false; }
+        return true;
+    }
 
     /// <summary>Write <paramref name="bytes"/> to <paramref name="f"/>: the one way <c>fputs</c>, <c>perror</c> and
     /// the printf family reach a stream. False, with errno EBADF, when there is no such stream or it cannot be
@@ -214,7 +226,7 @@ public static unsafe partial class Libc
     /// text they encode. The console is a <see cref="TextWriter"/>, so bytes must
     /// become chars: a per-stream <see cref="System.Text.Decoder"/> assembles each
     /// multi-byte sequence, including one written a byte at a time (<c>putchar</c>,
-    /// <c>fwrite</c>'s byte loop) or split across two writes (CPython's buffered
+    /// <c>fputc</c>) or split across two writes (CPython's buffered
     /// <c>write(1, …)</c>). A byte that is not valid UTF-8 becomes U+FFFD.
     /// </summary>
     private static void ConsoleWrite(FileSlot s, ReadOnlySpan<byte> bytes)
@@ -572,27 +584,24 @@ public static unsafe partial class Libc
     {
         var s = SlotByFd(fd);
         if (s == null) { errno = EBADF; return -1; }
-        // Socket fd: one Send of the whole buffer (the byte-loop below is for the
-        // file/console kinds whose backing has no bulk write).
+        // Socket fd: send's own count, which may be short of the buffer.
         if (s.Kind == FileSlot.K.Socket) { return SocketSendFrom(s, buf, count, 0); }
-        var src = (byte*)buf;
-        // Console fd: the whole buffer through the stream's UTF-8 decoder at once.
-        if (s.Kind is FileSlot.K.Out or FileSlot.K.Err)
+        var written = WriteBlock(s, (byte*)buf, count);
+        return (long)written;
+    }
+
+    /// <summary>Write <paramref name="count"/> bytes at <paramref name="src"/> to the slot, a chunk that a span can
+    /// view at a time, and return how many went out before the first chunk that could not be written.</summary>
+    private static ulong WriteBlock(FileSlot s, byte* src, ulong count)
+    {
+        ulong done = 0;
+        while (done < count)
         {
-            for (ulong done = 0; done < count;)
-            {
-                int chunk = (int)Math.Min(count - done, 1UL << 20);
-                ConsoleWrite(s, new ReadOnlySpan<byte>(src + done, chunk));
-                done += (ulong)chunk;
-            }
-            return (long)count;
+            var chunk = (int)Math.Min(count - done, 1UL << 20);
+            if (!WriteSlot(s, new ReadOnlySpan<byte>(src + done, chunk))) { break; }
+            done += (ulong)chunk;
         }
-        long written = 0;
-        for (; (ulong)written < count; written++)
-        {
-            if (!WriteByteSlot(s, src[written])) { break; }
-        }
-        return written;
+        return done;
     }
 
     /// <summary>POSIX <c>lseek(fd, offset, whence)</c> — reposition an fd's
@@ -945,18 +954,15 @@ public static unsafe partial class Libc
     public static ulong fwrite(void* ptr, ulong size, ulong nmemb, FILE* stream)
     {
         if (size == 0 || nmemb == 0) { return 0; }
-        var src = (byte*)ptr;
-        ulong total = size * nmemb;
-        // Stop at the first byte that can't be written (e.g. a read-only stream):
-        // C's fwrite returns the count of COMPLETE elements written, and the
-        // partial element is lost. errno / the error indicator are set by
-        // WriteByteTo, so g_write's `numbytes < len` check reports the failure.
-        ulong written = 0;
-        for (; written < total; written++)
+        if (Slot(stream) is not { } s)
         {
-            if (!WriteByteTo(stream, src[written])) { break; }
+            errno = EBADF;
+            return 0;
         }
-        return written / size;
+        // C's fwrite returns the count of COMPLETE elements written. A stream that
+        // cannot be written (e.g. a read-only one) sets errno and the error
+        // indicator, so g_write's `numbytes < len` check reports the failure.
+        return WriteBlock(s, (byte*)ptr, size * nmemb) / size;
     }
 
     // ---------------------------------------------------------------------
