@@ -10,7 +10,7 @@ namespace DotCC.Tests;
 /// <summary>
 /// Unit tests for the <c>sprintf</c> / <c>snprintf</c> fluent lowering. Like
 /// <c>printf</c>/<c>fprintf</c>, a variadic format call lowers to the
-/// <c>SprintfBuilder</c> shape <c>sprintf(dst, fmt).Arg(…).Done()</c> (the
+/// builder shape <c>sprintf(dst, fmt).Arg(…).Done()</c> (the
 /// builder's bound factories only take the fixed args; the <c>%</c>-args become
 /// <c>.Arg(…)</c> and <c>.Done()</c> flushes into the buffer). <c>snprintf</c>'s
 /// <c>int n</c> bound takes the store-conversion cast for an unsigned/wider C
@@ -68,7 +68,7 @@ public sealed class SprintfLoweringTests
     [Fact]
     public void sprintf_without_varargs_still_calls_done()
     {
-        // A SprintfBuilder left without .Done() never copies into the buffer, so
+        // A builder left without .Done() never copies into the buffer, so
         // .Done() is appended even when there are zero %-args.
         var emitted = Emit("""
             #include <stdio.h>

@@ -1,0 +1,16 @@
+text n=6 len=6: c3 a9 f0 9f 98 80
+string n=6 len=6: c3 a9 f0 9f 98 80
+precision 2 n=2 len=2: c3 a9
+precision 1 n=1 len=1: c3
+width n=7 len=7: 5b 20 20 20 c3 a9 5d
+left n=7 len=7: 5b c3 a9 20 20 20 5d
+byte n=1 len=1: e9
+two bytes n=2 len=2: c3 a9
+cut at 4 n=5 len=3: 61 62 c3
+cut inside n=5 len=3: 61 f0 9f
+count at 4 of 5
+é😀|
+printf returned 8
+éé|
+fprintf returned 6
+é joined

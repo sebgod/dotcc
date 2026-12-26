@@ -151,8 +151,8 @@ public static unsafe partial class Libc
         }
     }
 
-    // ---- the text accessor fprintf uses (PrintfBuilder binds a TextWriter;
-    //      FILE just supplies the right one). scanf reads the slot itself. ----
+    // ---- the text accessor the wide character output (fputwc / fputws) uses.
+    //      The byte functions and printf go through WriteBytesTo. ----
 
     // Pattern-match the slot directly (not `s?.Kind`): the `Stream: { } st`
     // sub-pattern binds the non-null backing stream and `s` binds the matched
@@ -165,30 +165,48 @@ public static unsafe partial class Libc
         _ => TextWriter.Null, // not an output stream — drop, don't throw
     };
 
-    // ---- byte helpers used by fputc/fputs/fgetc/fgets ----
+    // ---- byte helpers used by fputc/fputs/fgetc/fgets and the printf family ----
     //
-    // For files these hit the FileStream byte-exact (fputc/fgetc are
-    // byte-oriented in C); for the console they go through Console.* as chars,
-    // which is exactly correct for ASCII (matches dotcc's UTF-8-in-char* model).
+    // For files these hit the FileStream byte-exact (C's stdio is byte-oriented);
+    // for the console the bytes are decoded as UTF-8 (see ConsoleWrite), which
+    // matches dotcc's UTF-8-in-char* model.
 
     internal static bool WriteByteTo(FILE* f, byte b) => Slot(f) is { } s && WriteByteSlot(s, b);
 
-    private static bool WriteByteSlot(FileSlot s, byte b)
+    private static bool WriteByteSlot(FileSlot s, byte b) => WriteSlot(s, new ReadOnlySpan<byte>(in b));
+
+    /// <summary>Write <paramref name="bytes"/> to <paramref name="f"/>: the one way <c>fputs</c>, <c>perror</c> and
+    /// the printf family reach a stream. False, with errno EBADF, when there is no such stream or it cannot be
+    /// written.</summary>
+    internal static bool WriteBytesTo(FILE* f, ReadOnlySpan<byte> bytes)
     {
-        // Socket-backed fd: one byte onto the connection (fputc on an fdopen'd socket).
-        if (s.Kind == FileSlot.K.Socket) { return SocketWriteByte(s, b); }
+        if (Slot(f) is { } s) { return WriteSlot(s, bytes); }
+        errno = EBADF;
+        return false;
+    }
+
+    /// <summary>Write <paramref name="bytes"/> to the slot's backing: a socket's connection, a file's stream, or the
+    /// console. A stream that cannot be written (a file opened "r", <c>stdin</c>) sets errno and the error indicator,
+    /// where C's output functions then return EOF, a short count or a negative value.</summary>
+    private static bool WriteSlot(FileSlot s, ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty) { return true; }
+        if (s.Kind == FileSlot.K.Socket) { return SocketWriteBytes(s, bytes); }
         // Only file-backed slots carry a Stream; the console kinds have none.
         if (s.Stream is { } st)
         {
-            // A read-only stream (file opened "r") can't be written — C's fputc/
-            // fwrite return EOF / a short count and set the error indicator rather
-            // than faulting. Mirror that instead of letting Stream.WriteByte throw.
             if (!st.CanWrite) { errno = EBADF; s.Err = true; return false; }
-            st.WriteByte(b);
+            try
+            {
+                lock (s) { st.Write(bytes); }
+            }
+            catch (IOException) { errno = EIO; s.Err = true; return false; }
             return true;
         }
-        ConsoleWrite(s, new ReadOnlySpan<byte>(in b));
-        return true;
+        if (s.Kind is FileSlot.K.Out or FileSlot.K.Err) { ConsoleWrite(s, bytes); return true; }
+        errno = EBADF;
+        s.Err = true;
+        return false;
     }
 
     /// <summary>
@@ -201,12 +219,16 @@ public static unsafe partial class Libc
     /// </summary>
     private static void ConsoleWrite(FileSlot s, ReadOnlySpan<byte> bytes)
     {
-        var decoder = s.ConsoleOut ??= System.Text.Encoding.UTF8.GetDecoder();
+        var decoder = s.ConsoleOut ?? System.Threading.Interlocked.CompareExchange(ref s.ConsoleOut, System.Text.Encoding.UTF8.GetDecoder(), null) ?? s.ConsoleOut;
         var chars = System.Buffers.ArrayPool<char>.Shared.Rent(bytes.Length + 4);
         try
         {
-            int n = decoder.GetChars(bytes, chars, flush: false);
-            if (n > 0) { (s.Kind == FileSlot.K.Err ? Console.Error : Console.Out).Write(chars, 0, n); }
+            // A decoder is not thread-safe, and one write is one piece of output, as C's stdio has it.
+            lock (decoder)
+            {
+                int n = decoder.GetChars(bytes, chars, flush: false);
+                if (n > 0) { (s.Kind == FileSlot.K.Err ? Console.Error : Console.Out).Write(chars, 0, n); }
+            }
         }
         finally { System.Buffers.ArrayPool<char>.Shared.Return(chars); }
     }
@@ -1002,8 +1024,8 @@ public static unsafe partial class Libc
 
     /// <summary>
     /// Unbuffered <see cref="TextWriter"/> over a byte <see cref="Stream"/>:
-    /// each write encodes UTF-8 straight to the stream, so formatted output
-    /// (<c>fprintf</c>) and raw byte output (<c>fputc</c>/<c>fwrite</c>) on the
+    /// each write encodes UTF-8 straight to the stream, so wide character output
+    /// (<c>fputws</c>) and byte output (<c>fprintf</c>/<c>fputc</c>/<c>fwrite</c>) on the
     /// same handle stay correctly ordered.
     /// </summary>
     internal sealed class StreamFileWriter : TextWriter

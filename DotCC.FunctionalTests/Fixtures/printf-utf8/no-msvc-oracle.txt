@@ -1,0 +1,4 @@
+The fixture pins glibc's behaviour for UTF-8 text in the narrow printf family
+(bytes counted, a precision cutting inside a character, %zu, a "C.UTF-8" locale
+name). MSVC reads non-ASCII through the console code page and has no "C.UTF-8"
+locale by that name, so it is not the reference here.

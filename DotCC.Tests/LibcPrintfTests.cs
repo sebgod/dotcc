@@ -14,10 +14,11 @@ namespace DotCC.Tests;
 /// <c>vsnprintf</c> (a <c>va_list</c>): widths, precisions, <c>*</c>, flags and length
 /// modifiers as C has them (C11 7.21.6.1, GH #399). The expected strings are gcc's.
 /// </summary>
+[Collection("Console")]
 public sealed unsafe class LibcPrintfTests
 {
     /// <summary>What <paramref name="fmt"/> formats to through <c>snprintf</c>, its arguments added by <paramref name="args"/>.</summary>
-    private static string Sn(string fmt, Func<SprintfBuilder, SprintfBuilder> args)
+    private static string Sn(string fmt, Func<PrintfBuilder, PrintfBuilder> args)
     {
         var bytes = Encoding.UTF8.GetBytes(fmt + "\0");
         var dst = stackalloc byte[512];
@@ -142,11 +143,10 @@ public sealed unsafe class LibcPrintfTests
     [Fact]
     public void An_int128_above_long_max_keeps_its_value()
     {
-        // Only the FILE* builder takes an Int128 (the zig print path goes through it).
+        // A zig comptime_int arrives as an Int128.
         var big = (Int128)ulong.MaxValue;
-        var sink = new System.IO.StringWriter();
-        new PrintfBuilder(sink, "[%d] [%u] [%x]"u8).Arg(big).Arg(big).Arg(big).Done();
-        sink.ToString().ShouldBe("[18446744073709551615] [18446744073709551615] [ffffffffffffffff]");
+        Sn("[%d] [%u] [%x]", b => b.Arg(big).Arg(big).Arg(big))
+            .ShouldBe("[18446744073709551615] [18446744073709551615] [ffffffffffffffff]");
     }
 
     // ---- %n, and conversions with nothing to take -----------------------
@@ -273,5 +273,158 @@ public sealed unsafe class LibcPrintfTests
         Sn("[%012.3Lf] [%+012.3Le] [%010Lf] [%+LG]",
             b => b.Arg((Float128)(-1.5)).Arg((Float128)1.5).Arg(Float128.NegativeInfinity).Arg(Float128.PositiveInfinity))
             .ShouldBe("[-0000001.500] [+001.500e+00] [      -inf] [+INF]");
+    }
+
+    // ---- bytes: UTF-8 in, UTF-8 out (GH #398, #270) ---------------------
+
+    /// <summary>The bytes <c>snprintf</c> stores for <paramref name="fmt"/>, and that the count it returns is theirs.</summary>
+    private static byte[] Bytes(string fmt, Func<PrintfBuilder, PrintfBuilder> args)
+    {
+        var format = Encoding.UTF8.GetBytes(fmt + "\0");
+        var dst = stackalloc byte[512];
+        fixed (byte* f = format)
+        {
+            var n = args(snprintf(dst, 512, f)).Done();
+            dst[n].ShouldBe((byte)0);
+            return new ReadOnlySpan<byte>(dst, n).ToArray();
+        }
+    }
+
+    private static byte[] U8(string s) => Encoding.UTF8.GetBytes(s);
+
+    [Fact]
+    public void Sprintf_stores_utf8_and_counts_bytes()
+    {
+        var dst = stackalloc byte[32];
+        var n = sprintf(dst, L("%s\0"u8)).Arg(L("é😀\0"u8)).Done();
+        n.ShouldBe(6);
+        new ReadOnlySpan<byte>(dst, 7).ToArray().ShouldBe(new byte[] { 0xc3, 0xa9, 0xf0, 0x9f, 0x98, 0x80, 0 });
+    }
+
+    [Fact]
+    public void A_precision_and_a_width_on_a_string_count_bytes()
+    {
+        Bytes("%.2s", b => b.Arg(L("éa\0"u8))).ShouldBe(U8("é"));
+        Bytes("%.1s", b => b.Arg(L("é\0"u8))).ShouldBe(new byte[] { 0xc3 });
+        Bytes("[%5s]", b => b.Arg(L("é\0"u8))).ShouldBe(U8("[   é]"));
+        Bytes("[%-5s]", b => b.Arg(L("é\0"u8))).ShouldBe(U8("[é   ]"));
+    }
+
+    [Fact]
+    public void Percent_c_stores_the_byte_as_it_is()
+    {
+        Bytes("%c", b => b.Arg(0xE9)).ShouldBe(new byte[] { 0xE9 });
+        Bytes("[%3c]", b => b.Arg(0xE9)).ShouldBe(new byte[] { (byte)'[', (byte)' ', (byte)' ', 0xE9, (byte)']' });
+    }
+
+    [Fact]
+    public void Percent_lc_stores_the_utf8_of_the_wide_character()
+    {
+        Bytes("%lc", b => b.Arg(L16("\u00e9\0")[0])).ShouldBe(new byte[] { 0xc3, 0xa9 });
+        Bytes("[%3lc]", b => b.Arg((int)'\u00e9')).ShouldBe(U8("[ é]"));
+    }
+
+    [Fact]
+    public void Percent_ls_is_bounded_by_the_bytes_it_writes()
+    {
+        Bytes("%.2ls", b => b.Arg(L16("h\u00e9llo\0"))).ShouldBe(U8("h"));
+        Bytes("%.3ls", b => b.Arg(L16("h\u00e9llo\0"))).ShouldBe(U8("hé"));
+        Bytes("[%6ls]", b => b.Arg(L16("h\u00e9\0"))).ShouldBe(U8("[   hé]"));
+    }
+
+    [Fact]
+    public void A_surrogate_pair_is_written_whole_or_not_at_all()
+    {
+        Bytes("%.3ls", b => b.Arg(L16("\U0001F600\0"))).ShouldBeEmpty();
+        Bytes("%.4ls", b => b.Arg(L16("\U0001F600\0"))).ShouldBe(U8("\U0001F600"));
+    }
+
+    [Fact]
+    public void Snprintf_cut_inside_a_character_keeps_the_bytes_that_fit()
+    {
+        var dst = stackalloc byte[8];
+        for (var i = 0; i < 8; i++) { dst[i] = 0xFF; }
+        snprintf(dst, 3, L("a%s\0"u8)).Arg(L("é\0"u8)).Done().ShouldBe(3);
+        new ReadOnlySpan<byte>(dst, 4).ToArray().ShouldBe(new byte[] { (byte)'a', 0xc3, 0, 0xFF });
+        vsnprintf(dst, 3, L("a%s\0"u8), new VaList(new VaArg[] { L("é\0"u8) })).ShouldBe(3);
+        new ReadOnlySpan<byte>(dst, 4).ToArray().ShouldBe(new byte[] { (byte)'a', 0xc3, 0, 0xFF });
+    }
+
+    [Fact]
+    public void Vsprintf_stores_the_same_bytes()
+    {
+        var dst = stackalloc byte[32];
+        fixed (byte* f = "%s|%ls|%c\0"u8)
+        {
+            var n = vsprintf(dst, f, new VaList(new VaArg[] { L("é\0"u8), (void*)L16("é\0"), 0xE9 }));
+            n.ShouldBe(7);
+            new ReadOnlySpan<byte>(dst, 8).ToArray().ShouldBe(new byte[] { 0xc3, 0xa9, (byte)'|', 0xc3, 0xa9, (byte)'|', 0xE9, 0 });
+        }
+    }
+
+    // ---- streams --------------------------------------------------------
+
+    private static string TempPath() =>
+        System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"dotcc-printf-{Guid.NewGuid():N}.txt");
+
+    private static FILE* Fopen(string path, string mode)
+    {
+        var pb = Encoding.UTF8.GetBytes(path + "\0");
+        var mb = Encoding.UTF8.GetBytes(mode + "\0");
+        fixed (byte* pp = pb)
+        fixed (byte* mm = mb)
+        {
+            return fopen(pp, mm);
+        }
+    }
+
+    [Fact]
+    public void Printf_and_fputs_reach_a_file_byte_for_byte()
+    {
+        var path = TempPath();
+        try
+        {
+            var f = Fopen(path, "w");
+            fprintf(f, L("%c%s\0"u8)).Arg(0xE9).Arg(L("é\0"u8)).Done().ShouldBe(3);
+            var raw = stackalloc byte[3] { 0xFF, (byte)'x', 0 };
+            fputs(raw, f).ShouldBeGreaterThanOrEqualTo(0);
+            fclose(f);
+            System.IO.File.ReadAllBytes(path).ShouldBe(new byte[] { 0xE9, 0xc3, 0xa9, 0xFF, (byte)'x' });
+        }
+        finally { System.IO.File.Delete(path); }
+    }
+
+    [Fact]
+    public void Printing_to_a_stream_that_cannot_be_written_is_EBADF_and_negative()
+    {
+        var path = TempPath();
+        System.IO.File.WriteAllText(path, "x");
+        try
+        {
+            var f = Fopen(path, "r");
+            errno = 0;
+            fprintf(f, L("%d\0"u8)).Arg(1).Done().ShouldBeLessThan(0);
+            errno.ShouldBe(EBADF);
+            ferror(f).ShouldNotBe(0);
+            fputs(L("y\0"u8), f).ShouldBeLessThan(0);
+            fwprintf(f, L16("%d\0")).Arg(1).Done().ShouldBeLessThan(0);
+            fclose(f);
+        }
+        finally { System.IO.File.Delete(path); }
+    }
+
+    [Fact]
+    public void A_character_split_between_printf_and_putchar_joins_on_the_console()
+    {
+        var saved = Console.Out;
+        var captured = new System.IO.StringWriter();
+        Console.SetOut(captured);
+        try
+        {
+            printf(L("%c\0"u8)).Arg(0xC3).Done().ShouldBe(1);
+            putchar(0xA9);
+        }
+        finally { Console.SetOut(saved); }
+        captured.ToString().ShouldBe("é");
     }
 }

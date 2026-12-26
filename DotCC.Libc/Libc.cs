@@ -531,8 +531,8 @@ public static unsafe partial class Libc
     // FileLib.cs); `stdin`/`stdout`/`stderr` and `fopen` all hand back a
     // `FILE*`. `fprintf` is the underlying primitive; `printf` is
     // `fprintf(stdout, ...)`. `puts` is `fputs(s, stdout)` plus a newline.
-    // PrintfBuilder binds a TextWriter, which the FILE supplies (WriterFor), so
-    // it is FILE-agnostic. ScanfReader reads the FILE itself, byte by byte as
+    // PrintfBuilder formats into bytes and writes them to the FILE (WriteBytesTo),
+    // as fputs does. ScanfReader reads the FILE itself, byte by byte as
     // fgetc does, so the end-of-file indicator and the position stay right.
     // (stdin/stdout/stderr live in FileLib.cs alongside the FILE type.)
     // ---------------------------------------------------------------------
@@ -548,12 +548,12 @@ public static unsafe partial class Libc
     /// <remarks>
     /// Fluent rather than <c>params object[]</c> because raw pointers can't
     /// be boxed. The builder is a <c>ref struct</c> so it stays stack-only
-    /// and zero-alloc. The <c>FILE*</c> resolves to the right text sink via
-    /// <see cref="WriterFor"/> (console → Console.Out/Error, resolved live so
-    /// redirection holds; file → an unbuffered UTF-8 writer over the stream).
+    /// and zero-alloc. The <c>FILE*</c> is resolved in <see cref="PrintfBuilder.Done()"/>
+    /// (console → Console.Out/Error, resolved live so redirection holds; a file or
+    /// socket → its bytes).
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static PrintfBuilder fprintf(FILE* stream, byte* fmt) => new(WriterFor(stream), fmt);
+    public static PrintfBuilder fprintf(FILE* stream, byte* fmt) => new(stream, fmt);
 
     /// <summary><c>printf(fmt)</c> ≡ <c>fprintf(stdout, fmt)</c>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -563,38 +563,22 @@ public static unsafe partial class Libc
     /// <c>"…\0"u8</c> span, which safe code can do, so a function whose only pointer was its <c>printf</c> format
     /// needs no unsafe context. The format ends at its first NUL, as a C string does.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static PrintfBuilder printf(ReadOnlySpan<byte> fmt) => new(WriterFor(stdout), fmt);
+    public static PrintfBuilder printf(ReadOnlySpan<byte> fmt) => new(stdout, fmt);
 
     /// <inheritdoc cref="printf(byte*)"/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static PrintfBuilder Printf(byte* fmt) => printf(fmt);
 
     /// <summary>
-    /// <c>fputs(s, stream)</c> — write NUL-terminated UTF-8
-    /// <paramref name="s"/> to <paramref name="stream"/>. No newline (per
-    /// C standard — only <c>puts</c> appends one). Returns a non-negative
-    /// byte count on success.
+    /// <c>fputs(s, stream)</c> — write the bytes of NUL-terminated
+    /// <paramref name="s"/> to <paramref name="stream"/> as they are. No newline
+    /// (per C standard — only <c>puts</c> appends one). Returns the byte count,
+    /// or <c>EOF</c> when the stream cannot be written.
     /// </summary>
     public static int fputs(byte* s, FILE* stream)
     {
-        var w = WriterFor(stream);
-        if (s == null)
-        {
-            w.Write("(null)");
-            return 6;
-        }
-        int len = (int)strlen(s);
-        // A console stream shares its UTF-8 decoder with the byte writers, so a
-        // sequence split between a putchar / write and this fputs still assembles.
-        if (Slot(stream) is { Kind: FileSlot.K.Out or FileSlot.K.Err } console)
-        {
-            ConsoleWrite(console, new ReadOnlySpan<byte>(s, len));
-            return len;
-        }
-        // For a file-backed stream WriterFor returns an unbuffered UTF-8
-        // writer, so decode→write round-trips back to the original bytes.
-        w.Write(System.Text.Encoding.UTF8.GetString(s, len));
-        return len;
+        var bytes = s == null ? "(null)"u8 : new ReadOnlySpan<byte>(s, (int)strlen(s));
+        return WriteBytesTo(stream, bytes) ? bytes.Length : -1;
     }
 
     /// <summary>
@@ -604,18 +588,16 @@ public static unsafe partial class Libc
     public static int puts(byte* s)
     {
         int n = fputs(s, stdout);
-        WriteByteTo(stdout, (byte)'\n');
-        return n + 1;
+        return n >= 0 && WriteByteTo(stdout, (byte)'\n') ? n + 1 : -1;
     }
 
     /// <summary>
     /// <c>sprintf(dst, fmt, ...)</c> — format into <paramref name="dst"/>,
-    /// NUL-terminated. Returns the number of bytes that <em>would</em> have
-    /// been written (excl. NUL) — caller is responsible for sizing
-    /// <paramref name="dst"/>.
+    /// NUL-terminated. Returns the number of bytes written (excl. NUL) — caller is
+    /// responsible for sizing <paramref name="dst"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static SprintfBuilder sprintf(byte* dst, byte* fmt) => new(dst, fmt, capacity: -1);
+    public static PrintfBuilder sprintf(byte* dst, byte* fmt) => new(dst, -1, fmt);
 
     /// <summary>
     /// <c>snprintf(dst, n, fmt, ...)</c> — like <see cref="sprintf"/> but
@@ -625,8 +607,10 @@ public static unsafe partial class Libc
     /// truncated, matching C99.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static SprintfBuilder snprintf(byte* dst, ulong n, byte* fmt) =>
-        new(dst, fmt, capacity: n == 0 ? SprintfBuilder.NoStore : (int)Math.Min(n - 1, int.MaxValue));
+    public static PrintfBuilder snprintf(byte* dst, ulong n, byte* fmt) => new(dst, SnprintfCapacity(n), fmt);
+
+    /// <summary>The most bytes <c>snprintf</c> of size <paramref name="n"/> stores before its NUL.</summary>
+    private static int SnprintfCapacity(ulong n) => n == 0 ? PrintfBuilder.NoStore : (int)Math.Min(n - 1, int.MaxValue);
 
     /// <summary>
     /// <c>fscanf(stream, fmt)</c> — start a fluent scan chain reading from

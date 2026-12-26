@@ -192,12 +192,14 @@ public static unsafe partial class Libc
     /// </summary>
     public static void perror(byte* s)
     {
+        // Taken first: a write that fails sets errno.
+        var message = strerror(errno);
         if (s != null && *s != 0)
         {
             fputs(s, stderr);
-            WriterFor(stderr).Write(": ");
+            fputs(L(": \0"u8), stderr);
         }
-        fputs(strerror(errno), stderr);
+        fputs(message, stderr);
         WriteByteTo(stderr, (byte)'\n');
     }
 }

@@ -194,6 +194,8 @@ printf-float-specs
 printf-format
 printf-int-specs
 printf-octal
+printf-utf8
+printf-wide-counts
 ptr-arith-arrow
 ptr-to-array
 qsort-bsearch

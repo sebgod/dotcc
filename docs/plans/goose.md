@@ -59,7 +59,8 @@ in dotcc's output:
 - the comma lambdas (gone where a temp could take their place, above);
 - `params VaArg[]` on each call to a variadic function (C# 13's `params ReadOnlySpan<VaArg>`
   would keep it on the stack);
-- `SprintfBuilder`'s `StringWriter`, string and `byte[]` per `sprintf`.
+- ~~a `StringWriter`, string and `byte[]` per `sprintf`~~ gone (#399): the printf family reuses a
+  per-thread buffer.
 
 Plan: a test that runs each Goose sample and asserts its allocation after startup is zero
 (`GC.GetTotalAllocatedBytes` around `main`), then remove the allocators it finds; then a
