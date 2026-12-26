@@ -29,10 +29,11 @@ namespace DotCC.Libc;
 /// <c>Arg</c> calls would need it pinned.
 /// </para>
 /// <para>
-/// Supported format string: <c>%[-+0 #][width][.precision][lhzL]conv</c>
-/// where <c>conv</c> ∈ <c>d i x X c f e g s u %</c>. Length modifiers
-/// are parsed and discarded — the receiving <c>Arg</c> overload already
-/// carries the type information.
+/// The format drives: <see cref="Done"/> walks it once and each conversion takes
+/// its arguments from the recorded list. The grammar is
+/// <c>%[-+ #0][width|*][.precision|.*][hh|h|l|ll|j|z|t|q|L]conv</c> with
+/// <c>conv</c> one of <c>d i u o x X c s S p f F e E g G a A n %</c>. The
+/// conversion decides the sign and the length modifier the width, as in C.
 /// </para>
 /// </remarks>
 public unsafe ref struct PrintfBuilder
@@ -99,111 +100,14 @@ public unsafe ref struct PrintfBuilder
         public byte Conv;
         public int Width;
         public int Precision;
+        public bool StarWidth;       // the width is the next argument (`*`)
+        public bool StarPrecision;   // the precision is the next argument (`.*`)
+        public int Size;             // the integer width the length modifier names: 8, 16 or 64; 0 is none (or `L`)
         public bool Left;
         public bool Zero;
         public bool Plus;
         public bool Space;
-        public bool Alt;   // the `#` flag (e.g. %#o forces a leading 0)
-    }
-
-    /// <summary>Format <paramref name="v"/> as unsigned octal (no prefix). C's
-    /// <c>%o</c> treats the argument as unsigned, so callers widen the bit
-    /// pattern (e.g. <c>(uint)</c> / <c>(ulong)</c>) before calling.</summary>
-    private static string FormatOctal(ulong v)
-    {
-        if (v == 0) { return "0"; }
-        Span<char> buf = stackalloc char[22]; // 64-bit octal is ≤ 22 digits
-        int i = buf.Length;
-        while (v != 0) { buf[--i] = (char)('0' + (int)(v & 7)); v >>= 3; }
-        return new string(buf[i..]);
-    }
-
-    /// <summary>Apply the <c>#</c> flag to an octal string: force a leading
-    /// zero unless it already has one.</summary>
-    private static string AltOctal(string s, Spec spec) =>
-        spec.Alt && s.Length > 0 && s[0] != '0' ? "0" + s : s;
-
-    /// <summary>Format an <c>int</c> for <c>%d %i %u %x %X %o %c</c> and the float specs.</summary>
-    private void FmtInt(int v)
-    {
-        var spec = ConsumeUntilSpec();
-        var ci = CultureInfo.InvariantCulture;
-        string s;
-        switch (spec.Conv)
-        {
-            case (byte)'d': case (byte)'i':
-                s = PadInt(v, spec, ci);
-                break;
-            case (byte)'u': s = PadInt((uint)v, spec, ci); break; // unsigned bit pattern
-            case (byte)'x': s = (spec.Alt ? "0x" : "") + v.ToString("x", ci); break;
-            case (byte)'X': s = (spec.Alt ? "0X" : "") + v.ToString("X", ci); break;
-            case (byte)'o': s = AltOctal(FormatOctal((uint)v), spec); break; // # handled by AltOctal
-            case (byte)'c': s = ((char)v).ToString(); break;
-            case (byte)'f': case (byte)'e': case (byte)'E': case (byte)'g': case (byte)'G':
-                // Integer formatted via the float path — same precision rules apply.
-                s = FormatFloat((double)v, spec, ci);
-                break;
-            default: s = v.ToString(ci); break;
-        }
-        Emit(ApplyWidth(s, spec));
-    }
-
-    /// <summary>Format a <c>double</c> for the float specs (and an integer spec, as C would print its bits as a number).</summary>
-    private void FmtDouble(double v)
-    {
-        var spec = ConsumeUntilSpec();
-        var ci = CultureInfo.InvariantCulture;
-        string s;
-        switch (spec.Conv)
-        {
-            case (byte)'d': case (byte)'i':
-                s = ((int)v).ToString(ci);
-                break;
-            case (byte)'a':
-                s = FormatHexFloat(v, upper: false, ci, spec.Precision);
-                if (spec.Plus && !double.IsNegative(v) && v != 0.0) { s = "+" + s; }
-                else if (spec.Space && !double.IsNegative(v) && v != 0.0) { s = " " + s; }
-                break;
-            case (byte)'A':
-                s = FormatHexFloat(v, upper: true, ci, spec.Precision);
-                if (spec.Plus && !double.IsNegative(v) && v != 0.0) { s = "+" + s; }
-                else if (spec.Space && !double.IsNegative(v) && v != 0.0) { s = " " + s; }
-                break;
-            case (byte)'f': case (byte)'e': case (byte)'E': case (byte)'g': case (byte)'G':
-            default:
-                s = FormatFloat(v, spec, ci);
-                break;
-        }
-        // An infinity or NaN is padded with spaces, the 0 flag notwithstanding, as glibc does.
-        if (!double.IsFinite(v)) { spec.Zero = false; }
-        Emit(ApplyWidth(s, spec));
-    }
-
-    /// <summary>Apply precision to an integer or unsigned string.</summary>
-    private static string PadInt(long v, Spec spec, CultureInfo ci)
-    {
-        string sign = "";
-        ulong abs;
-        if (v < 0) { sign = "-"; abs = unchecked((ulong)(-v)); }
-        else if (spec.Plus) { sign = "+"; abs = (ulong)v; }
-        else if (spec.Space) { sign = " "; abs = (ulong)v; }
-        else { abs = (ulong)v; }
-        // Precision 0 with value 0 → empty string (C99 §7.21.6.1).
-        if (spec.Precision == 0 && abs == 0) return sign;
-        string s = abs.ToString(ci);
-        if (spec.Precision > s.Length)
-            s = s.PadLeft(spec.Precision, '0');
-        return sign + s;
-    }
-
-    private static string PadInt(ulong v, Spec spec, CultureInfo ci)
-    {
-        // Precision 0 with value 0 → empty string.
-        if (spec.Precision == 0 && v == 0) return "";
-        string s = v.ToString(ci);
-        if (spec.Precision > s.Length)
-            s = s.PadLeft(spec.Precision, '0');
-        return s;
+        public bool Alt;             // the `#` flag (e.g. %#o forces a leading 0)
     }
 
     /// <summary>Format a double as a C99 <c>%a</c> hex float (e.g.
@@ -304,174 +208,237 @@ public unsafe ref struct PrintfBuilder
         return sb.ToString();
     }
 
-    /// <summary>
-    /// <c>_Float128</c> (binary128). The <c>L</c> length modifier is parsed and
-    /// ignored by <see cref="ParseSpec"/> (this overload already carries the
-    /// type), so <c>%Lf</c>/<c>%Le</c>/<c>%Lg</c> route here and format at full
-    /// quad precision via <see cref="Float128"/>'s own correctly-rounded
-    /// decimal conversion — no narrowing to double.
-    /// </summary>
-    private void FmtF128(Float128 v)
+    /// <summary>One recorded argument's value as a 64-bit integer: an integer's bits, a pointer's address, a floating
+    /// value converted (as <c>%d</c> of a <c>double</c> has always printed it).</summary>
+    private static long IntegerBits(in Rec r) => r.Kind switch
     {
-        var spec = ConsumeUntilSpec();
-        var prec = spec.Precision >= 0 ? spec.Precision : 6;
-        bool nonNeg = !Float128.IsNegative(v) && !Float128.IsNaN(v);
-        string s = spec.Conv switch
-        {
-            (byte)'d' or (byte)'i' => Float128.ToInt64(v).ToString(CultureInfo.InvariantCulture),
-            (byte)'e' => v.ToScientificString(prec, upper: false),
-            (byte)'E' => v.ToScientificString(prec, upper: true),
-            (byte)'g' => v.ToGeneralString(spec.Precision >= 0 ? prec : 6, upper: false),
-            (byte)'G' => v.ToGeneralString(spec.Precision >= 0 ? prec : 6, upper: true),
-            (byte)'F' => v.ToFixedString(prec).ToUpperInvariant(), // INF/NAN
-            _ => v.ToFixedString(prec),                            // 'f' and fallback
-        };
-        if (spec.Plus && nonNeg) { s = "+" + s; }
-        else if (spec.Space && nonNeg) { s = " " + s; }
-        Emit(ApplyWidth(s, spec));
+        'd' => (int)BitConverter.Int64BitsToDouble(r.A),
+        'F' => Float128.ToInt64(Quad(r)),
+        _ => r.A,
+    };
+
+    /// <summary>The <c>_Float128</c> an <c>F</c> record holds.</summary>
+    private static Float128 Quad(in Rec r)
+    {
+        var bits = new System.UInt128(unchecked((ulong)r.B), unchecked((ulong)r.A));
+        return System.Runtime.CompilerServices.Unsafe.BitCast<System.UInt128, Float128>(bits);
     }
 
-    /// <summary>A zig <c>comptime_int</c> value (C# <see cref="System.Int128"/>, e.g. <c>const g = std.math.gcd(48, 180);</c>):
-    /// formatted by the 64-bit overload that holds it, else as its full decimal / hex digits.</summary>
-    private void FmtInt128(System.Int128 v)
+    /// <summary>Format one argument under a conversion spec whose <c>*</c>s are already filled in.</summary>
+    private void Convert(in Rec r, Spec spec)
     {
-        var spec = ConsumeUntilSpec();
-        var ci = CultureInfo.InvariantCulture;
-        var s = spec.Conv switch
-        {
-            (byte)'x' => (spec.Alt ? "0x" : "") + v.ToString("x", ci),
-            (byte)'X' => (spec.Alt ? "0X" : "") + v.ToString("X", ci),
-            _ => v.ToString(ci),
-        };
-        Emit(ApplyWidth(s, spec));
-    }
-
-    /// <summary>Format a <c>long</c> (the extended integer family) at full 64-bit width.</summary>
-    private void FmtLong(long v)
-    {
-        var spec = ConsumeUntilSpec();
-        var ci = CultureInfo.InvariantCulture;
-        string s;
         switch (spec.Conv)
         {
-            case (byte)'d': case (byte)'i':
-                s = PadInt(v, spec, ci);
+            case (byte)'d': case (byte)'i': case (byte)'u': case (byte)'o': case (byte)'x': case (byte)'X':
+                FormatInteger(r, spec);
                 break;
-            case (byte)'u': s = PadInt((ulong)v, spec, ci); break; // unsigned bit pattern
-            case (byte)'x': s = (spec.Alt ? "0x" : "") + v.ToString("x", ci); break;
-            case (byte)'X': s = (spec.Alt ? "0X" : "") + v.ToString("X", ci); break;
-            case (byte)'o': s = AltOctal(FormatOctal((ulong)v), spec); break; // # handled by AltOctal
-            case (byte)'f': case (byte)'e': case (byte)'E': case (byte)'g': case (byte)'G':
-                s = FormatFloat((double)v, spec, ci);
+            case (byte)'c':
+                spec.Zero = false;
+                Field(((char)IntegerBits(r)).ToString(), 0, spec);
                 break;
-            default: s = v.ToString(ci); break;
+            case (byte)'s': case (byte)'S':
+                FormatString(r, spec);
+                break;
+            case (byte)'p':
+                FormatPointer(r, spec);
+                break;
+            case (byte)'n':
+                StoreCount(r, spec);
+                break;
+            default:
+                FormatFloating(r, spec);
+                break;
         }
-        Emit(ApplyWidth(s, spec));
     }
 
-    /// <summary>Format an <c>unsigned long</c> for <c>%u %d %x %X %o</c>.</summary>
-    private void FmtULong(ulong v)
+    /// <summary>The one integer formatter, for <c>d i u o x X</c> over every integer argument (C11 7.21.6.1). The
+    /// conversion decides the sign and the length modifier the width: <c>hh</c> and <c>h</c> narrow the value first,
+    /// and with no modifier a 64-bit argument keeps its 64 bits. The precision is the least number of digits.</summary>
+    private void FormatInteger(in Rec r, Spec spec)
     {
-        var spec = ConsumeUntilSpec();
+        var signed = spec.Conv is (byte)'d' or (byte)'i';
+        var size = spec.Size != 0 ? spec.Size : r.Kind is 'i' or 'v' or 'd' ? 32 : 64;
+        System.UInt128 magnitude;
+        var negative = false;
+        if (r.Kind == 'H' && size >= 64)
+        {
+            // A zig comptime_int beyond the 64-bit range is the value it is.
+            var wide = new System.Int128(unchecked((ulong)r.B), unchecked((ulong)r.A));
+            negative = signed && wide < 0;
+            magnitude = unchecked((System.UInt128)(negative ? -wide : wide));
+        }
+        else if (signed)
+        {
+            var bits = IntegerBits(r);
+            long v = size switch { 8 => unchecked((sbyte)bits), 16 => unchecked((short)bits), 32 => unchecked((int)bits), _ => bits };
+            negative = v < 0;
+            magnitude = negative ? unchecked((ulong)-v) : (ulong)v;
+        }
+        else
+        {
+            var bits = unchecked((ulong)IntegerBits(r));
+            magnitude = size switch { 8 => unchecked((byte)bits), 16 => unchecked((ushort)bits), 32 => unchecked((uint)bits), _ => bits };
+        }
+
+        var ci = CultureInfo.InvariantCulture;
+        var digits = spec.Precision == 0 && magnitude == 0 ? "" : spec.Conv switch
+        {
+            (byte)'x' => magnitude.ToString("x", ci),
+            (byte)'X' => magnitude.ToString("X", ci),
+            (byte)'o' => Octal(magnitude),
+            _ => magnitude.ToString(ci),
+        };
+        if (spec.Precision > digits.Length) { digits = digits.PadLeft(spec.Precision, '0'); }
+        // `#` gives octal one leading 0, and a hex value that is not zero its 0x.
+        if (spec.Alt && spec.Conv == (byte)'o' && (digits.Length == 0 || digits[0] != '0')) { digits = "0" + digits; }
+        var head = negative ? "-" : signed && spec.Plus ? "+" : signed && spec.Space ? " " : "";
+        if (spec.Alt && magnitude != 0 && spec.Conv is (byte)'x' or (byte)'X') { head = spec.Conv == (byte)'x' ? "0x" : "0X"; }
+        if (spec.Precision >= 0) { spec.Zero = false; }
+        Field(head + digits, head.Length, spec);
+    }
+
+    /// <summary>The octal digits of <paramref name="v"/>.</summary>
+    private static string Octal(System.UInt128 v)
+    {
+        if (v == 0) { return "0"; }
+        Span<char> buf = stackalloc char[43]; // 128-bit octal is at most 43 digits
+        var i = buf.Length;
+        while (v != 0) { buf[--i] = (char)('0' + (int)(v & 7)); v >>= 3; }
+        return new string(buf[i..]);
+    }
+
+    /// <summary>The floating conversions. The argument's type, not the <c>L</c> modifier, picks the precision: a
+    /// <c>_Float128</c> formats at full quad precision through its own correctly rounded decimal conversion.</summary>
+    private void FormatFloating(in Rec r, Spec spec)
+    {
         var ci = CultureInfo.InvariantCulture;
         string s;
-        switch (spec.Conv)
+        bool finite;
+        if (r.Kind == 'F')
         {
-            case (byte)'u':
-            case (byte)'d': case (byte)'i':
-                s = v.ToString(ci);
-                break;
-            case (byte)'x': s = v.ToString("x", ci); break;
-            case (byte)'X': s = v.ToString("X", ci); break;
-            case (byte)'o': s = AltOctal(FormatOctal(v), spec); break;
-            default: s = v.ToString(ci); break;
-        }
-        Emit(ApplyWidth(s, spec));
-    }
-
-    /// <summary>A zig byte slice for <c>%s</c> (<c>std.debug.print("{s}", .{slice})</c>): exactly <c>Len</c> bytes, with no
-    /// NUL to look for, as zig's <c>{s}</c> prints; a precision still caps it.</summary>
-    private void FmtSlice(byte* ptr, long len)
-    {
-        var spec = ConsumeUntilSpec();
-        var s = len == 0 ? "" : System.Text.Encoding.UTF8.GetString(ptr, checked((int)len));
-        if (spec.Precision >= 0 && spec.Precision < s.Length) { s = s[..spec.Precision]; }
-        Emit(ApplyWidth(s, spec));
-    }
-
-    /// <summary>A C string or any pointer: <c>%s</c> reads the NUL-terminated bytes, <c>%p</c> prints the address.</summary>
-    private void FmtBytePtr(byte* v)
-    {
-        var spec = ConsumeUntilSpec();
-        string s;
-        if (spec.Conv == (byte)'s' && v != null)
-        {
-            int len = 0;
-            while (v[len] != 0) { len++; }
-            s = System.Text.Encoding.UTF8.GetString(v, len);
-            // Precision on `%s` caps the string length per C99.
-            if (spec.Precision >= 0 && spec.Precision < s.Length)
+            var q = Quad(r);
+            var prec = spec.Precision >= 0 ? spec.Precision : 6;
+            var nonNeg = !Float128.IsNegative(q) && !Float128.IsNaN(q);
+            s = spec.Conv switch
             {
-                s = s[..spec.Precision];
+                (byte)'e' => q.ToScientificString(prec, upper: false),
+                (byte)'E' => q.ToScientificString(prec, upper: true),
+                (byte)'g' => q.ToGeneralString(prec, upper: false),
+                (byte)'G' => q.ToGeneralString(prec, upper: true),
+                (byte)'F' => q.ToFixedString(prec).ToUpperInvariant(), // INF/NAN
+                _ => q.ToFixedString(prec),                            // 'f' and fallback
+            };
+            if (spec.Plus && nonNeg) { s = "+" + s; }
+            else if (spec.Space && nonNeg) { s = " " + s; }
+            finite = true;
+        }
+        else
+        {
+            var v = r.Kind switch
+            {
+                'd' => BitConverter.Int64BitsToDouble(r.A),
+                'v' => BitConverter.Int64BitsToDouble(r.B),
+                'H' => (double)new System.Int128(unchecked((ulong)r.B), unchecked((ulong)r.A)),
+                _ => (double)r.A,
+            };
+            finite = double.IsFinite(v);
+            if (spec.Conv is (byte)'a' or (byte)'A')
+            {
+                s = FormatHexFloat(v, upper: spec.Conv == (byte)'A', ci, spec.Precision);
+                if (spec.Plus && !double.IsNegative(v)) { s = "+" + s; }
+                else if (spec.Space && !double.IsNegative(v)) { s = " " + s; }
+            }
+            else
+            {
+                s = FormatFloat(v, spec, ci);
             }
         }
-        else if (spec.Conv == (byte)'p')
-        {
-            // glibc-shaped %p: a null pointer is "(nil)"; otherwise "0x" + the address
-            // in lowercase hex with no leading zeros. Matches clang/gcc (and the wat
-            // backend), so the same C program prints the same shape on both targets.
-            s = v == null
-                ? "(nil)"
-                : "0x" + ((ulong)v).ToString("x", CultureInfo.InvariantCulture);
-        }
-        else if (v == null)
-        {
-            s = "(null)";
-        }
-        else
-        {
-            // Wrong spec for a pointer → print the address. System-qualified
-            // because emitted user code can `typedef int* IntPtr;` and
-            // shadow the BCL type at file scope via `using unsafe IntPtr = int*;`.
-            s = ((System.IntPtr)v).ToString("X");
-        }
-        Emit(ApplyWidth(s, spec));
+        // Zeros go after the sign (and %a's 0x); an infinity or NaN is padded with spaces, the 0 flag
+        // notwithstanding, as glibc does.
+        var head = s.Length > 0 && s[0] is '-' or '+' or ' ' ? 1 : 0;
+        if (finite && spec.Conv is (byte)'a' or (byte)'A') { head += 2; }
+        if (!finite) { spec.Zero = false; }
+        Field(s, head, spec);
     }
 
-    /// <summary>
-    /// A wide-string (<c>wchar_t*</c> = C# <c>char*</c>) argument — the wide
-    /// <c>%s</c> / <c>%ls</c> spec used by <c>wprintf</c>/<c>fwprintf</c>/<c>swprintf</c>
-    /// (whose format is transcoded to UTF-8, so the spec is parsed identically; only
-    /// the argument is UTF-16). Reads the NUL-terminated UTF-16 string and writes it,
-    /// honoring precision. Narrow <c>printf</c> never passes a <c>char*</c> (its
-    /// <c>%s</c> is a <c>byte*</c>), so this is wide-only.
-    /// </summary>
-    private void FmtCharPtr(char* v)
+    /// <summary><c>%s</c> and <c>%ls</c>: a C string, a wide string or a zig byte slice. The precision is the most
+    /// characters taken.</summary>
+    private void FormatString(in Rec r, Spec spec)
     {
-        var spec = ConsumeUntilSpec();
+        var wide = r.Kind == 'w' || spec.Conv == (byte)'S' || spec.Size == 64;
         string s;
-        if ((spec.Conv == (byte)'s' || spec.Conv == (byte)'S') && v != null)
+        switch (r.Kind)
         {
-            int len = 0;
-            while (v[len] != 0) { len++; }
-            s = new string(v, 0, len);
-            if (spec.Precision >= 0 && spec.Precision < s.Length) { s = s[..spec.Precision]; }
+            case 'S':
+                // Exactly Len bytes, with no NUL to look for, as zig's {s} prints.
+                s = r.B == 0 ? "" : Encoding.UTF8.GetString((byte*)r.A, checked((int)r.B));
+                break;
+            case 'B':
+                var copy = r.Obj as byte[] ?? Array.Empty<byte>();
+                s = Encoding.UTF8.GetString(copy, 0, System.Math.Max(0, Array.IndexOf(copy, (byte)0)));
+                break;
+            case 's': case 'w': case 'v':
+                if (r.A == 0) { s = "(null)"; }
+                else if (wide) { s = new string((char*)r.A); }
+                else { s = Encoding.UTF8.GetString(System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)r.A)); }
+                break;
+            default:
+                s = IntegerBits(r).ToString(CultureInfo.InvariantCulture);
+                break;
         }
-        else if (v == null)
+        var isNull = r.A == 0 && r.Kind is 's' or 'w' or 'v';
+        if (!isNull && spec.Precision >= 0 && spec.Precision < s.Length) { s = s[..spec.Precision]; }
+        spec.Zero = false;
+        Field(s, 0, spec);
+    }
+
+    /// <summary><c>%p</c>, glibc-shaped: <c>(nil)</c> for a null pointer, else <c>0x</c> and the address in lowercase hex
+    /// with no leading zeros, as the wat target prints it.</summary>
+    private void FormatPointer(in Rec r, Spec spec)
+    {
+        var address = unchecked((ulong)IntegerBits(r));
+        if (r.Obj is byte[] copy)
         {
-            s = "(null)";
+            fixed (byte* p = copy) { address = (ulong)p; }
         }
-        else
+        spec.Zero = false;
+        Field(address == 0 ? "(nil)" : "0x" + address.ToString("x", CultureInfo.InvariantCulture), 0, spec);
+    }
+
+    /// <summary><c>%n</c>: store the count so far through its pointer, at the size its modifier names.</summary>
+    private readonly void StoreCount(in Rec r, Spec spec)
+    {
+        if (r.Kind is not ('s' or 'w' or 'v') || r.A == 0) { return; }
+        var p = (void*)r.A;
+        switch (spec.Size)
         {
-            s = ((System.IntPtr)v).ToString("X");
+            case 8: *(sbyte*)p = unchecked((sbyte)_count); break;
+            case 16: *(short*)p = unchecked((short)_count); break;
+            case 64: *(long*)p = _count; break;
+            default: *(int*)p = _count; break;
         }
-        Emit(ApplyWidth(s, spec));
+    }
+
+    /// <summary>Lay <paramref name="s"/> out in the spec's field and write it: spaces after it under <c>-</c>, else
+    /// zeros after its first <paramref name="head"/> characters (the sign or <c>0x</c>) under <c>0</c>, else spaces
+    /// before it. Every conversion ends here.</summary>
+    private void Field(string s, int head, Spec spec)
+    {
+        var fill = spec.Width - s.Length;
+        if (fill > 0)
+        {
+            if (spec.Left) { s = s.PadRight(spec.Width, ' '); }
+            else if (spec.Zero) { s = s.Insert(head, new string('0', fill)); }
+            else { s = s.PadLeft(spec.Width, ' '); }
+        }
+        Emit(s);
     }
 
     /// <summary>One recorded argument: what <c>Arg</c> was handed, tagged by how <see cref="Done"/> formats it. <c>i</c> int,
-    /// <c>l</c> long, <c>u</c> ulong, <c>d</c> double (bits in <c>A</c>), <c>F</c> Float128 (<c>A</c> low bits, <c>B</c> high), <c>H</c> Int128 beyond 64 bits
+    /// <c>l</c> long and ulong, <c>d</c> double (bits in <c>A</c>), <c>F</c> Float128 (<c>A</c> low bits, <c>B</c> high), <c>H</c> Int128 beyond 64 bits
     /// (<c>A</c> low, <c>B</c> high), <c>s</c> byte* and <c>w</c> char* (the address in <c>A</c>, read only in Done),
-    /// <c>S</c> a byte slice (<c>A</c> pointer, <c>B</c> length), <c>B</c> a copied NUL-terminated span (<c>Obj</c> a byte[] rented from the shared pool).</summary>
+    /// <c>S</c> a byte slice (<c>A</c> pointer, <c>B</c> length), <c>B</c> a copied NUL-terminated span (<c>Obj</c> a byte[] rented from the shared pool),
+    /// <c>v</c> a <c>va_list</c> argument (<c>A</c> its bits as an integer, <c>B</c> as a double).</summary>
     private struct Rec
     {
         public char Kind;
@@ -509,7 +476,7 @@ public unsafe ref struct PrintfBuilder
     public PrintfBuilder Arg(long v) { Push(new Rec { Kind = 'l', A = v }); return this; }
 
     /// <summary>Record an <c>unsigned long</c>.</summary>
-    public PrintfBuilder Arg(ulong v) { Push(new Rec { Kind = 'u', A = unchecked((long)v) }); return this; }
+    public PrintfBuilder Arg(ulong v) { Push(new Rec { Kind = 'l', A = unchecked((long)v) }); return this; }
 
     /// <summary>Record a <c>double</c>.</summary>
     public PrintfBuilder Arg(double v) { Push(new Rec { Kind = 'd', A = BitConverter.DoubleToInt64Bits(v) }); return this; }
@@ -522,12 +489,20 @@ public unsafe ref struct PrintfBuilder
         return this;
     }
 
-    /// <summary>A zig <c>comptime_int</c> value: recorded as the 64-bit overload that holds it, else as its two halves.</summary>
+    /// <summary>A zig <c>comptime_int</c> value: recorded as a <c>long</c> when one holds it, else as its two halves, so
+    /// a value above <c>long.MaxValue</c> prints as the value it is under <c>%d</c> too.</summary>
     public PrintfBuilder Arg(System.Int128 v)
     {
         if (v >= long.MinValue && v <= long.MaxValue) { return Arg((long)v); }
-        if (v >= 0 && v <= ulong.MaxValue) { return Arg((ulong)v); }
         Push(new Rec { Kind = 'H', A = unchecked((long)(ulong)(v & ulong.MaxValue)), B = unchecked((long)(ulong)(v >> 64)) });
+        return this;
+    }
+
+    /// <summary>An argument of a <c>va_list</c>, recorded as it is: the conversion that takes it reads it at the type
+    /// it names (the <c>v…printf</c> family).</summary>
+    internal PrintfBuilder ArgVa(Libc.VaArg v)
+    {
+        Push(new Rec { Kind = 'v', A = (long)v, B = BitConverter.DoubleToInt64Bits((double)v) });
         return this;
     }
 
@@ -567,8 +542,8 @@ public unsafe ref struct PrintfBuilder
     /// <summary><c>bool</c> is 1 or 0 for <c>%d</c> and friends.</summary>
     public PrintfBuilder Arg(bool v) => Arg(v ? 1 : 0);
 
-    /// <summary><c>uint</c> keeps its full 32-bit range through the <c>long</c> overload.</summary>
-    public PrintfBuilder Arg(uint v) => Arg((long)v);
+    /// <summary>An <c>unsigned int</c> is 32 bits, as an <c>int</c> is: <c>%d</c> reads it signed.</summary>
+    public PrintfBuilder Arg(uint v) { Push(new Rec { Kind = 'i', A = v }); return this; }
 
     [ThreadStatic] private static StringBuilder? s_cache;
 
@@ -596,39 +571,7 @@ public unsafe ref struct PrintfBuilder
         sb.Clear();
         _sb = sb;
         var args = _args;
-        for (var i = 0; i < _n && args != null; i++)
-        {
-            var r = args[i];
-            switch (r.Kind)
-            {
-                case 'i': FmtInt((int)r.A); break;
-                case 'l': FmtLong(r.A); break;
-                case 'u': FmtULong(unchecked((ulong)r.A)); break;
-                case 'd': FmtDouble(BitConverter.Int64BitsToDouble(r.A)); break;
-                case 'F':
-                    var f128 = new System.UInt128(unchecked((ulong)r.B), unchecked((ulong)r.A));
-                    FmtF128(System.Runtime.CompilerServices.Unsafe.BitCast<System.UInt128, Float128>(f128));
-                    break;
-                case 'H': FmtInt128(new System.Int128(unchecked((ulong)r.B), unchecked((ulong)r.A))); break;
-                case 'S': FmtSlice((byte*)r.A, r.B); break;
-                case 's': FmtBytePtr((byte*)r.A); break;
-                case 'w': FmtCharPtr((char*)r.A); break;
-                case 'B':
-                    if (r.Obj is byte[] bytes) { fixed (byte* p = bytes) { FmtBytePtr(p); } }
-                    break;
-            }
-        }
-        while (At(0) != 0)
-        {
-            if (At(0) == (byte)'%' && At(1) == (byte)'%')
-            {
-                sb.Append('%');
-                _count++;
-                Skip(2);
-                continue;
-            }
-            WriteUtf8Codepoint();
-        }
+        Format(args ?? Array.Empty<Rec>());
         if (sb.Length > 0) { _w.Write(sb); }
         _sb = null;
         s_cache = sb;
@@ -660,25 +603,39 @@ public unsafe ref struct PrintfBuilder
         return buf;
     }
 
-    private Spec ConsumeUntilSpec()
+    /// <summary>Walk the format once: literal text is written as it stands, and each conversion takes its arguments,
+    /// in order, from <paramref name="args"/> (the first <c>_n</c> of them). A conversion with no argument left, or one
+    /// C does not define, is written as it stands and takes nothing.</summary>
+    private void Format(Rec[] args)
     {
+        var next = 0;
         while (At(0) != 0)
         {
-            if (At(0) == (byte)'%')
+            if (At(0) != (byte)'%') { WriteUtf8Codepoint(); continue; }
+            var from = _fmt;
+            Skip(1);
+            var spec = ParseSpec();
+            if (spec.Conv == (byte)'%') { Out.Append('%'); _count++; continue; }
+            var needed = 1 + (spec.StarWidth ? 1 : 0) + (spec.StarPrecision ? 1 : 0);
+            if (!"diuoxXcsSpfFeEgGaAn"u8.Contains(spec.Conv) || needed > _n - next)
             {
-                Skip(1);
-                if (At(0) == (byte)'%')
-                {
-                    Out.Append('%');
-                    _count++;
-                    Skip(1);
-                    continue;
-                }
-                return ParseSpec();
+                Emit(Encoding.UTF8.GetString(from[..(from.Length - _fmt.Length)]));
+                continue;
             }
-            WriteUtf8Codepoint();
+            if (spec.StarWidth)
+            {
+                // A negative width is the `-` flag and the width it negates.
+                var width = unchecked((int)IntegerBits(args[next++]));
+                if (width < 0) { spec.Left = true; width = width == int.MinValue ? int.MaxValue : -width; }
+                spec.Width = width;
+            }
+            if (spec.StarPrecision)
+            {
+                var precision = unchecked((int)IntegerBits(args[next++]));
+                spec.Precision = precision < 0 ? -1 : precision;
+            }
+            Convert(args[next++], spec);
         }
-        return new Spec { Conv = 0, Width = -1, Precision = -1 };
     }
 
     /// <summary>
@@ -701,32 +658,49 @@ public unsafe ref struct PrintfBuilder
             }
             break;
         }
-        while (At(0) >= (byte)'0' && At(0) <= (byte)'9')
-        {
-            if (s.Width < 0) { s.Width = 0; }
-            s.Width = s.Width * 10 + (At(0) - (byte)'0');
-            Skip(1);
-        }
+        if (At(0) == (byte)'*') { s.StarWidth = true; Skip(1); }
+        else if (At(0) >= (byte)'0' && At(0) <= (byte)'9') { s.Width = ParseNumber(); }
         if (At(0) == (byte)'.')
         {
             Skip(1);
-            s.Precision = 0;
-            while (At(0) >= (byte)'0' && At(0) <= (byte)'9')
-            {
-                s.Precision = s.Precision * 10 + (At(0) - (byte)'0');
-                Skip(1);
-            }
+            if (At(0) == (byte)'*') { s.StarPrecision = true; Skip(1); }
+            else { s.Precision = ParseNumber(); }
         }
-        // Length modifiers — recognized but ignored (the Arg overload has
-        // already supplied the type information).
-        while (At(0) == (byte)'l' || At(0) == (byte)'L'
-            || At(0) == (byte)'h' || At(0) == (byte)'z')
+        switch (At(0))
         {
-            Skip(1);
+            case (byte)'h':
+                Skip(1);
+                s.Size = 16;
+                if (At(0) == (byte)'h') { s.Size = 8; Skip(1); }
+                break;
+            case (byte)'l':
+                Skip(1);
+                s.Size = 64;
+                if (At(0) == (byte)'l') { Skip(1); }
+                break;
+            case (byte)'j': case (byte)'z': case (byte)'t': case (byte)'q':
+                Skip(1);
+                s.Size = 64;
+                break;
+            case (byte)'L':
+                Skip(1);
+                break;
         }
         s.Conv = At(0);
         if (s.Conv != 0) { Skip(1); }
         return s;
+    }
+
+    /// <summary>The decimal number at the head of the format (0 when there are no digits).</summary>
+    private int ParseNumber()
+    {
+        var n = 0;
+        while (At(0) >= (byte)'0' && At(0) <= (byte)'9')
+        {
+            n = n * 10 + (At(0) - (byte)'0');
+            Skip(1);
+        }
+        return n;
     }
 
     private static string FormatFloat(double v, Spec spec, CultureInfo ci)
@@ -764,23 +738,7 @@ public unsafe ref struct PrintfBuilder
         return double.IsNegative(v) ? "-" + body : spec.Plus ? "+" + body : spec.Space ? " " + body : body;
     }
 
-    private static string ApplyWidth(string s, Spec spec)
-    {
-        if (spec.Width <= 0 || s.Length >= spec.Width) { return s; }
-        if (spec.Left) { return s.PadRight(spec.Width, ' '); }
-        // Zero-padding only when right-aligned and no precision (per C).
-        // When the value carries a leading sign, the zero-pad goes between
-        // the sign and the digits — handle that case.
-        if (spec.Zero)
-        {
-            if (s.Length > 0 && (s[0] == '-' || s[0] == '+' || s[0] == ' '))
-            {
-                return s[0] + new string('0', spec.Width - s.Length) + s[1..];
-            }
-            return s.PadLeft(spec.Width, '0');
-        }
-        return s.PadLeft(spec.Width, ' ');
-    }
+
 
     /// <summary>Write the format's next UTF-8 code point as text and step past it (a sequence the format cuts short
     /// is written as far as it goes).</summary>

@@ -20,9 +20,9 @@ internal static class PrintfFormat
 {
     /// <summary>A parsed conversion spec — <c>%[flags][width][.precision][length]conv</c>.
     /// <see cref="Width"/>/<see cref="Precision"/> are -1 when unspecified;
-    /// <see cref="Length"/> is <c>'\0'</c> when no length modifier was present.
-    /// Length modifiers are recorded but a backend that keys off the IR argument
-    /// type (as the wat one does) need not consult them.</summary>
+    /// <see cref="Length"/> is <c>'\0'</c> when no length modifier was present, <c>'H'</c> for <c>hh</c>.
+    /// A backend that keys off the IR argument type (as the wat one does) need only consult it to narrow
+    /// an <c>h</c> or <c>hh</c> value.</summary>
     internal readonly record struct Spec(
         char Conv, int Width, int Precision,
         bool Left, bool Zero, bool Plus, bool Space, bool Alt, char Length)
@@ -106,11 +106,12 @@ internal static class PrintfFormat
                 i++;
             }
         }
-        // Length modifiers — recorded (last one wins, e.g. "ll" → 'l'), but the
-        // wat backend keys conversions off the IR argument type instead.
+        // Length modifiers, recorded (last one wins, e.g. "ll" → 'l'; "hh" → 'H'). The
+        // wat backend keys conversions off the IR argument type, and narrows for 'h' / 'H'.
         while (i < fmt.Count && (fmt[i] & 0xFF) is 'l' or 'L' or 'h' or 'z')
         {
-            length = (char)(fmt[i] & 0xFF);
+            var m = (char)(fmt[i] & 0xFF);
+            length = m == 'h' && length == 'h' ? 'H' : m;
             i++;
         }
         var conv = '\0';

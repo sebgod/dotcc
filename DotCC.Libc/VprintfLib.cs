@@ -1,7 +1,6 @@
 #nullable enable
 
 using System;
-using System.Collections.Generic;
 using System.IO;
 
 namespace DotCC.Libc;
@@ -15,9 +14,6 @@ namespace DotCC.Libc;
 /// </summary>
 public static unsafe partial class Libc
 {
-    /// <summary>One argument a format pulled from a <see cref="VaList"/>, at the type its conversion names.</summary>
-    private readonly record struct VFormatArg(char Kind, long Signed, ulong Unsigned, double Real, nint Pointer);
-
     /// <summary><c>vfprintf(stream, fmt, ap)</c>: <c>fprintf</c> with its arguments taken from <paramref name="ap"/>.
     /// Returns the bytes written.</summary>
     public static int vfprintf(FILE* stream, byte* fmt, VaList ap) => VFormat(WriterFor(stream), fmt, ap);
@@ -58,111 +54,13 @@ public static unsafe partial class Libc
         return System.Text.Encoding.Latin1.GetBytes(buf.ToString());
     }
 
-    /// <summary>Write <paramref name="fmt"/> to <paramref name="writer"/>, its conversions filled from
-    /// <paramref name="ap"/>: a <c>*</c> width or precision takes an <c>int</c> (a negative width is the
-    /// <c>-</c> flag, a negative precision none), a length modifier picks the argument's width, and the
-    /// resolved format and typed arguments go to a <see cref="PrintfBuilder"/>.</summary>
+    /// <summary>Write <paramref name="fmt"/> to <paramref name="writer"/>, its conversions filled from the
+    /// arguments left in <paramref name="ap"/>: they are recorded as they are on a <see cref="PrintfBuilder"/>,
+    /// whose conversions read each at the type it names.</summary>
     private static int VFormat(TextWriter writer, byte* fmt, VaList ap)
     {
-        var spec = new List<byte>();
-        var args = new List<VFormatArg>();
-        var p = fmt;
-        while (*p != 0)
-        {
-            if (*p != (byte)'%') { spec.Add(*p++); continue; }
-            spec.Add(*p++);
-            if (*p == (byte)'%') { spec.Add(*p++); continue; }
-            while (*p is (byte)'-' or (byte)'+' or (byte)' ' or (byte)'#' or (byte)'0') { spec.Add(*p++); }
-            if (*p == (byte)'*')
-            {
-                p++;
-                var width = (int)ap.Next();
-                if (width < 0) { spec.Add((byte)'-'); width = -width; }
-                AppendDecimal(spec, width);
-            }
-            else
-            {
-                while (*p is >= (byte)'0' and <= (byte)'9') { spec.Add(*p++); }
-            }
-            if (*p == (byte)'.')
-            {
-                p++;
-                if (*p == (byte)'*')
-                {
-                    p++;
-                    var precision = (int)ap.Next();
-                    if (precision >= 0) { spec.Add((byte)'.'); AppendDecimal(spec, precision); }
-                }
-                else
-                {
-                    spec.Add((byte)'.');
-                    while (*p is >= (byte)'0' and <= (byte)'9') { spec.Add(*p++); }
-                }
-            }
-            // The length modifier: `long`-sized for l, ll, j, z, t, q (LP64), `long double` (a double) for L.
-            var wide = false;
-            while (*p is (byte)'h' or (byte)'l' or (byte)'L' or (byte)'j' or (byte)'z' or (byte)'t' or (byte)'q')
-            {
-                wide |= *p is (byte)'l' or (byte)'j' or (byte)'z' or (byte)'t' or (byte)'q';
-                p++;
-            }
-            var conv = *p;
-            if (conv == 0) { break; }
-            p++;
-            switch ((char)conv)
-            {
-                case 'd' or 'i':
-                    args.Add(new VFormatArg(wide ? 'l' : 'i', wide ? (long)ap.Next() : (int)ap.Next(), 0, 0, 0));
-                    break;
-                case 'u' or 'o' or 'x' or 'X':
-                    args.Add(new VFormatArg(wide ? 'L' : 'I', 0, wide ? (ulong)ap.Next() : (uint)ap.Next(), 0, 0));
-                    break;
-                case 'c':
-                    args.Add(new VFormatArg('i', (int)ap.Next(), 0, 0, 0));
-                    break;
-                case 'f' or 'F' or 'e' or 'E' or 'g' or 'G' or 'a' or 'A':
-                    args.Add(new VFormatArg('d', 0, 0, (double)ap.Next(), 0));
-                    break;
-                case 's':
-                    args.Add(new VFormatArg('s', 0, 0, 0, (nint)ap.NextPtr()));
-                    break;
-                case 'p':
-                    args.Add(new VFormatArg('p', 0, 0, 0, (nint)ap.NextPtr()));
-                    break;
-                case 'n':
-                    // `%n` stores the count so far and prints nothing: its pointer is consumed, the
-                    // store is not modeled, and the conversion leaves the format.
-                    ap.NextPtr();
-                    spec.RemoveRange(spec.LastIndexOf((byte)'%'), spec.Count - spec.LastIndexOf((byte)'%'));
-                    continue;
-            }
-            spec.Add(conv);
-        }
-        spec.Add(0);
-        var resolved = spec.ToArray();
-        fixed (byte* f = resolved)
-        {
-            var builder = new PrintfBuilder(writer, f);
-            foreach (var a in args)
-            {
-                builder = a.Kind switch
-                {
-                    'i' => builder.Arg((int)a.Signed),
-                    'l' => builder.Arg(a.Signed),
-                    'I' => builder.Arg((uint)a.Unsigned),
-                    'L' => builder.Arg(a.Unsigned),
-                    'd' => builder.Arg(a.Real),
-                    's' => builder.Arg((byte*)a.Pointer),
-                    _ => builder.Arg((void*)a.Pointer),
-                };
-            }
-            return builder.Done();
-        }
-    }
-
-    /// <summary>Append <paramref name="value"/>'s decimal digits to a format being resolved.</summary>
-    private static void AppendDecimal(List<byte> spec, int value)
-    {
-        foreach (var ch in value.ToString(System.Globalization.CultureInfo.InvariantCulture)) { spec.Add((byte)ch); }
+        var builder = new PrintfBuilder(writer, fmt);
+        while (ap.TryNext(out var arg)) { builder = builder.ArgVa(arg); }
+        return builder.Done();
     }
 }
