@@ -155,6 +155,15 @@ public sealed class ZigUnionVariantTests
     }
 
     [Theory]
+    [InlineData("g(switch (x) { 1 => 4, else => {} })")]
+    [InlineData("g(switch (x) { 1 => {}, else => 4 })")]
+    [InlineData("switch (x) { 1 => 4, else => {} }")]
+    [InlineData("switch (x) { 1 => {}, else => 4 }")]
+    public void A_block_prong_is_refused_where_the_switch_has_a_value(string value)
+        => Should.Throw<IrUnsupportedException>(() => EmitZig(
+                $"fn g(x: u8) u8 {{ return x; }}\npub fn main() u8 {{ var x: u8 = 2; _ = &x; const r = {value}; return r; }}\n"));
+
+    [Theory]
     [InlineData("break :blk {};")]
     [InlineData("break :blk;")]
     [InlineData("break :blk f();")]
