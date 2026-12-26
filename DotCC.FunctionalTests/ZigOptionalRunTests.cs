@@ -15,7 +15,8 @@ namespace DotCC.FunctionalTests;
 /// alone do not prove that the C# compiles. Every program returns 42, as zig does (the same programs are the
 /// <c>unreachable_value_*</c> rows of <see cref="ZigOracleTests"/>). The same holds for the other optionals <c>orelse</c>
 /// takes (<see cref="ZigOrElseOptionalPrograms"/>): a chain and an optional function pointer, under <c>orelse</c> and a
-/// payload capture, each call running once.
+/// payload capture, each call running once. And for a value <c>switch</c> over a tagged union
+/// (GH #492, <see cref="ZigUnionVariantPrograms"/>), each program with its own exit code.
 /// </summary>
 public class ZigOptionalRunTests
 {
@@ -52,6 +53,14 @@ public class ZigOptionalRunTests
     {
         name.ShouldNotBeNullOrEmpty();
         Run(source).exit.ShouldBe(42);
+    }
+
+    [Theory]
+    [MemberData(nameof(ZigUnionVariantPrograms.All), MemberType = typeof(ZigUnionVariantPrograms))]
+    public void A_program_with_a_value_switch_over_a_tagged_union_returns_what_zig_returns(string name, string source, int exit)
+    {
+        name.ShouldNotBeNullOrEmpty();
+        Run(source).exit.ShouldBe(exit);
     }
 
     // Not an oracle row: `**` is in zig 0.16.0, but later versions of zig have removed it.

@@ -270,14 +270,7 @@ internal sealed partial class ZigLowering
             }
         }
         var subject = LowerExpr(subjectItem);
-        var u = subject.Type.Unqualified;
-        var uname = u switch
-        {
-            CType.Named n => n.Name,
-            CType.Pointer { Pointee: var pe } when pe.Unqualified is CType.Named pn => pn.Name,
-            _ => null,
-        };
-        if (uname is not null && _unions.TryGetValue(uname, out var info))
+        if (UnionSubject(subject) is { Info: var info })
         {
             return LowerUnionSwitch(subject, prongsItem, info);
         }
@@ -425,6 +418,21 @@ internal sealed partial class ZigLowering
         }
         return sections;
     }
+    /// <summary>What a <c>switch</c> over <paramref name="subject"/> compares, asked by all three forms (statement, value
+    /// with statements, switch expression): for a tagged union or a pointer to one, the union's
+    /// <see cref="ZigUnionInfo"/> and whether the subject is the pointer (the tag is compared, never the union). Null
+    /// for any other subject, which is compared as it stands.</summary>
+    private (ZigUnionInfo Info, bool IsPointer)? UnionSubject(CExpr subject)
+    {
+        var (name, isPointer) = subject.Type.Unqualified switch
+        {
+            CType.Named n => (n.Name, false),
+            CType.Pointer { Pointee: var pe } when pe.Unqualified is CType.Named pn => (pn.Name, true),
+            _ => (null, false),
+        };
+        return name is not null && _unions.TryGetValue(name, out var info) ? (info, isPointer) : null;
+    }
+
     /// <summary>Lower a <c>switch</c> over a tagged union: switch on the <see cref="TagFieldName"/>
     /// discriminant, with <c>.variant</c> case labels resolving against the tag enum. A
     /// <c>|x|</c> payload capture binds <c>x</c> to the matched variant's payload field (by value),
@@ -447,7 +455,7 @@ internal sealed partial class ZigLowering
             : IsStatementIf(valueItem) ? LowerStatementIf(valueItem)   // `.lib => |n| if (n == w) return true,` (P3a)
             : IsVoidLoop(valueItem) ? LowerStmt(valueItem)   // `.list => |l| for (l.items) |e| h.update(e),` (std's Build.zig)
             : new ExprStmt(LowerExpr(valueItem));
-        var isPtr = subject.Type.Unqualified is CType.Pointer;
+        var isPtr = UnionSubject(subject) is { IsPointer: true };
         var pre = new List<CStmt>();
         CExpr unionRef;
         if (subject is VarRef)
@@ -714,6 +722,12 @@ internal sealed partial class ZigLowering
         if (TryFoldComptimeIntSwitch(subjectItem, prongsItem, sink) is { } folded) { return folded; }
         var subjectImpure = _hoistImpureSeen;
         var subject = LowerExpr(subjectItem);
+        // A tagged union is compared by its tag: the labels below are lowered at the tag enum.
+        var union = UnionSubject(subject);
+        if (union is { Info: var info, IsPointer: var isPtr })
+        {
+            subject = new Member(subject, info.TagFieldName, isPtr) { Type = info.TagType };
+        }
         var arms = new List<SwitchExprArm>();
         var armValues = new List<(Item, CExpr)>();
         // What each arm hoisted: an arm runs only when selected, so its statements stay with it (task #203).
@@ -727,6 +741,7 @@ internal sealed partial class ZigLowering
                     "(a labeled `break :blk v`) is supported only as a full `const`/`var`/`return`/assignment RHS " +
                     "(Milestone Y, part 1), not in a sub-expression; a `|x|` capture in a switch expression is not supported yet");
             }
+            if (union is { Info: var ranged }) { RejectUnionRange(pe.CaseVals, ranged); }
             var (value, hoisted) = LowerArmIsolated(() => LowerExprSink(peValue, sink));
             armHoists.Add(hoisted);
             armValues.Add((peValue, value));
