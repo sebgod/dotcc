@@ -4,8 +4,10 @@
  * the controlling expression (int + double -> double), the tgmath-style
  * per-type function dispatch macro, array decay, and qualifier drop on
  * a const compound literal, and the types of `LL` constants and limits
- * (only cases that do not depend on the width of long, so gcc and MSVC
- * agree). Verified byte-identical vs gcc -std=c17. */
+ * (only cases where gcc and MSVC agree: nothing that depends on the width
+ * of long, and no hex or octal `LL` constant past the signed range, which
+ * MSVC types `long long`; the unit tests pin those). Verified
+ * byte-identical vs gcc -std=c17. */
 #include <stdio.h>
 #include <math.h>
 #include <limits.h>
@@ -32,9 +34,9 @@ int main(void) {
            _Generic((const int){5}, int: 1, default: 0));
     unsigned long ul = 0;
     printf("%s, %s, %s, %s\n", typename(1L), typename(1UL), typename(1LL), typename(1ull));
-    printf("%s, %s, %s\n", typename(i + 1LL), typename(ul + 1LL), typename(1 ? 1L : 1LL));
-    printf("%s, %s, %s\n", typename(0x7FFFFFFFFFFFFFFFLL), typename(0xFFFFFFFFFFFFFFFFLL),
-           typename(01777777777777777777777LL));
+    printf("%s, %s, %s\n", typename(i + 1LL), typename(ul + 1ULL), typename(1 ? 1L : 1LL));
+    printf("%s, %s, %s\n", typename(0x7FFFFFFFFFFFFFFFLL), typename(0xFFFFFFFFFFFFFFFFULL),
+           typename(01777777777777777777777ULL));
     printf("%s, %s\n", typename(LLONG_MAX), typename(ULLONG_MAX));
     return 0;
 }
