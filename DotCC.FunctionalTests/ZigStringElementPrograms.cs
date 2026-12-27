@@ -149,6 +149,50 @@ public static class ZigStringElementPrograms
                 return 200;
             }
             """, 200, ""),
+        ("element_address_of_a_const_copy_returned", """
+            const file_level = "xyz";
+            const S = struct { p: *const u8 };
+            fn inferred() *const u8 { const a = "abc".*; return &a[1]; }
+            fn typed() *const u8 { const a: [3]u8 = "xyz".*; return &a[1]; }
+            fn concatenated() *const u8 { const a = ("ab" ++ "c").*; return &a[1]; }
+            fn field() S { const a = "abc".*; return .{ .p = &a[1] }; }
+            fn named() *const u8 { const q = "abc"; const a = q.*; return &a[1]; }
+            fn fileLevel() *const u8 { const a = file_level.*; return &a[1]; }
+            fn copied() *const u8 { const a = "abc".*; const b = a; return &b[1]; }
+            fn whole() *const [3:0]u8 { const a = "abc".*; return &a; }
+            fn slice() []const u8 { const a = "abc".*; return a[0..]; }
+            fn terminated() [:0]const u8 { const a = "abc".*; return a[1..]; }
+            fn clobber(x: u8) u32 {
+                var a: [64]u8 = @splat(x);
+                var n: u32 = 0;
+                for (&a) |*c| n += c.*;
+                return n;
+            }
+            pub fn main() u8 {
+                const a = inferred();
+                const b = typed();
+                const c = concatenated();
+                const d = field().p;
+                const e = named();
+                const f = fileLevel();
+                const g = copied();
+                const h = whole();
+                const i = slice();
+                const j = terminated();
+                if (clobber(40) != 2560) return 1;
+                if (a.* != 'b' or b.* != 'y' or c.* != 'b' or d.* != 'b') return 2;
+                if (e.* != 'b' or f.* != 'y' or g.* != 'b') return 3;
+                if (h[0] != 'a' or h[2] != 'c' or h[3] != 0) return 4;
+                if (i.len != 3 or i[0] != 'a' or i[2] != 'c') return 5;
+                if (j.len != 2 or j[0] != 'b' or j[2] != 0) return 6;
+                const local = "abc".*;
+                var changed = local;
+                changed[1] = 'q';
+                const all = local[0..];
+                if (&local[0] != &all[0] or local[1] != 'b' or changed[1] != 'q') return 7;
+                return 200;
+            }
+            """, 200, ""),
         ("element_address_as_a_many_item_pointer", """
             const std = @import("std");
             const msg = "hello";
