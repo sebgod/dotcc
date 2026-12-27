@@ -296,6 +296,10 @@ internal sealed partial class WatBackend
     /// <c>(int[]){1, 2}</c>), by node; a declaration's initializer is stored into its own slot.</summary>
     private readonly Dictionary<CExpr, int> _literalSlots = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>The second slot of an initializer whose values may read the object being initialized: it is built
+    /// there and then copied over, so the object keeps its old value until the new one has been evaluated.</summary>
+    private readonly Dictionary<CExpr, int> _asideSlots = new(ReferenceEqualityComparer.Instance);
+
     /// <summary>The C stack the program gets when its data does not fit below the default
     /// stack top: the stack then starts past the data and grows down through this.</summary>
     private const int StackBytes = 1 << 20;
@@ -833,6 +837,7 @@ internal sealed partial class WatBackend
         _currentRet = ret;
         _callTemps.Clear();
         _literalSlots.Clear();
+        _asideSlots.Clear();
         _arrayBuffers.Clear();
 
         // Classify storage: address-taken symbols (params or locals) and arrays live
@@ -867,6 +872,30 @@ internal sealed partial class WatBackend
         var localDecls = AssignLocalSlots(fn.Body.Stmts, valueLocals);
         // A promoted malloc's buffer (an ArrayDecl over a pointer symbol) is frame memory.
         foreach (var s in fn.Body.Stmts) { ReserveArrayBuffers(s, ref cursor); }
+        int PlaceTemp(CType t)
+        {
+            cursor = AlignUp(cursor, SlotAlign(t));
+            var at = cursor;
+            cursor += Math.Max(1, WasmSizeOf(t));
+            return at;
+        }
+        // Only a goto reaches a declaration again while its object lives (C11 6.2.4p6), and the object keeps its
+        // old value until the initializer is evaluated.
+        if (ContainsLabel(fn.Body.Stmts))
+        {
+            foreach (var s in fn.Body.Stmts) { PlaceDeclaredAsides(s, PlaceTemp); }
+        }
+        // The struct literals something can point at: under &, or with an array member that decays.
+        var pointedAt = new HashSet<CExpr>(ReferenceEqualityComparer.Instance);
+        void PointedAt(CExpr e)
+        {
+            switch (Unparenthesized(e))
+            {
+                case StructInit si: pointedAt.Add(si); break;
+                case Member { Arrow: false } m: PointedAt(m.Base); break;
+                case Index ix: PointedAt(ix.Base); break;
+            }
+        }
         // Each call that passes or returns a struct by value gets slots of its own: a copy of
         // each aggregate argument (the callee may change its parameter) and the result's.
         // The braced elements of an array literal are stored straight into its slot (StoreInitValue).
@@ -884,22 +913,21 @@ internal sealed partial class WatBackend
         {
             StmtTree.ForEachExpr(s, e =>
             {
-                int PlaceTemp(CType t)
-                {
-                    cursor = AlignUp(cursor, SlotAlign(t));
-                    var at = cursor;
-                    cursor += Math.Max(1, WasmSizeOf(t));
-                    return at;
-                }
+                if (e is Unary { Op: UnOp.AddrOf } address) { PointedAt(address.Operand); }
+                if (e is Member { Arrow: false } member && member.Type.Unqualified is CType.Array) { PointedAt(member.Base); }
                 if (e is StructInit or DefaultLit && IsAggregate(e.Type))
                 {
-                    if (!inline.Contains(e)) { _literalSlots[e] = PlaceTemp(e.Type); }
+                    if (inline.Contains(e)) { return; }
+                    _literalSlots[e] = PlaceTemp(e.Type);
+                    if (pointedAt.Contains(e) && MayReadThroughAPointer(e)) { _asideSlots[e] = PlaceTemp(e.Type); }
                     return;
                 }
                 if (e is StackArray sa)
                 {
                     foreach (var x in sa.Elems) { StoredInPlace(x); }
-                    _literalSlots[e] = PlaceTemp(new CType.Array(sa.Element, sa.Elems.Count));
+                    var array = new CType.Array(sa.Element, sa.Elems.Count);
+                    _literalSlots[e] = PlaceTemp(array);
+                    if (MayReadThroughAPointer(e)) { _asideSlots[e] = PlaceTemp(array); }
                     return;
                 }
                 // A scalar compound literal whose address is taken ((char){c}, which the IR has
@@ -989,6 +1017,47 @@ internal sealed partial class WatBackend
 
         _indent--;
         Line(")");
+    }
+
+    /// <summary>Reserve an aside slot (<see cref="_asideSlots"/>) for each declared struct, or struct element of a
+    /// declared array, in <paramref name="s"/> whose initializer may read the object it initializes.</summary>
+    private void PlaceDeclaredAsides(CStmt s, Func<CType, int> place)
+    {
+        switch (s)
+        {
+            case DeclStmt d:
+                foreach (var ld in d.Decls)
+                {
+                    if (ld.Init is StructInit si && IsAggregate(ld.Sym.Type) && MayReadThroughAPointer(si, ld.Sym))
+                    {
+                        _asideSlots[si] = place(ld.Sym.Type);
+                    }
+                }
+                break;
+            case ArrayDecl { Inits: { } inits } ad when IsAggregate(ad.Element):
+                foreach (var init in inits)
+                {
+                    if (init is StructInit && MayReadThroughAPointer(init, ad.Sym)) { _asideSlots[init] = place(ad.Element); }
+                }
+                break;
+            case For { Init: { } first }:
+                PlaceDeclaredAsides(first, place);
+                break;
+        }
+        foreach (var sub in s.SubStatements()) { PlaceDeclaredAsides(sub, place); }
+    }
+
+    /// <summary>Whether evaluating <paramref name="value"/> may read memory through a pointer: a dereference, a
+    /// subscript, <c>-&gt;</c>, a call or <c>va_arg</c>. Or, for a declaration's initializer, names the object
+    /// <paramref name="declared"/>.</summary>
+    private static bool MayReadThroughAPointer(CExpr value, Symbol? declared = null)
+    {
+        var found = false;
+        StmtTree.VisitExpr(value,
+            e => found |= e is Unary { Op: UnOp.Deref } or Index or Member { Arrow: true } or Call or IndirectCall or VaArgGet
+                || (declared is not null && e is VarRef v && ReferenceEquals(v.Sym, declared)),
+            () => found = true);
+        return found;
     }
 
     /// <summary><paramref name="e"/> without the parentheses around it.</summary>
@@ -1265,11 +1334,7 @@ internal sealed partial class WatBackend
         switch (init)
         {
             case StructInit si:
-                EmitInitAddr(offset);
-                Line("i32.const 0");
-                Line($"i32.const {size}");
-                Line("memory.fill");
-                StoreAggregateMembers(offset, type, si);
+                EmitZeroedObject(si, offset, size, at => StoreAggregateMembers(at, type, si));
                 break;
             case StackNew or DefaultLit:
                 EmitInitAddr(offset);
@@ -1281,6 +1346,24 @@ internal sealed partial class WatBackend
                 EmitCopyInto(() => EmitInitAddr(offset), init, type);
                 break;
         }
+    }
+
+    /// <summary>Build the object <paramref name="value"/> gives at <paramref name="offset"/>: zero it, then
+    /// <paramref name="store"/> what is given. Where a value may read the object's old contents it is built in its
+    /// aside slot (<see cref="_asideSlots"/>) and copied over.</summary>
+    private void EmitZeroedObject(CExpr value, int offset, int size, Action<int> store)
+    {
+        var at = _asideSlots.TryGetValue(value, out var aside) ? aside : offset;
+        EmitInitAddr(at);
+        Line("i32.const 0");
+        Line($"i32.const {size}");
+        Line("memory.fill");
+        store(at);
+        if (at == offset) { return; }
+        EmitInitAddr(offset);
+        EmitInitAddr(at);
+        Line($"i32.const {size}");
+        Line("memory.copy");
     }
 
     /// <summary>The frame slot a complex expression's value is written to (see the layout pass).</summary>
@@ -2801,11 +2884,10 @@ internal sealed partial class WatBackend
             case StackArray sa when _literalSlots.TryGetValue(sa, out var saSlot):
             {
                 var step = WasmSizeOf(sa.Element);
-                EmitFrameAddr(saSlot);
-                Line("i32.const 0");
-                Line($"i32.const {Math.Max(1, step * sa.Elems.Count)}");
-                Line("memory.fill");
-                for (var i = 0; i < sa.Elems.Count; i++) { StoreInitValue(saSlot + i * step, sa.Element, sa.Elems[i]); }
+                EmitZeroedObject(sa, saSlot, Math.Max(1, step * sa.Elems.Count), at =>
+                {
+                    for (var i = 0; i < sa.Elems.Count; i++) { StoreInitValue(at + i * step, sa.Element, sa.Elems[i]); }
+                });
                 EmitFrameAddr(saSlot);
                 break;
             }

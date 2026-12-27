@@ -82,4 +82,25 @@ static void nested(int k) {
     printf("%d %g %d %d %d %d %d %d %d\n", *p, *d, q[0]->i, q[1]->i, v[0], v[1], m[0].a[2], m[1].n, *r[0]);
 }
 
-int main(void) { printf("%d\n", example()); comma_statements(); in_order(); arms(1); arms(0); loops(); elements(); nested(1); return 0; }
+/* An object reached again keeps its old value until the new one has been evaluated (GH #472). Every member is given
+   and reads only its own old value, so the order C leaves open (6.7.9p23) does not show. */
+struct pair { int x, y; };
+static void self_reading(void) {
+    struct s *p = 0; struct pair *q = 0; int *v = 0; int k = 0;
+again:
+    p = &(struct s){ p ? p->i + 1 : 1 };
+    q = &(struct pair){ q ? q->x + 1 : 1, q ? q->y + 2 : 2 };
+    v = (int[]){ v ? v[0] + 1 : 1, v ? v[1] + 10 : 10 };
+    if (++k < 3) goto again;
+    printf("%d %d %d %d %d ", p->i, q->x, q->y, v[0], v[1]);
+
+    struct s *d = 0; struct pair *e = 0; int j = 0;
+declared:;
+    struct s one = { d ? d->i + 1 : 5 };
+    struct pair two[2] = { { e ? e[0].x + 1 : 1, 2 }, { 3, e ? e[1].y + 1 : 4 } };
+    d = &one, e = two;
+    if (++j < 3) goto declared;
+    printf("%d %d %d\n", d->i, e[0].x, e[1].y);
+}
+
+int main(void) { printf("%d\n", example()); comma_statements(); in_order(); arms(1); arms(0); loops(); elements(); nested(1); self_reading(); return 0; }

@@ -1404,6 +1404,36 @@ public sealed class WatBackendTests
         Body(wat, "main").ShouldContain($"i32.const {frame}\ni32.sub");
     }
 
+    private static int Copies(string statements)
+    {
+        var wat = Wat($"struct s {{ int i; int j; }}; struct a {{ int v[2]; }}; int g(void);\nint g(void) {{ return 1; }}\n"
+            + $"void f(struct s *p, int *q, int n) {{ struct s x; {statements} }}\nint main(void) {{ f(0, 0, 0); return 0; }}");
+        return Body(wat, "f").Split('\n').Count(l => l == "memory.copy");
+    }
+
+    [Theory]
+    // A literal something can point at, whose values may read it: built aside, then copied over (GH #472).
+    [InlineData("p = &(struct s){ p->i + 1, p->j };", 1)]
+    [InlineData("p = &(struct s){ p->j, p->i };", 1)]
+    [InlineData("p = &((struct s){ (*p).i });", 1)]
+    [InlineData("p = &(struct s){ q[0] };", 1)]
+    [InlineData("p = &(struct s){ g() };", 1)]
+    [InlineData("q = (struct a){ { q[1], 0 } }.v;", 1)]
+    [InlineData("q = (int[]){ q[0] + 1, 2 };", 1)]
+    // Constant values, or values that read no memory: stored in place.
+    [InlineData("p = &(struct s){ 1, n };", 0)]
+    [InlineData("q = (int[]){ 1, n + 1 };", 0)]
+    // Nothing points at the literal: the one copy is the assignment's own.
+    [InlineData("x = (struct s){ p->i + 1, p->j };", 1)]
+    // A declaration is reached again while its object lives only by a goto.
+    [InlineData("struct s v = { p->i };", 0)]
+    [InlineData("again: ; struct s v = { p->i }; if (n--) goto again;", 1)]
+    [InlineData("again: ; struct s v = { n }; if (n--) goto again;", 0)]
+    [InlineData("again: ; struct s v = { v.i + 1 }; if (n--) goto again;", 1)]
+    [InlineData("again: ; struct s v[2] = { { p->i }, { 2 } }; if (n--) goto again;", 1)]
+    public void An_initializer_that_may_read_its_object_is_built_aside(string statements, int copies)
+        => Copies(statements).ShouldBe(copies);
+
     [Fact]
     public void shift_result_keeps_the_left_operand_width()
     {
