@@ -496,7 +496,9 @@ internal sealed partial class IrBuilder
             }
             var extents = new List<CExpr>(vla.Count);
             foreach (var bound in vla) { extents.Add(BuildExpr(bound)); }
-            if (extents.Count != 1)
+            // A typedef'd row (`Row a[n]`) is as multi-dimensional as `a[n][16]`, and has one extent here. The
+            // stackalloc below would give each row a pointer's size while sizeof counts the whole row.
+            if (extents.Count != 1 || arr.Element.Unqualified is CType.Array)
             {
                 throw new IrUnsupportedException("multi-dimensional array with a non-constant dimension");
             }

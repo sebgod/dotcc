@@ -165,6 +165,17 @@ public sealed class VlaSizeofTests
         error.Message.ShouldContain("variable-length array 'a'");
     }
 
+    [Theory]
+    [InlineData("n")]
+    [InlineData("sizeof(jmp_buf)")]
+    public void An_element_that_is_itself_an_array_is_refused(string bound)
+    {
+        var error = Should.Throw<IrUnsupportedException>(() => Emitted(
+            "typedef int Row[16];\nstatic int f(int n) { Row a[" + bound + "]; return (int)sizeof a; }",
+            "#include <setjmp.h>\n"));
+        error.Message.ShouldContain("multi-dimensional array with a non-constant dimension");
+    }
+
     [Fact]
     public void Typeof_of_an_element_still_works()
     {
