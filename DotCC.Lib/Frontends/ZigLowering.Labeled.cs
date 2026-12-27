@@ -98,6 +98,8 @@ internal sealed partial class ZigLowering
                 store.Expr = new Assign(null, new VarRef(temp) { Type = widened, IsLValue = true }, CoerceToErrorUnion(value, widened)) { Type = widened };
             }
         }
+        // The one value a block yields is what its temp holds, so a `const` copy of an array out of it may be a static (GH #434).
+        if (resultType.Unqualified is CType.Array or CType.Pointer or CType.Slice && target.Stores is [(_, var only)]) { _constLocalValues[temp] = only; }
         var stmts = new List<CStmt>
         {
             // `T __blkN = default;` — default-initialized so C# definite-assignment is satisfied even

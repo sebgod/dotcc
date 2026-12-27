@@ -86,11 +86,46 @@ public sealed class ZigStringElementTests
     [InlineData("const a = \"abc\".*;")]
     [InlineData("const a: [3]u8 = \"abc\".*;")]
     [InlineData("const a = (\"ab\" ++ \"c\").*;")]
+    [InlineData("const s: *const [3:0]u8 = \"abc\"; const a = s.*;")]
+    [InlineData("const a = msg.*;")]
+    [InlineData("const a = \"abcdef\"[1..4].*;")]
+    [InlineData("const a = comptime \"abc\".*;")]
+    [InlineData("const a = comptime blk: { break :blk \"abc\".*; };")]
+    [InlineData("const a = blk: { break :blk \"abc\".*; };")]
+    [InlineData("const q = blk: { break :blk \"abc\"; }; const a = q.*;")]
+    [InlineData("const x = T{ .p = \"abc\" }; const a = x.p.*;")]
     public void The_address_of_an_element_of_a_const_copy_is_in_a_static(string declaration)
     {
-        var cs = EmitZig($"fn f() *const u8 {{ {declaration} return &a[1]; }}\npub fn main() u8 {{ return f().*; }}\n");
+        var cs = EmitZig($$"""
+            const msg: *const [3:0]u8 = "xyz";
+            const T = struct { p: *const [3:0]u8 };
+            fn f() *const u8 { {{declaration}} return &a[1]; }
+            pub fn main() u8 { return f().*; }
+            """);
         cs.ShouldNotContain("return &a[1];");
         cs.ShouldContain("return &root__anon0[1];");
+    }
+
+    [Fact]
+    public void A_null_in_a_const_copy_has_the_type_of_its_element()
+    {
+        var cs = EmitZig("""
+            fn f() *const ?u8 { const p: *const [2]?u8 = &.{ null, 6 }; const a = p.*; return &a[1]; }
+            pub fn main() u8 { return f().*.?; }
+            """);
+        cs.ShouldContain("new byte?[]{ default(byte?), (byte)6 }");
+        cs.ShouldNotContain("default(void*)");
+    }
+
+    [Theory]
+    [InlineData("fn f(p: *const [3:0]u8) *const u8 { const a = p.*; return &a[1]; }")]
+    [InlineData("fn f(p: *const [3:0]u8) *const u8 { const a = blk: { break :blk p.*; }; return &a[1]; }")]
+    [InlineData("fn f(p: *const [3:0]u8) *const u8 { var a = p.*; a[0] = 1; return &a[1]; }")]
+    public void The_address_of_an_element_of_a_runtime_copy_is_in_the_copy(string function)
+    {
+        var cs = EmitZig($"{function}\npub fn main() u8 {{ return f(\"abc\").*; }}\n");
+        cs.ShouldContain("return &a[1];");
+        cs.ShouldNotContain("root__anon");
     }
 
     [Fact]

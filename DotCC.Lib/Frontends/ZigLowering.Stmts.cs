@@ -724,9 +724,15 @@ internal sealed partial class ZigLowering
     {
         // Under the comptime interpreter a value is comptime memory already.
         if (_loweringForComptimeEval > 0) { return operand; }
-        var local = Unparen(operand) is VarRef { Sym: { IsGlobal: false } s } ? s : null;
+        var local = Unparen(operand) switch
+        {
+            VarRef { Sym: { IsGlobal: false } s } => s,
+            // A `const` that the interpreter holds (`const a = comptime "abc".*;`) reads as its value.
+            ComptimeFold { Live: true, Inner: VarRef { Sym: var s } } when _constLocalValues.ContainsKey(s) => s,
+            _ => null,
+        };
         if (local is not null && _constLocalStatics.TryGetValue(local, out var known)) { return new VarRef(known) { Type = known.Type, IsLValue = true }; }
-        var value = local is null ? operand : _constLocalValues.GetValueOrDefault(local);
+        var value = local is null ? operand : ConstLocalInit(local);
         if (value is null || local is null && value is not (StackArray { Elems.Count: > 0 } or StructInit) || StaticValue(value) is not { } constant
             || ConstStatic($"{_modulePrefix ?? "root"}__anon{_ir.AnonStaticCount++}", constant, [], local?.Type) is not { } sym)
         {
@@ -751,6 +757,24 @@ internal sealed partial class ZigLowering
     /// something takes the local's address and the value is comptime-known.</summary>
     private readonly Dictionary<Symbol, CExpr> _constLocalValues = new();
 
+    /// <summary>The value the <c>const</c> local <paramref name="local"/> was declared with, or null for a local without one. An
+    /// array that is a copy of another (<c>const a = s.*;</c>, <c>"abcdef"[1..4].*</c>, a block's <c>"abc".*</c>) is given by
+    /// its elements where constants alone settle them, since a static of it has to spell them out (GH #434).</summary>
+    private CExpr? ConstLocalInit(Symbol local)
+    {
+        if (!_constLocalValues.TryGetValue(local, out var value)) { return null; }
+        if (value is StackArray || local.Type.Unqualified is not CType.Array array || _stringLiteralSyms.Contains(local)) { return value; }
+        // The interpreter computes in `double`, which holds no f128.
+        var elements = StaticValue(value) is StackArray literal ? AtArray(literal, array)
+            : array.FlatElement.Unqualified.Equals(CType.Float128) ? null
+            : _ir.EvalConstantArray(value, array, ConstantInit) is { } known ? _ir.SpliceComptimeValue(known) : null;
+        return _constLocalValues[local] = elements ?? value;
+    }
+
+    /// <summary>The initializer of the constant <paramref name="constant"/>, a local or a global one, or null for any other name.</summary>
+    private CExpr? ConstantInit(Symbol constant) => _constLocalValues.GetValueOrDefault(constant)
+        ?? (constant.IsGlobal && _zigConstBindings.Contains(constant) ? _ir.Globals.FirstOrDefault(g => ReferenceEquals(g.Sym, constant))?.Init : null);
+
     /// <summary>The static holding each <c>const</c> local whose address was taken.</summary>
     private readonly Dictionary<Symbol, Symbol> _constLocalStatics = new();
 
@@ -762,6 +786,8 @@ internal sealed partial class ZigLowering
         ArrayDecl { Inits: { } inits } array when ReferenceEquals(array.Sym, local)
             && local.Type.Unqualified is CType.Array { Element: var element, Slots: { } count } arrayType
             && element.Unqualified is not CType.Array && inits.Count == count => new StackArray(element, inits) { Type = arrayType },
+        // The statements that a block's value or a hoisted operand needs come before the declaration.
+        Seq { Stmts: [.., var last] } => ConstLocalValue(last, local),
         _ => null,
     };
     /// <summary>Lower <c>&amp;.{ … }</c> result-located at a pointer to <paramref name="pointee"/>. zig puts a
@@ -845,7 +871,7 @@ internal sealed partial class ZigLowering
     /// <summary>The initializer of the <c>const</c> that <paramref name="e"/> names, or null: a local's, or a root global's
     /// aggregate.</summary>
     private CExpr? ConstValue(CExpr e) => Unparen(e) is not VarRef { Sym: var s } ? null
-        : _constLocalValues.GetValueOrDefault(s) ?? _ir.ConstGlobalInits.GetValueOrDefault(s) switch
+        : ConstLocalInit(s) ?? _ir.ConstGlobalInits.GetValueOrDefault(s) switch
         {
             PinnedArray { Elems: { } elems } table when s.Type.Unqualified is CType.Array => new StackArray(table.Element, elems) { Type = s.Type },
             var init => init,

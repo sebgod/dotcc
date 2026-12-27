@@ -158,6 +158,27 @@ internal sealed partial class IrModule
     internal ComptimeValue? EvalComptimeValue(CExpr e) =>
         TryEvalTop(e, allowCalls: true) is { } v ? CloneComptime(v, e.Type) : null;
 
+    /// <summary>The array that a constant of type <paramref name="type"/> holds when it is declared as a copy of
+    /// <paramref name="source"/>: an array, or a pointer to the first element copied. <paramref name="constants"/> gives the
+    /// initializer of each constant the front end knows. Null unless constants alone settle every element: no call is run,
+    /// and no variable read, not a comptime one either, which may have been written since.</summary>
+    internal CtArray? EvalConstantArray(CExpr source, CType.Array type, System.Func<Symbol, CExpr?> constants)
+    {
+        var outer = _constantInits;
+        _constantInits = constants;
+        try
+        {
+            return type.Slots is { } slots && ComptimeArrayWindow(TryEvalTop(source, allowCalls: false)) is var (elems, offset, _)
+                && offset >= 0 && offset + slots <= elems.Length
+                ? new CtArray(elems.Skip((int)offset).Take(slots).Select(e => CloneComptime(e, type.Element)).ToArray(), type.Element, type)
+                : null;
+        }
+        finally { _constantInits = outer; }
+    }
+
+    /// <summary>The initializers <see cref="EvalConstantArray"/> reads names by, null outside of it.</summary>
+    private System.Func<Symbol, CExpr?>? _constantInits;
+
     /// <summary>A short, stable digest of a comptime value's contents (FNV-1a over a canonical spelling), for keying
     /// a generic instance by a comptime STRUCT argument (<c>comptime cpu: std.Target.Cpu</c>).</summary>
     internal static string ComptimeDigest(ComptimeValue v)
@@ -488,6 +509,8 @@ internal sealed partial class IrModule
     {
         CType.Enum en when v is CtInt ci => new Cast(en, SpliceInt(new CtInt(ci.Value, en.Underlying))) { Type = en },
         CType.Pointer pointer when SplicePointerTo(v, pointer) is { } pointed => pointed,
+        // A null is that of the place, whatever it was written as: C# converts no `void*` to a `byte?` or a `byte*`.
+        CType.Optional or CType.Pointer when v is CtNull => new DefaultLit { Type = type.Unqualified },
         _ => Splice(v),
     };
 
@@ -882,8 +905,9 @@ internal sealed partial class IrModule
                 // A `comptime EXPR` value. If the post-pass already resolved it, read the spliced
                 // literal; otherwise evaluate the inner inline (an array-size or other type position
                 // needs the value DURING lowering, before the post-pass runs).
-                // A LIVE reference to a comptime aggregate variable (E3) reads the current value instead.
-                return EvalComptime(cf.Live ? cf.Inner : cf.Resolved ?? cf.Inner);
+                // A LIVE reference to a comptime aggregate variable (E3) reads the current value instead, but for a constant
+                // made from one, which keeps the value the variable had there.
+                return EvalComptime(cf.Live && _constantInits is null ? cf.Inner : cf.Resolved ?? cf.Inner);
 
             case Cast c:
                 return EvalCast(c);
@@ -978,8 +1002,10 @@ internal sealed partial class IrModule
                     return new CtInt(v.Sym.ConstValue, ct is CType.Prim or CType.Enum ? ct : CType.Int);
                 }
                 if (_comptimeFrame is { } fr && fr.TryGetValue(v.Sym, out var bound)) { return bound; }
-                if (ComptimeGlobals.TryGetValue(v.Sym, out var global)) { return global; }
-                return ConstGlobalInits.TryGetValue(v.Sym, out var constInit) ? EvalConstGlobal(v.Sym, constInit) : null;
+                if (_constantInits is null && ComptimeGlobals.TryGetValue(v.Sym, out var global)) { return global; }
+                if (ConstGlobalInits.TryGetValue(v.Sym, out var constInit)) { return EvalConstGlobal(v.Sym, constInit); }
+                return _constantInits?.Invoke(v.Sym) is not { } constantInit ? null
+                    : EvalComptime(constantInit) is var constant && constant is CtArray flatRows ? Shaped(flatRows, v.Sym.Type) : constant;
 
             case Assign a:
                 return EvalComptimeAssign(a);

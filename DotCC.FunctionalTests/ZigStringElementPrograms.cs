@@ -151,7 +151,10 @@ public static class ZigStringElementPrograms
             """, 200, ""),
         ("element_address_of_a_const_copy_returned", """
             const file_level = "xyz";
+            const file_pointer: *const [3:0]u8 = "xyz";
+            const file_slice: []const u8 = "abcdef";
             const S = struct { p: *const u8 };
+            const T = struct { p: *const [3:0]u8 };
             fn inferred() *const u8 { const a = "abc".*; return &a[1]; }
             fn typed() *const u8 { const a: [3]u8 = "xyz".*; return &a[1]; }
             fn concatenated() *const u8 { const a = ("ab" ++ "c").*; return &a[1]; }
@@ -162,6 +165,19 @@ public static class ZigStringElementPrograms
             fn whole() *const [3:0]u8 { const a = "abc".*; return &a; }
             fn slice() []const u8 { const a = "abc".*; return a[0..]; }
             fn terminated() [:0]const u8 { const a = "abc".*; return a[1..]; }
+            fn ofAPointer() *const u8 { const s: *const [3:0]u8 = "abc"; const a = s.*; return &a[1]; }
+            fn ofAFilePointer() *const u8 { const a = file_pointer.*; return &a[1]; }
+            fn ofASlice() *const u8 { const a = "abcdef"[1..4].*; return &a[1]; }
+            fn ofANamedSlice() *const u8 { const s: []const u8 = "abcdef"; const a = s[1..4].*; return &a[1]; }
+            fn ofAFileSlice() *const u8 { const a = file_slice[1..4].*; return &a[1]; }
+            fn ofComptime() *const u8 { const a = comptime "abc".*; return &a[1]; }
+            fn sliceOfComptime() []const u8 { const a = comptime "abc".*; return a[0..]; }
+            fn sliceOfAWindow() []const u8 { const a = "abcdef"[1..4].*; return &a; }
+            fn ofAComptimeBlock() *const u8 { const a = comptime blk: { break :blk "abc".*; }; return &a[1]; }
+            fn ofABlock() *const u8 { const a = blk: { break :blk "abc".*; }; return &a[1]; }
+            fn ofABlocksPointer() *const u8 { const q = blk: { break :blk "abc"; }; const a = q.*; return &a[1]; }
+            fn ofAField() *const u8 { const x = T{ .p = "abc" }; const a = x.p.*; return &a[1]; }
+            fn ofNumbers() *const u8 { const p: *const [3]u8 = &.{ 7, 8, 9 }; const a = p.*; return &a[1]; }
             fn clobber(x: u8) u32 {
                 var a: [64]u8 = @splat(x);
                 var n: u32 = 0;
@@ -179,17 +195,51 @@ public static class ZigStringElementPrograms
                 const h = whole();
                 const i = slice();
                 const j = terminated();
+                const l = sliceOfComptime();
+                const m = sliceOfAWindow();
+                const copies = [_]*const u8{
+                    ofAPointer(), ofAFilePointer(), ofASlice(), ofANamedSlice(), ofAFileSlice(),
+                    ofComptime(), ofAComptimeBlock(), ofABlock(), ofABlocksPointer(), ofAField(), ofNumbers(),
+                };
                 if (clobber(40) != 2560) return 1;
                 if (a.* != 'b' or b.* != 'y' or c.* != 'b' or d.* != 'b') return 2;
                 if (e.* != 'b' or f.* != 'y' or g.* != 'b') return 3;
                 if (h[0] != 'a' or h[2] != 'c' or h[3] != 0) return 4;
                 if (i.len != 3 or i[0] != 'a' or i[2] != 'c') return 5;
                 if (j.len != 2 or j[0] != 'b' or j[2] != 0) return 6;
+                if (l.len != 3 or l[2] != 'c' or m.len != 3 or m[2] != 'd') return 8;
+                for (copies, "bycccbbbbb\x08", 10..) |copy, expected, k| {
+                    if (copy.* != expected) return @intCast(k);
+                }
                 const local = "abc".*;
                 var changed = local;
                 changed[1] = 'q';
                 const all = local[0..];
                 if (&local[0] != &all[0] or local[1] != 'b' or changed[1] != 'q') return 7;
+                return 200;
+            }
+            """, 200, ""),
+        ("element_of_a_copy_of_what_can_change", """
+            fn ofAParameter(p: *const [3:0]u8) u8 { const a = p.*; const e = &a[1]; return e.*; }
+            fn ofAVariable() u8 {
+                var v = "abc".*;
+                const p = &v;
+                const a = p.*;
+                v[1] = 'q';
+                const e = &a[1];
+                return e.*;
+            }
+            fn ofAComptimeVariable() u8 {
+                comptime var v = [_]u8{ 1, 2, 3 };
+                const a = v;
+                v[1] = 9;
+                const e = &a[1];
+                return e.*;
+            }
+            pub fn main() u8 {
+                if (ofAParameter("abc") != 'b' or ofAParameter("xyz") != 'y') return 1;
+                if (ofAVariable() != 'b') return 2;
+                if (ofAComptimeVariable() != 2) return 3;
                 return 200;
             }
             """, 200, ""),
