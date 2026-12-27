@@ -17,7 +17,7 @@ namespace DotCC.FunctionalTests;
 /// takes (<see cref="ZigOrElseOptionalPrograms"/>): a chain and an optional function pointer, under <c>orelse</c> and a
 /// payload capture, each call running once. And for the variants of a tagged union (a value <c>switch</c> over one,
 /// GH #492, and a <c>void</c> variant, GH #497: <see cref="ZigUnionVariantPrograms"/>), each program with its own exit
-/// code.
+/// code. And for a value that is one of several strings or arrays (GH #513, <see cref="ZigPeerTypePrograms"/>).
 /// </summary>
 public class ZigOptionalRunTests
 {
@@ -59,6 +59,14 @@ public class ZigOptionalRunTests
     [Theory]
     [MemberData(nameof(ZigUnionVariantPrograms.All), MemberType = typeof(ZigUnionVariantPrograms))]
     public void A_program_over_the_variants_of_a_tagged_union_returns_what_zig_returns(string name, string source, int exit)
+    {
+        name.ShouldNotBeNullOrEmpty();
+        Run(source).exit.ShouldBe(exit);
+    }
+
+    [Theory]
+    [MemberData(nameof(ZigPeerTypePrograms.All), MemberType = typeof(ZigPeerTypePrograms))]
+    public void A_value_that_is_one_of_several_strings_or_arrays_has_the_text_and_length_that_zig_gives_it(string name, string source, int exit)
     {
         name.ShouldNotBeNullOrEmpty();
         Run(source).exit.ShouldBe(exit);

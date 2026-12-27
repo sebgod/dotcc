@@ -580,14 +580,13 @@ internal sealed partial class ZigLowering
 
     /// <summary>An enclosing labeled value-block (<c>blk: { … break :blk v; }</c>) being lowered
     /// (Milestone L, part 2). Each <c>break :blk v</c> assigns <c>v</c> to the block's result
-    /// <see cref="Temp"/> and jumps to <see cref="EndLabel"/>; the surrounding statement then reads
+    /// <see cref="FilledTemp.Temp"/> and jumps to <see cref="EndLabel"/>; the surrounding statement then reads
     /// the temp. Its <see cref="SuppliedValue.Sink"/> is the result-location hint (the annotated type / function
     /// return / lvalue type). A stack so nested labeled blocks resolve a
     /// <c>break :label</c> innermost-first.</summary>
-    private sealed class LabeledBlockTarget : SuppliedValue
+    private sealed class LabeledBlockTarget : FilledTemp
     {
         public required string Label { get; init; }
-        public required Symbol Temp { get; init; }
         public required string EndLabel { get; init; }
     }
 
@@ -645,13 +644,12 @@ internal sealed partial class ZigLowering
 
     /// <summary>A value-position loop (<c>while/for … else …</c>) being lowered as a statement
     /// (Milestone Y, part 2): a <c>break v</c> (unlabeled, innermost) or <c>break :lbl v</c> (matching
-    /// <see cref="Label"/>) inside the body assigns <see cref="Temp"/> and jumps to
+    /// <see cref="Label"/>) inside the body assigns <see cref="FilledTemp.Temp"/> and jumps to
     /// <see cref="EndLabel"/> (skipping the <c>else</c> value, which supplies the result on normal
     /// completion). <see cref="BreakUsed"/> gates emitting the end
     /// label (an else-only loop never jumps there — avoids a C# unreferenced-label warning).</summary>
-    private sealed class LoopValueTarget : SuppliedValue
+    private sealed class LoopValueTarget : FilledTemp
     {
-        public required Symbol Temp { get; init; }
         public required string EndLabel { get; init; }
         public string? Label { get; init; }
         public bool BreakUsed { get; set; }

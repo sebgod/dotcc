@@ -202,13 +202,14 @@ internal sealed partial class ZigLowering
         if (capName is null)
         {
             var (fb, fbHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, payload));
-            var peer = PeerSentinel(payload, fb.Type);
-            if (fbHoisted.Count == 0 && IsSimpleReeval(fb) && payload.Unqualified is not CType.Array)
+            var peer = PeerOfFallback(payload, fb);
+            // The helper gives the payload or the fallback as it is, so not where a pointer to an array becomes a slice.
+            if (fbHoisted.Count == 0 && IsSimpleReeval(fb) && payload.Unqualified is not CType.Array && (SliceOfPointee(payload) is null || peer.Equals(payload)))
             {
                 return (pre, new ZigCatch(union, fb) { Type = peer });
             }
             var ce = HoistCatchUnion(union, pre);
-            return (pre, LazyCatchFallback(ce, CopiedFallback(fb, peer), fbHoisted, peer, pre));
+            return (pre, LazyCatchFallback(ce, CopiedFallback(fb, peer), fbHoisted, payload, peer, pre));
         }
 
         // Capture form `catch |e| b`: hoist, bind `e`, then the lazy ternary (with `e` visible).
@@ -219,8 +220,8 @@ internal sealed partial class ZigLowering
             pre.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(ceCap, "Code", false) { Type = CType.ErrorSet }) }));
         }
         var (fbCap, fbCapHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, payload));
-        var capPeer = PeerSentinel(payload, fbCap.Type);
-        return (pre, LazyCatchFallback(ceCap, CopiedFallback(fbCap, capPeer), fbCapHoisted, capPeer, pre));
+        var capPeer = PeerOfFallback(payload, fbCap);
+        return (pre, LazyCatchFallback(ceCap, CopiedFallback(fbCap, capPeer), fbCapHoisted, payload, capPeer, pre));
     }
 
     /// <summary>An array <c>catch</c> fallback as a value of its own (GH #482), as the caught payload is: it is put into an
@@ -232,25 +233,26 @@ internal sealed partial class ZigLowering
 
     /// <summary>The lazy value of <c>e catch b</c> over the once-read union <paramref name="union"/>: the ternary
     /// <c>union.IsErr ? b : union.Value</c>, or, when <c>b</c> hoisted statements (task #203), a statement <c>if</c>
-    /// appended to <paramref name="pre"/> that runs them only on error and fills a result temp.</summary>
-    private CExpr LazyCatchFallback(CExpr union, CExpr fallback, List<CStmt> fallbackHoisted, CType payload, List<CStmt> pre)
+    /// appended to <paramref name="pre"/> that runs them only on error and fills a result temp. The payload, of type
+    /// <paramref name="payload"/>, and <c>b</c> meet at <paramref name="type"/>.</summary>
+    private CExpr LazyCatchFallback(CExpr union, CExpr fallback, List<CStmt> fallbackHoisted, CType payload, CType type, List<CStmt> pre)
     {
         var isErr = new Member(union, "IsErr", false) { Type = CType.Bool };
-        var value = new Member(union, "Value", false) { Type = payload };
-        if (fallbackHoisted.Count == 0) { return new CondExpr(isErr, fallback, value) { Type = payload }; }
-        if (payload.Unqualified is CType.VoidType)
+        var value = AtPeerType(new Member(union, "Value", false) { Type = payload }, type);
+        if (fallbackHoisted.Count == 0) { return new CondExpr(isErr, AtPeerType(fallback, type), value) { Type = type }; }
+        if (type.Unqualified is CType.VoidType)
         {
             fallbackHoisted.Add(RunVoid(fallback));
             pre.Add(new If(isErr, new Block(fallbackHoisted), null));
             return new DefaultLit { Type = CType.Void };
         }
-        var temp = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = payload });
-        var target = new VarRef(temp) { Type = payload, IsLValue = true };
-        fallbackHoisted.Add(FillFromArm(target, fallback, payload));
+        var temp = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = type });
+        var target = new VarRef(temp) { Type = type, IsLValue = true };
+        fallbackHoisted.Add(FillFromArm(target, fallback, type));
         pre.Add(new DeclStmt(new List<LocalDecl> { new(temp, null) }));
         pre.Add(new If(isErr, new Block(fallbackHoisted),
-            new Block(new List<CStmt> { new ExprStmt(new Assign(null, target, value) { Type = payload }) })));
-        return new VarRef(temp) { Type = payload };
+            new Block(new List<CStmt> { new ExprStmt(new Assign(null, target, value) { Type = type }) })));
+        return new VarRef(temp) { Type = type };
     }
     /// <summary>Hoist a (possibly side-effecting) error-union operand to a single-eval <c>__cE</c>
     /// temp unless it is already a bare variable; append the decl to <paramref name="pre"/> and
@@ -493,32 +495,23 @@ internal sealed partial class ZigLowering
                 var errSym = _symbols.Declare(new Symbol { Name = cap, Kind = SymKind.Var, Type = CType.ErrorSet });
                 onFail.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(lhsRef, "Code", false) { Type = CType.ErrorSet }) }));
             }
-            if (arm.Content is Zig.SwitchExpr && switchResult is { } result)
+            if (switchResult is { } result)
             {
-                // A value-yielding `switch` arm (`a catch |err| switch (err) { error.X => 0, else => return err }`)
-                // FILLS a result on the failure path — each prong a value or a jump — and the success path
-                // fills it with the payload, so the consumer reads one temp either way.
-                var resultRef = new VarRef(result) { Type = payload.Type, IsLValue = true };
-                onFail.Add(LowerValueControlFlowStmt(arm, payload.Type, temp =>
-                    FillFromArm(resultRef, new VarRef(temp) { Type = temp.Type }, payload.Type)));
-                pre.Add(ResultTempDecl(result, payload.Type, null));
-                pre.Add(new If(test, new Block(onFail),
-                    new Block(new List<CStmt> { FillFromArm(resultRef, payload, payload.Type) })));
+                // A value-yielding `switch` arm (`a catch |err| switch (err) { error.X => 0, else => return err }`) or labeled
+                // block arm (`x orelse init: { …; break :init v; }`, std.fmt.ArgState) FILLS a result on the failure path, each
+                // prong a value or a jump, and the success path fills it with the payload, so the consumer reads one temp
+                // either way. The arm is lowered at the payload's type, unless that is a pointer to an array: a string of
+                // another length does not fit it, and the two meet at a slice.
+                var filled = new FilledTemp { Temp = result, Sink = SliceOfPointee(payload.Type) is null ? payload.Type : null };
+                var onSuccess = Supply(filled, lhsItem, payload);
+                CStmt Fill(Symbol temp) => Supply(filled, arm, new VarRef(temp) { Type = temp.Type });
+                onFail.Add(IsLabeledValue(arm) ? LowerLabeledValue(arm, filled.Sink, Fill) : LowerValueControlFlowStmt(arm, filled.Sink, Fill));
+                var type = Settle(filled) ?? payload.Type;
+                pre.Add(ResultTempDecl(result, type, null));
+                pre.Add(new If(test, new Block(onFail), new Block(new List<CStmt> { onSuccess })));
                 // The consumer binds AFTER the failure scope closes (below) — a `const v = …` must be
                 // visible to the statements that follow, not only inside the arm.
-                payload = new VarRef(result) { Type = payload.Type };
-            }
-            else if (arm.Content is Zig.LabeledBlock lb && switchResult is { } blkResult)
-            {
-                // A labeled VALUE block arm (`x orelse init: { …; break :init v; }`, std.fmt.ArgState): it
-                // fills the result on the failure path only, the payload fills it otherwise.
-                var resultRef = new VarRef(blkResult) { Type = payload.Type, IsLValue = true };
-                onFail.Add(LowerLabeledValueBlock(Tok(lb.Arg0), lb.Arg2, payload.Type, temp =>
-                    FillFromArm(resultRef, new VarRef(temp) { Type = temp.Type }, payload.Type)));
-                pre.Add(ResultTempDecl(blkResult, payload.Type, null));
-                pre.Add(new If(test, new Block(onFail),
-                    new Block(new List<CStmt> { FillFromArm(resultRef, payload, payload.Type) })));
-                payload = new VarRef(blkResult) { Type = payload.Type };
+                payload = new VarRef(result) { Type = type };
             }
             else if (voidSwitch && arm.Content is Zig.SwitchExpr voidSw)
             {

@@ -78,12 +78,9 @@ internal sealed partial class ZigLowering
         _labeledBlocks.Push(target);
         var body = lowerBody();   // each `break :label v` reads `target` via LowerLabeledBreak
         _labeledBlocks.Pop();
-        var resultType = target.ResultType
+        var resultType = Settle(target)
             ?? throw new IrUnsupportedException(
                 $"labeled block ':{label}' must yield a value via `break :{label} <value>;`");
-        temp.Type = resultType;
-        if (target.IsUntyped) { _untypedTemps.Add(temp); }
-        if (target.IsStringLiteral) { _stringLiteralSyms.Add(temp); }
         var stmts = new List<CStmt>
         {
             // `T __blkN = default;` — default-initialized so C# definite-assignment is satisfied even
@@ -152,17 +149,13 @@ internal sealed partial class ZigLowering
                 $"`break :{label}` has no enclosing labeled block ':{label}'");
         var value = target.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
         if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
-        target.Meet(value.Type, IsUntypedNumber(valueItem, value));
-        target.SupplyLiteral(StringLiteralLength(value));
-        var resultType = target.ResultType ?? value.Type;
-        var tref = new VarRef(target.Temp) { Type = resultType, IsLValue = true };
         // A `Block` (not a brace-less `Seq`): this pair is a single statement, and as an `if`/`while`
         // body the backend braces a Block but renders a Seq brace-less — which would leave the `goto`
         // unconditional (`if (c) temp = v; goto end;`). A `goto` out of the block to the enclosing
         // end label is legal C#; the assign-and-goto declare nothing, so the extra scope is harmless.
         return new Block(new List<CStmt>
         {
-            FillFromArm(tref, value, resultType),
+            Supply(target, valueItem, value),
             new Goto(target.EndLabel),
         });
     }
