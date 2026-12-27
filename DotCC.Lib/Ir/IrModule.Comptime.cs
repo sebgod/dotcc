@@ -782,6 +782,18 @@ internal sealed partial class IrModule
         return null;
     }
 
+    /// <summary>The value of a <see cref="Symbol.IsConstexpr"/> variable, as a literal of its type.</summary>
+    internal static CExpr ConstexprValue(Symbol sym)
+    {
+        CtInt At(CType type) => new(type.Unqualified is CType.Prim { Signed: false } ? (ulong)sym.ConstValue : sym.ConstValue, type);
+        return sym.Type.Unqualified switch
+        {
+            CType.Enum en => new Cast(en, SpliceInt(At(en.Underlying))) { Type = en },
+            var t when t == CType.Bool => new LitBool(sym.ConstValue != 0) { Type = CType.Bool },
+            var t => SpliceInt(At(t)),
+        };
+    }
+
     private static CExpr SpliceInt(CtInt i)
     {
         // A non-negative magnitude splices straight to a LitInt; the fast-path Value is set when it

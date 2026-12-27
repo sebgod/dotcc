@@ -236,6 +236,27 @@ static int case_struct(int n)
     return -1;
 }
 
+/* A switch is all that a section of another one holds. */
+static int nested_whole_section(int a, int b)
+{
+    switch (a) {
+    case 0:
+        return 0;
+    default:
+        switch (b) {
+        case 0:;
+            int v = 1;
+            return v;
+        case 1:
+            v = 2;
+            return v;
+        default:
+            return 3;
+        }
+    }
+    return 9;
+}
+
 static jmp_buf env;
 
 /* The second run of the capture must find x as the first one left it. */
@@ -265,5 +286,6 @@ int main(void)
     printf("%d %d %d\n", nested_past_array(1, 7), nested_past_array(1, 0), nested_past_array(2, 0));
     printf("%d %d %d\n", nested_past_scalar(1, 7), nested_past_scalar(1, 0), nested_past_scalar(2, 0));
     printf("%d %d\n", nested_back(1), nested_back(2));
+    printf("%d %d %d %d\n", nested_whole_section(0, 0), nested_whole_section(1, 0), nested_whole_section(1, 1), nested_whole_section(1, 2));
     return 0;
 }
