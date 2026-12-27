@@ -538,6 +538,9 @@ public static partial class Compiler
             "__LP64__=1",
             "__SIZEOF_POINTER__=8",
             "__SIZEOF_LONG__=8",
+            // Plain `char` is unsigned on both targets (it lowers to C# `byte` and to
+            // wat's unsigned loads), so say it as gcc -funsigned-char does.
+            "__CHAR_UNSIGNED__=1",
             // dotcc's wchar_t is the MSVC shape — an unsigned 16-bit UTF-16 code
             // unit (→ C# char), NOT gcc/Linux's 32-bit wchar_t. Advertise the
             // width so portable code that branches on __SIZEOF_WCHAR_T__ (or the

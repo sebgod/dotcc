@@ -24,5 +24,8 @@ int main(void) {
     c = 255; c++; printf("%d ", c); c--; printf("%d %d\n", c, c >> 1);
     printf("%d %ld %d\n", half((char)-3), l, (int)(char)i);
     printf("%d %d\n", "\xff"[0], "\x80"[0] > 0);
+#ifdef __CHAR_UNSIGNED__
+    printf("%d\n", __CHAR_UNSIGNED__);
+#endif
     return 0;
 }

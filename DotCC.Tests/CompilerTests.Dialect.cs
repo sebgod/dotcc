@@ -36,6 +36,23 @@ public sealed partial class CompilerTests
     }
 
     [Fact]
+    public void Plain_char_is_announced_as_unsigned()
+    {
+        var src = WriteTemp("""
+            #ifdef __CHAR_UNSIGNED__
+            int u = __CHAR_UNSIGNED__;
+            #endif
+            """);
+        try
+        {
+            using var sw = new StringWriter();
+            Compiler.Preprocess(new[] { src }, sw);
+            sw.ToString().ShouldContain("int u = 1 ;");
+        }
+        finally { File.Delete(src); }
+    }
+
+    [Fact]
     public void C99_dialect_sets_STDC_VERSION_to_199901L()
     {
         var src = WriteTemp("""
