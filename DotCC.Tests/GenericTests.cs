@@ -77,6 +77,63 @@ public sealed class GenericTests
     }
 
     [Fact]
+    public void An_LL_constant_and_the_limits_have_their_own_type()
+    {
+        // C11 6.4.4.1 and 5.2.4.2.1: `LL` makes a long long, which keeps its rank beside a long of the same width.
+        var src = WriteTemp("""
+            #include <limits.h>
+            #define T(x) _Generic((x), int: 1, unsigned: 2, long: 3, unsigned long: 4, long long: 5, unsigned long long: 6)
+            int pick(int i, unsigned long ul) {
+                int add_int = T(i + 1LL);
+                int add_ulong = T(ul + 1LL);
+                int cond = T(1 ? 1L : 1LL);
+                int lmin = T(LONG_MIN);
+                int lmax = T(LONG_MAX);
+                int ulmax = T(ULONG_MAX);
+                int llmin = T(LLONG_MIN);
+                int llmax = T(LLONG_MAX);
+                int ullmax = T(ULLONG_MAX);
+                return add_int + add_ulong + cond + lmin + lmax + ulmax + llmin + llmax + ullmax;
+            }
+            int main(void) { return pick(1, 2); }
+            """);
+        try
+        {
+            var emitted = Compiler.EmitCSharp(new[] { src });
+            emitted.ShouldContain("int add_int = 5;");
+            emitted.ShouldContain("int add_ulong = 6;");
+            emitted.ShouldContain("int cond = 5;");
+            emitted.ShouldContain("int lmin = 3;");
+            emitted.ShouldContain("int lmax = 3;");
+            emitted.ShouldContain("int ulmax = 4;");
+            emitted.ShouldContain("int llmin = 5;");
+            emitted.ShouldContain("int llmax = 5;");
+            emitted.ShouldContain("int ullmax = 6;");
+        }
+        finally { File.Delete(src); }
+    }
+
+    [Fact]
+    public void The_long_long_limits_work_in_a_preprocessor_condition()
+    {
+        // Signed values only: the #if evaluator has no unsigned arithmetic yet (it is LALR.CC's),
+        // so ULLONG_MAX, like ULONG_MAX, reads as 0 there.
+        var src = WriteTemp("""
+            #include <limits.h>
+            #if LLONG_MAX > 0 && LLONG_MIN < 0 && LLONG_MAX == LONG_MAX
+            int main(void) { return 42; }
+            #else
+            #error "the long long limits do not compare as C says"
+            #endif
+            """);
+        try
+        {
+            Compiler.EmitCSharp(new[] { src }).ShouldContain("return 42;");
+        }
+        finally { File.Delete(src); }
+    }
+
+    [Fact]
     public void Controlling_expression_is_not_evaluated()
     {
         // C11 §6.5.1.1p3: the controlling expression of a generic selection is

@@ -11,8 +11,9 @@ namespace DotCC.Tests;
 /// Unit tests for integer-constant typing per C99 6.4.4.1 — the type of a literal
 /// is the first in its candidate list (keyed on base + suffix) that can hold the
 /// value. dotcc's model collapses the standard's lists to int / unsigned (32-bit)
-/// and long / unsigned long (64-bit, also covering long long). Observed here via
-/// the C# backend's literal suffix (<c>RenderIntLit</c> = digits + type suffix):
+/// long / unsigned long and long long / unsigned long long (64-bit both, two types
+/// that only <c>_Generic</c> and the conversion ranks tell apart). Observed here via
+/// <c>_Generic</c> and via the C# backend's literal suffix (<c>RenderIntLit</c> = digits + type suffix):
 /// none = int, <c>u</c> = unsigned, <c>L</c> = long, <c>UL</c> = unsigned long.
 /// The C# backend previously masked mis-typed literals (C# re-types the text); the
 /// wat backend exposed it, so this pins the front-end rule directly.
@@ -68,9 +69,35 @@ public sealed class IntLiteralTypingTests
     }
 
     [Fact]
-    public void the_ll_suffix_forces_long()
+    public void the_ll_suffix_is_spelled_as_a_csharp_long()
     {
-        // long long collapses to dotcc's 64-bit long ("L").
-        EmitInit("long", "5ll").ShouldContain("5L");
+        // long long is its own type in the front end; C# has one 64-bit signed type ("L").
+        EmitInit("long", "5ll").ShouldContain("= 5L;");
+    }
+
+    // The numbers name the types the way gcc 64-bit Linux picks them (C11 6.4.4.1).
+    private const int IntType = 1, UnsignedType = 2, LongType = 3, ULongType = 4, LongLongType = 5, ULongLongType = 6;
+
+    [Theory]
+    [InlineData("1", IntType)]
+    [InlineData("1L", LongType)]
+    [InlineData("1UL", ULongType)]
+    [InlineData("1LL", LongLongType)]
+    [InlineData("1ll", LongLongType)]
+    [InlineData("0x7FFFFFFFFFFFFFFFLL", LongLongType)]
+    [InlineData("0xFFFFFFFFLL", LongLongType)]
+    [InlineData("0777777777777777777777LL", LongLongType)]
+    [InlineData("1ULL", ULongLongType)]
+    [InlineData("1LLU", ULongLongType)]
+    [InlineData("0xFFFFFFFFFFFFFFFFLL", ULongLongType)]
+    [InlineData("01777777777777777777777LL", ULongLongType)]
+    [InlineData("0xFFFFFFFFFFFFFFFF", ULongType)]
+    [InlineData("0xFFFFFFFFFFFFFFFFL", ULongType)]
+    [InlineData("4294967296", LongType)]
+    [InlineData("0xFFFFFFFF", UnsignedType)]
+    public void a_constant_has_the_type_of_its_suffix_and_value(string constant, int expected)
+    {
+        EmitInit("int", $"_Generic({constant}, int: 1, unsigned: 2, long: 3, unsigned long: 4, long long: 5, unsigned long long: 6)")
+            .ShouldContain($"int x = {expected};");
     }
 }
