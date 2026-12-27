@@ -1,0 +1,1 @@
+cl.exe has no variable-length arrays (C2057). The gcc oracle covers this fixture.

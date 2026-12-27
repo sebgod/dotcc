@@ -480,11 +480,13 @@ internal sealed partial class IrBuilder
         return new(complete, arr.Element, count, elems);
     }
 
-    /// <summary>A block-scope array: a C# <c>stackalloc</c> of its flat storage, the
+    /// <summary>A block-scope array: a C# <c>stackalloc</c> of its flat storage, added to <paramref name="stmts"/>, the
     /// symbol keeping the (possibly nested) array type so subscripts stride and
     /// <c>sizeof</c> / the length idiom resolve. A runtime extent (VLA-style) decays to
-    /// a pointer over a <c>stackalloc</c> of that length.</summary>
-    private ArrayDecl BuildLocalArray(Declarator d, CType.Array arr)
+    /// a pointer over a <c>stackalloc</c> of that length. A length that really varies is
+    /// evaluated once, into a hidden <c>size_t</c> local ahead of the array, which the
+    /// <c>stackalloc</c> and <c>sizeof</c> both read (C11 6.7.6.2p5).</summary>
+    private void BuildLocalArray(Declarator d, CType.Array arr, List<CStmt> stmts)
     {
         if (d.VlaDims is { } vla)
         {
@@ -498,12 +500,20 @@ internal sealed partial class IrBuilder
             {
                 throw new IrUnsupportedException("multi-dimensional array with a non-constant dimension");
             }
-            var vsym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = new CType.Pointer(arr.Element), Storage = Storage.Auto, IsVla = true });
-            return new ArrayDecl(vsym, arr.Element, extents[0], null);
+            var count = extents[0];
+            if (ArrayDecl.IsVariableCount(count))
+            {
+                var length = _symbols.Declare(new Symbol { Name = "__vla_" + d.Name, Kind = SymKind.Var, Type = CType.SizeT, Storage = Storage.Auto });
+                stmts.Add(new DeclStmt(new[] { new LocalDecl(length, count) }) { Pos = count.Pos });
+                count = new VarRef(length) { Type = CType.SizeT, IsLValue = true };
+            }
+            var vsym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = new CType.Pointer(arr.Element), Storage = Storage.Auto, VlaCount = count });
+            stmts.Add(new ArrayDecl(vsym, arr.Element, count, null));
+            return;
         }
         var a = ResolveArrayObject(d, arr);
         var sym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = a.Type, Storage = Storage.Auto });
-        return new ArrayDecl(sym, a.Elem, CountLit(a.Count), a.Elems);
+        stmts.Add(new ArrayDecl(sym, a.Elem, CountLit(a.Count), a.Elems));
     }
 
     /// <summary>An array with static storage duration (file scope, or a block-scope
