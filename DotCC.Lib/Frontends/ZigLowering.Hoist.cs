@@ -154,14 +154,14 @@ internal sealed partial class ZigLowering
         sink is null ? PeerOfArms(arms) : sink.IsArithmetic && sink.Unqualified != CType.Bool ? sink : fallback;
 
     /// <summary>The statement that fills a result temp from one arm of a value <c>if</c>, switch, block or loop: the arm's
-    /// value stored in <paramref name="target"/>, or, when the arm is <c>unreachable</c> (which has no value), the trap
-    /// run where it stands. A temp is never assigned an <c>unreachable</c>. A <c>void</c> result has no temp
-    /// (<see cref="ResultTempDecl"/>), so only the arm's effect is left.</summary>
-    private static CStmt FillFromArm(CExpr target, CExpr value, CType type) => IsUnreachableCallExpr(value)
+    /// value stored in <paramref name="target"/> at the type of the whole, or, when the arm is <c>unreachable</c> (which has
+    /// no value), the trap run where it stands. A temp is never assigned an <c>unreachable</c>. A <c>void</c> result has no
+    /// temp (<see cref="ResultTempDecl"/>), so only the arm's effect is left.</summary>
+    private CStmt FillFromArm(CExpr target, CExpr value, CType type) => IsUnreachableCallExpr(value)
         ? new ExprStmt(value)
         : type.Unqualified is CType.VoidType
         ? RunVoid(value)
-        : new ExprStmt(new Assign(null, target, value) { Type = type });
+        : new ExprStmt(StoreOf(target, value, type));
 
     /// <summary>The declaration of a result temp, set to <paramref name="init"/> when given. A <c>void</c> one has no
     /// storage and no C# spelling: the symbol stands for the void value, as a <c>void</c> local does, and nothing is
@@ -230,7 +230,7 @@ internal sealed partial class ZigLowering
         if (IsNullablePointer(left.Type))
         {
             var notNull = new Binary(BinOp.Ne, left, new NullPtr { Type = new CType.Pointer(CType.Void) }) { Type = CType.Int };
-            return HoistedValueIf(notNull, impureBeforeLeft, left, new List<CStmt>(), right, rightHoisted, left.Type);
+            return HoistedValueIf(notNull, impureBeforeLeft, left, new List<CStmt>(), right, rightHoisted, PeerOfFallback(left.Type, right));
         }
         throw new IrUnsupportedException("zig `orelse` requires an optional left operand");
     }

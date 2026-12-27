@@ -72,12 +72,10 @@ internal sealed partial class ZigLowering
                 var ifCond = LowerExpr(e.Arg2);
                 var (then, thenPre) = LowerArmIsolated(() => LowerExpr(e.Arg5));
                 var (otherwise, elsePre) = LowerArmIsolated(() => LowerExpr(e.Arg8));
-                if (thenPre.Count > 0 || elsePre.Count > 0)
-                {
-                    return HoistedValueIf(ifCond, ifImpure, then, thenPre, otherwise, elsePre,
-                        PeerOfArms((e.Arg5, then), (e.Arg8, otherwise)));
-                }
-                return new CondExpr(ifCond, then, otherwise) { Type = PeerOfArms((e.Arg5, then), (e.Arg8, otherwise)) };
+                var peer = PeerOfArms((e.Arg5, then), (e.Arg8, otherwise));
+                return thenPre.Count > 0 || elsePre.Count > 0
+                    ? HoistedValueIf(ifCond, ifImpure, then, thenPre, otherwise, elsePre, peer)
+                    : new CondExpr(ifCond, AtPeerType(then, peer), AtPeerType(otherwise, peer)) { Type = peer };
             }
             // Value-position captured `if` — `if (opt) |x| thenE else elseE` (S4a). The payload binds
             // `x` in the then-branch, so a pure ternary can't express it; it hoists (ANF) to a result
@@ -197,7 +195,8 @@ internal sealed partial class ZigLowering
                             "zig `orelse` on a pointer with a non-trivial left operand not lowered yet (it would be double-evaluated)");
                     }
                     var notNull = new Binary(BinOp.Ne, left, new NullPtr { Type = new CType.Pointer(CType.Void) }) { Type = CType.Int };
-                    return new CondExpr(notNull, left, right) { Type = left.Type };
+                    var peer = PeerOfFallback(left.Type, right);
+                    return new CondExpr(notNull, AtPeerType(left, peer), AtPeerType(right, peer)) { Type = peer };
                 }
                 throw new IrUnsupportedException("zig `orelse` requires an optional left operand");
             }

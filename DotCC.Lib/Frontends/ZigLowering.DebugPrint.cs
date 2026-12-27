@@ -150,6 +150,7 @@ internal sealed partial class ZigLowering
                 }
                 else
                 {
+                    if (spec.Trim() == "s") { args[ai] = PrintedText(args[ai]); }
                     sb.Append(DebugConv(spec, args[ai].Type));
                 }
                 ai++;
@@ -173,6 +174,42 @@ internal sealed partial class ZigLowering
         }
         return "\"" + sb + "\"";
     }
+
+    /// <summary>The argument of a <c>{s}</c>, whose <c>%s</c> prints all the elements of a slice and the bytes up to the first
+    /// NUL behind a pointer. A string literal without a NUL inside stays the pointer it is, one of several too, which needs
+    /// no slice (the wat target has none). Any other array, or pointer to one, becomes the slice of its elements.</summary>
+    private CExpr PrintedText(CExpr arg)
+    {
+        if (AsTextPointer(arg) is { } pointer) { return pointer; }
+        return (arg.Type.Unqualified as CType.Array ?? PointedArray(arg).Type) is { Element: var cell, Count: not null } && IntegerTypeOf(cell) is { Bytes: 1 }
+            ? CoerceToSlice(arg, new CType.Slice(cell.WithQuals(TypeQual.Const)))
+            : arg;
+    }
+
+    /// <summary>A string literal, or a value every arm of which is one, as a pointer to text that ends at its first NUL; null
+    /// for any other value, and for a literal with a NUL inside. A name for a literal is taken for one without, unless its
+    /// text is known.</summary>
+    private CExpr? AsTextPointer(CExpr arg)
+    {
+        switch (arg)
+        {
+            case LitStr literal: return DotCC.EmitHelpers.StringByteValues(literal.Segments).Contains(0) ? null : arg;
+            case VarRef { Sym: var name } when IsStringLiteralValue(arg):
+                return _constStringLocals.TryGetValue(name, out var text) && text.Contains('\0')
+                    || _ir.ConstGlobalInits.TryGetValue(name, out var init) && init is LitStr && AsTextPointer(init) is null ? null : arg;
+            case Paren p: return AsTextPointer(p.Inner);
+            // A whole literal as a slice, which it is where strings of different lengths meet.
+            case SliceNew { Ptr: var start, Len: LitInt { Value: { } length } } when StringArrayType(start)?.Count == length: return AsTextPointer(start);
+            case CondExpr c when AsTextPointer(c.Then) is { } then && AsTextPointer(c.Else) is { } otherwise:
+                return c with { Then = then, Else = otherwise, Type = TextPointerType };
+            case SwitchExpr s when s.Arms.All(a => AsTextPointer(a.Value) is not null):
+                return s with { Arms = s.Arms.Select(a => a with { Value = AsTextPointer(a.Value) ?? a.Value }).ToList(), Type = TextPointerType };
+            default: return null;
+        }
+    }
+
+    /// <summary>zig's <c>[*:0]const u8</c>.</summary>
+    private static readonly CType TextPointerType = new CType.Pointer(CType.UChar.WithQuals(TypeQual.Const));
 
     /// <summary>True for a zig `bool` value: a `_Bool`-typed expression, or a comparison / logical operator (typed
     /// C `int` in the IR, as C types them).</summary>

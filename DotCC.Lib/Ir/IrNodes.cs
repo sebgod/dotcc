@@ -534,7 +534,12 @@ public sealed record DeclStmt(IReadOnlyList<LocalDecl> Decls) : CStmt
 }
 
 /// <summary>An expression used for its side effects (<c>a = b;</c>, <c>f();</c>).</summary>
-public sealed record ExprStmt(CExpr Expr) : CStmt;
+public sealed record ExprStmt(CExpr Expr) : CStmt
+{
+    /// <summary>The expression. Settable for a binder that lowers a store before the type of what it fills is settled: every
+    /// <c>break :blk v</c> of a zig block stores into one temp, and the last of them may still change its type.</summary>
+    public CExpr Expr { get; set; } = Expr;
+}
 
 public sealed record If(CExpr Cond, CStmt Then, CStmt? Else) : CStmt;
 public sealed record While(CExpr Cond, CStmt Body) : CStmt;

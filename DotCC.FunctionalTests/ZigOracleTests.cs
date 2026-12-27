@@ -12604,7 +12604,8 @@ public sealed class ZigOracleTests
             """ },
     }.Concat(ZigUnreachableValuePrograms.Programs.Concat(ZigOrElseOptionalPrograms.Programs)
         .Select(p => new object[] { p.Name, p.Source, 42, "" }))
-        .Concat(ZigUnionVariantPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }));
+        .Concat(ZigUnionVariantPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }))
+        .Concat(ZigPeerTypePrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }));
 
     private static string Norm(string s) => s.ReplaceLineEndings("\n").TrimEnd('\n');
 

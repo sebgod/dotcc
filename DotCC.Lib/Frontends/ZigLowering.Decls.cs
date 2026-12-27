@@ -2292,21 +2292,19 @@ internal sealed partial class ZigLowering
     /// literal, which reads as the array does everywhere but in <c>@TypeOf(a)</c>.</summary>
     private readonly HashSet<CExpr> _stringArrayConstants = new(ReferenceEqualityComparer.Instance);
 
-    /// <summary>The length, NUL included, of a string literal value; null for any other value.</summary>
-    private int? StringLiteralLength(CExpr value)
-        => IsStringLiteralValue(value) && value.Type.Unqualified is CType.Array { Count: { } n } ? n : null;
-
     /// <summary>True when the arms of a value are string literals of one length (<c>if (c) "abc" else unreachable</c>), so the
     /// value is zig's <c>*const [N:0]u8</c> itself. An arm that does not return supplies nothing. Literals of different
-    /// lengths meet at a slice in zig, which is not covered here.</summary>
+    /// lengths meet at a slice (<see cref="PeerOfArrayPointers"/>).</summary>
     private bool AreStringLiterals(params CExpr[] arms)
     {
-        var supplied = new SuppliedValue();
+        CType? literal = null;
         foreach (var arm in arms)
         {
-            if (!IsUnreachableCallExpr(arm)) { supplied.SupplyLiteral(StringLiteralLength(arm)); }
+            if (IsUnreachableCallExpr(arm)) { continue; }
+            if (!IsStringLiteralValue(arm) || literal is not null && !literal.Equals(arm.Type.Unqualified)) { return false; }
+            literal = arm.Type.Unqualified;
         }
-        return supplied.IsStringLiteral;
+        return literal is not null;
     }
 
     /// <summary>Coerce an array or string-literal value into a slice fat pointer at a
@@ -2461,11 +2459,12 @@ internal sealed partial class ZigLowering
                 break;
             case CType.Array a:
                 basePtr = baseExpr;   // decays to its element pointer
+                // A string literal is a constant `[N:0]u8` here: its C array of `char` counts the NUL, which zig's
+                // `"abc".len` (and so `s[1..]`'s end) does not.
+                if (StringArrayType(baseExpr) is { } text) { a = text with { Element = text.Element.WithQuals(TypeQual.Const) }; }
                 element = a.Element;
-                // A string literal's C array counts its NUL; zig's `"abc".len` (and so `s[1..]`'s end) does not.
-                sourceLen = a.Count is int n
-                    ? ZigLen(IsStringLiteralValue(baseExpr) ? n - 1 : n)
-                    : null;
+                sourceLen = a.Count is int n ? ZigLen(n) : null;
+                if (hi is null) { sentinel = a.Sentinel; }
                 break;
             default:
                 throw new IrUnsupportedException($"cannot slice a {baseExpr.Type.Describe()} (need a slice, pointer, or array)");
