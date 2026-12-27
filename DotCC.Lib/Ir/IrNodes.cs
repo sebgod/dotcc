@@ -762,18 +762,17 @@ public sealed record ArrayDecl(Symbol Sym, CType Element, CExpr? CountExpr, IRea
 {
     /// <summary>Whether this is a variable-length array: its count is no constant expression. A constant need not be a
     /// number here, since only C# knows some sizes (<c>char b[sizeof(jmp_buf)]</c>).</summary>
-    public bool IsVariableLength
+    public bool IsVariableLength => CountExpr is { } count && IsVariableCount(count);
+
+    /// <summary>Whether <paramref name="count"/>, an array's number of elements, is no constant expression.</summary>
+    public static bool IsVariableCount(CExpr count)
     {
-        get
-        {
-            if (CountExpr is null) { return false; }
-            var constant = true;
-            StmtTree.VisitExpr(CountExpr,
-                e => constant &= e is LitInt or LitBool or SizeOfExpr or OffsetOf or EnumConstRef or Paren or Binary or Cast or CondExpr
-                    or Unary { Op: UnOp.Neg or UnOp.Plus or UnOp.BitNot or UnOp.LogNot } or VarRef { Sym.IsConstexpr: true },
-                () => constant = false);
-            return !constant;
-        }
+        var constant = true;
+        StmtTree.VisitExpr(count,
+            e => constant &= e is LitInt or LitBool or SizeOfExpr or OffsetOf or EnumConstRef or Paren or Binary or Cast or CondExpr
+                or Unary { Op: UnOp.Neg or UnOp.Plus or UnOp.BitNot or UnOp.LogNot } or VarRef { Sym.IsConstexpr: true },
+            () => constant = false);
+        return !constant;
     }
 }
 

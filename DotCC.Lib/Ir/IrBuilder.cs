@@ -1418,7 +1418,7 @@ internal sealed partial class IrBuilder
         // C23 `typeof(expr)` / `typeof(type)` — the expr form reads the operand's
         // synthesized CType (qualifiers dropped, as `typeof_unqual` does); the type
         // form unwraps to that type. The expr isn't evaluated (only its type taken).
-        C.TypeofExpr t => BuildExpr(t.Arg2).Type.Unqualified,
+        C.TypeofExpr t => TypeofOperandType(t.Arg2),
         C.TypeofType t => TypeNameType(t.Arg2, TypeNameSite.Typeof),
         _ => throw new IrUnsupportedException(TypeName(it.Content)),
     };
@@ -2621,7 +2621,7 @@ internal sealed partial class IrBuilder
                         $"'{d.Name}': only integer constexpr objects are supported (float/pointer/struct/array constexpr is not built yet)");
                 }
                 Flush();
-                stmts.Add(BuildLocalArray(d, arr));
+                BuildLocalArray(d, arr, stmts);
                 return;
             }
             var sym = _symbols.Declare(new Symbol
@@ -2913,7 +2913,26 @@ internal sealed partial class IrBuilder
             Diagnostics.Add(new Diagnostic(Severity.Error,
                 $"invalid application of 'sizeof' to incomplete type '{incomplete.Describe()}'", SrcPos.From(s.Arg1), _file));
         }
+        // A variable-length array's symbol is typed as a pointer, so its size is the element count times the
+        // element's size (C11 6.5.3.4p2); the bound ran where it was declared and is only read here.
+        if (Unparen(operand) is VarRef { Sym: { VlaCount: { } count, Type: CType.Pointer vla } })
+        {
+            var size = new SizeOfExpr(vla.Pointee) { Type = CType.SizeT };
+            return new Paren(new Binary(BinOp.Mul, count, size) { Type = CType.SizeT, UsualConversions = true }) { Type = CType.SizeT };
+        }
         return new SizeOfExpr(operand.Type) { Type = CType.SizeT };
+    }
+
+    /// <summary>The type <c>typeof(expr)</c> names: the operand's, qualifiers dropped. A variable-length array is
+    /// refused, since its symbol is typed as a pointer and the answer would silently be one.</summary>
+    private CType TypeofOperandType(Item operandItem)
+    {
+        var operand = BuildExpr(operandItem);
+        if (Unparen(operand) is VarRef { Sym: { IsVla: true } sym })
+        {
+            throw new IrUnsupportedException($"typeof of the variable-length array '{sym.Name}' is not supported");
+        }
+        return operand.Type.Unqualified;
     }
 
     /// <summary><c>va_arg(ap, T)</c>: its second operand is a type name.</summary>

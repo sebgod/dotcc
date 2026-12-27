@@ -97,10 +97,15 @@ public sealed class Symbol
     /// gives any address-taken local/param a linear-memory frame slot.</summary>
     public bool AddressTaken { get; set; }
 
+    /// <summary>The number of elements of a variable-length array, as an expression that may be read again without
+    /// running the bound again: a constant only C# can compute, or the hidden local that holds the bound's value.
+    /// <c>sizeof</c> multiplies it by the element's size (C11 6.5.3.4p2). Null for every other symbol.</summary>
+    public CExpr? VlaCount { get; init; }
+
     /// <summary>True for a variable-length array, whose symbol is typed as the pointer to its elements
     /// (<see cref="IrBuilder"/> declares it so) and so cannot be told from a pointer by its type: <c>&amp;</c> of it is the
     /// array's own pointer, not the address of a variable that holds it.</summary>
-    public bool IsVla { get; init; }
+    public bool IsVla => VlaCount is not null;
 
     /// <summary>True when the function is declared to never return to its caller —
     /// the C11 <c>_Noreturn</c> specifier, its C23 <c>noreturn</c> spelling, or the

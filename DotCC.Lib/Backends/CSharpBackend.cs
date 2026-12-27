@@ -1252,6 +1252,11 @@ internal sealed partial class CSharpBackend
             case ZigErrorThrow zt:
                 sb.Append(pad).Append($"throw new ZigErrorReturn((ushort)({Expr(zt.Code)}));\n");
                 break;
+            // An array declared in a for-init is statements of its own, which a C# `for` header cannot hold: they go
+            // ahead of the loop, in a block that keeps their names the loop's.
+            case For { Init: Seq or ArrayDecl } fa:
+                Stmt(sb, new Block([fa.Init, fa with { Init = null }]) { Pos = fa.Pos }, ind);
+                break;
             case For fr:
                 var init = fr.Init switch
                 {
