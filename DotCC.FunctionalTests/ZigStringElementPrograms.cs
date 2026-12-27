@@ -1,0 +1,135 @@
+#nullable enable
+
+using System.Collections.Generic;
+using System.Linq;
+
+namespace DotCC.FunctionalTests;
+
+/// <summary>The zig programs of GH #434, an element of a string that is known at compile time (<c>"abc"[2]</c>,
+/// <c>("ab" ++ "c")[2]</c>): run by <see cref="ZigOptionalRunTests"/> and compared with zig by the
+/// <c>element_*</c> rows of <see cref="ZigOracleTests"/>. An element is a <c>u8</c> wherever a <c>u8</c> goes.</summary>
+public static class ZigStringElementPrograms
+{
+    /// <summary>The programs as (name, source, exit code, what it prints).</summary>
+    public static readonly (string Name, string Source, int Exit, string Output)[] Programs =
+    [
+        ("element_length_printed", """
+            const std = @import("std");
+            pub fn main() void { std.debug.print("{d}\n", .{("ab" ++ "c").len}); }
+            """, 0, "3"),
+        ("element_of_a_concatenation", """
+            pub fn main() u8 { const e = ("ab" ++ "c")[2]; return e; }
+            """, 99, ""),
+        ("element_after_a_slice", """
+            pub fn main() u8 { const s = ("ab" ++ "cd")[1..]; return @intCast(s.len * 10 + (s[0] - 'a')); }
+            """, 31, ""),
+        ("element_length_as_an_array_size", """
+            const n = ("ab" ++ "c").len;
+            pub fn main() u8 { const a: [n]u8 = @splat(2); return @intCast(a.len * 10 + a[0]); }
+            """, 32, ""),
+        ("element_size_of_the_array", """
+            pub fn main() u8 { return @intCast(@sizeOf(@TypeOf(("ab" ++ "c").*)) * 10 + ("x" ++ "").len); }
+            """, 41, ""),
+        ("element_in_a_for", """
+            pub fn main() u8 { var n: u8 = 0; for ("ab" ++ "c") |c| { n += c - 'a' + 1; } return n; }
+            """, 6, ""),
+        ("element_of_an_array_concatenation", """
+            pub fn main() u8 { return @intCast(([_]u8{ 1, 2 } ++ [_]u8{3}).len * 10 + ([_]u8{ 1, 2 } ++ [_]u8{3})[2]); }
+            """, 33, ""),
+        ("element_at_the_terminator", """
+            pub fn main() u8 { return ("ab" ++ "c")[3]; }
+            """, 0, ""),
+        ("element_of_a_literal_and_of_names", """
+            const file_level = "xyz";
+            pub fn main() u8 {
+                const q = "abc";
+                const a = "abc"[2];
+                const b = q[2];
+                const c = file_level[1];
+                var i: usize = 1;
+                _ = &i;
+                const d = "abc"[i];
+                const e = q[i];
+                const f = file_level[i];
+                var v = "abc";
+                v = "xyz";
+                const g = v[0];
+                if (a != 'c' or b != 'c' or c != 'y') return 1;
+                if (d != 'b' or e != 'b' or f != 'y' or g != 'x') return 2;
+                return 200;
+            }
+            """, 200, ""),
+        ("element_wherever_a_u8_goes", """
+            const std = @import("std");
+            const S = struct { a: u8, b: u8 };
+            fn opt(x: u8) ?u8 { return x; }
+            fn any(x: anytype) u8 { return x; }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                const t: u8 = 7;
+                const picked = if (k == 1) ("ab" ++ "c")[0] else t;
+                const other = if (k == 2) t else ("ab" ++ "c")[1];
+                var n: i32 = 1;
+                n += ("ab" ++ "c")[2];
+                const m: i32 = n + "abc"[0];
+                const o: ?u8 = ("ab" ++ "c")[0];
+                const s = S{ .a = "abc"[1], .b = ("ab" ++ "c")[2] };
+                const tup = .{ "abc"[0], ("ab" ++ "c")[1] };
+                if (picked != 'a' or other != 'b') return 1;
+                if (n != 100 or m != 197) return 2;
+                if (o.? != 'a' or opt("abc"[2]).? != 'c') return 3;
+                if (s.a != 'b' or s.b != 'c') return 4;
+                if (tup[0] != 'a' or tup[1] != 'b') return 5;
+                if (any(("ab" ++ "c")[2]) != 'c' or any("abc"[0]) != 'a') return 6;
+                return 200;
+            }
+            """, 200, ""),
+        ("element_types", """
+            pub fn main() u8 {
+                var i: usize = 1;
+                _ = &i;
+                const q = "abc";
+                if (@TypeOf("abc"[i]) != u8) return 1;
+                if (@TypeOf(q[i]) != u8) return 2;
+                if (@TypeOf(("ab" ++ "c")[3]) != u8) return 3;
+                if (@TypeOf(("ab" ++ "c")[0]) != u8) return 4;
+                if (@TypeOf("abc"[2]) != u8) return 5;
+                return 200;
+            }
+            """, 200, ""),
+        ("element_printed", """
+            const std = @import("std");
+            pub fn main() void {
+                var i: usize = 1;
+                _ = &i;
+                std.debug.print("{c} {d} {c} {d}\n", .{ ("ab" ++ "c")[2], ("ab" ++ "c")[2], "abc"[i], "abc"[0] });
+            }
+            """, 0, "c 99 b 97"),
+        ("element_and_a_named_constant_as_case_labels", """
+            const K: u8 = 4 * 3;
+            const L: u8 = K + 3;
+            const M: i8 = 0 - 5;
+            fn a(x: u8) u8 { return switch (x) { K => 5, else => 6 }; }
+            fn b(x: u8) u8 { return switch (x) { K...L => 1, "abc"[0] => 2, else => 3 }; }
+            fn c(x: u8) u8 {
+                switch (x) {
+                    inline 11, 12 => |v| return v + 1,
+                    inline K + 1...K + 2 => |v| return v + 2,
+                    else => return 0,
+                }
+            }
+            fn d(x: i8) u8 { return switch (x) { M => 1, M + 1...M + 2 => 2, else => 3 }; }
+            pub fn main() u8 {
+                if (a(12) != 5 or a(1) != 6) return 1;
+                if (b(14) != 1 or b('a') != 2 or b(0) != 3) return 2;
+                if (c(11) != 12 or c(12) != 13 or c(13) != 15 or c(14) != 16 or c(1) != 0) return 3;
+                if (d(-5) != 1 or d(-3) != 2 or d(0) != 3) return 4;
+                return 200;
+            }
+            """, 200, ""),
+    ];
+
+    /// <summary><see cref="Programs"/> as theory rows of name, source and exit code.</summary>
+    public static IEnumerable<object[]> All => Programs.Select(p => new object[] { p.Name, p.Source, p.Exit });
+}

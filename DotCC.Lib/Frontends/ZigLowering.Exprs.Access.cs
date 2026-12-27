@@ -51,8 +51,8 @@ internal sealed partial class ZigLowering
                         var bytes = DotCC.EmitHelpers.StringByteValues(cstr.Segments);
                         if (ci >= 0 && ci < bytes.Count)
                         {
-                            return new LitInt(bytes[(int)ci].ToString(System.Globalization.CultureInfo.InvariantCulture), bytes[(int)ci])
-                            { Type = LowerPrim("u8") };
+                            // A u8 literal (GH #434): a `99u` would not narrow to a byte.
+                            return IntegerLiteral(bytes[(int)ci], CType.UChar);
                         }
                     }
                 }
@@ -98,7 +98,8 @@ internal sealed partial class ZigLowering
                 {
                     return new DotCC.Ir.Index(pointed, idx) { Type = pointedElem, IsLValue = true };
                 }
-                var elem = baseExpr.Type switch
+                // A string literal's own C type has `char` elements; zig's element is a u8 (GH #434).
+                var elem = StringArrayType(baseExpr)?.Element ?? baseExpr.Type switch
                 {
                     CType.Pointer p => p.Pointee,
                     CType.Array a => a.Element,

@@ -13,6 +13,16 @@ namespace DotCC.Frontends;
 /// and destructuring (<c>const a, const b = tuple;</c>). One concern of the <see cref="ZigLowering"/> binder.</summary>
 internal sealed partial class ZigLowering
 {
+    /// <summary>True for what an integer literal lowers to: a <see cref="LitInt"/>, negated, or under the cast that a
+    /// type narrower than <c>int</c> takes (<see cref="IntegerLiteral"/>).</summary>
+    private static bool IsLiteralPayload(CExpr e) => e switch
+    {
+        LitInt => true,
+        Unary { Op: UnOp.Neg, Operand: LitInt } => true,
+        Cast c => IsLiteralPayload(c.Operand),
+        _ => false,
+    };
+
     /// <summary>Lower a local <c>const</c> declaration, intercepting a comptime allocator /
     /// namespace binding first (Milestone F): <c>const std = @import("std");</c> /
     /// <c>const a = std.heap.page_allocator;</c> carry no runtime value, so they register the
@@ -345,7 +355,7 @@ internal sealed partial class ZigLowering
                 var psym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = ptype });
                 // A `const` bound to a compile-time-known payload is itself comptime-known (`const chunk_len =
                 // std.simd.suggestVectorLength(u16) orelse break :vectorized;` sizes a `@Vector`, task #144).
-                if (isConst && payload is LitInt { Value: { } knownValue })
+                if (isConst && IsLiteralPayload(payload) && ComptimeLong(payload) is { } knownValue)
                 {
                     // A comptime_int payload reads back as a plain `long`, not its 128-bit carrier, so `ptr + chunk_len` types.
                     var readType = declared is null && ptype.Unqualified is CType.Prim { Integer: true } payloadPrim

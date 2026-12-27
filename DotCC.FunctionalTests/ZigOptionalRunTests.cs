@@ -72,6 +72,28 @@ public class ZigOptionalRunTests
         Run(source).exit.ShouldBe(exit);
     }
 
+    [Theory]
+    [MemberData(nameof(ZigStringElementPrograms.All), MemberType = typeof(ZigStringElementPrograms))]
+    public void An_element_of_a_known_string_is_a_u8_wherever_it_is_used(string name, string source, int exit)
+    {
+        name.ShouldNotBeNullOrEmpty();
+        Run(source).exit.ShouldBe(exit);
+    }
+
+    // Not an oracle row: `**` is in zig 0.16.0, but later versions of zig have removed it.
+    [Fact]
+    public void An_element_of_a_repeated_string_is_a_u8()
+        => Run("""
+            pub fn main() u8 {
+                const s = "ab" ** 3;
+                var i: usize = 1;
+                _ = &i;
+                const e = ("ab" ** 3)[1];
+                if (e != 'b' or s[2] != 'a' or s[i] != 'b' or s[6] != 0 or @TypeOf(s[i]) != u8) return 1;
+                return 42;
+            }
+            """).exit.ShouldBe(42);
+
     // Not an oracle row: `**` is in zig 0.16.0, but later versions of zig have removed it.
     [Fact]
     public void An_array_of_text_repeated_is_an_array_with_its_sentinel()

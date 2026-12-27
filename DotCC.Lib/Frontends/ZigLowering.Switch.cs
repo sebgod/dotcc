@@ -412,7 +412,7 @@ internal sealed partial class ZigLowering
                 }
                 var body = new List<CStmt> { lowered };
                 if (!EndsInJump(body)) { body.Add(new Break()); }
-                var label = new LitInt(v.ToString(CultureInfo.InvariantCulture), v) { Type = subject.Type };
+                var label = ComptimeVarLit(v, subject.Type);
                 sections.Add(new SwitchSection(new List<SwitchLabel> { new SwitchLabel(label) }, body));
             }
         }
@@ -658,7 +658,7 @@ internal sealed partial class ZigLowering
         var lowered = LowerExprSink(item, sink);
         if (lowered is not LitInt && sink?.Unqualified is CType.Prim { Integer: true } && _ir.ConstEval(lowered) is { } v)
         {
-            return new LitInt(v.ToString(System.Globalization.CultureInfo.InvariantCulture), v) { Type = sink };
+            return ComptimeVarLit(v, sink);
         }
         return lowered;
     }
