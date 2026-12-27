@@ -2855,7 +2855,7 @@ public sealed class ZigFrontendTests
     {
         // `a.create(T)` / `a.destroy(p)` (single-object alloc, Milestone U) on the statically-known
         // default DEVIRTUALIZE to a direct ZigAlloc.CreateCHeap / DestroyCHeap (a Libc.malloc/free,
-        // no vtable). `create`'s `Error!*T` rides as `ErrUnion<nuint>` (a pointer can't be an
+        // no vtable). `create`'s `Error!*T` rides as `ErrUnion<nint>` (a pointer can't be an
         // `ErrUnion<T>` generic arg); `try` casts the unwrapped address back to `T*`.
         var cs = EmitZig(
             "const std = @import(\"std\");\n" +
@@ -2869,7 +2869,7 @@ public sealed class ZigFrontendTests
             "}\n" +
             "pub fn main() u8 { return run() catch 1; }\n");
         cs.ShouldContain("ZigAlloc.CreateCHeap<byte>(");                       // the devirt'd create
-        cs.ShouldContain("(byte*)ErrUnion.Try(ZigAlloc.CreateCHeap<byte>(");   // the nuint -> T* cast on try
+        cs.ShouldContain("(byte*)ErrUnion.Try(ZigAlloc.CreateCHeap<byte>(");   // the nint -> T* cast on try
         cs.ShouldContain("ZigAlloc.DestroyCHeap<byte>(p)");                     // the devirt'd destroy
         cs.ShouldNotContain(".Create<byte>(");                                  // NOT the indirect vtable dispatch
     }
@@ -2890,7 +2890,7 @@ public sealed class ZigFrontendTests
             "}\n" +
             "pub fn main() u8 { return use_it(std.heap.page_allocator) catch 1; }\n");
         cs.ShouldContain("a.Create<byte>(");                       // INDIRECT vtable dispatch
-        cs.ShouldContain("(byte*)ErrUnion.Try(a.Create<byte>(");   // the nuint -> T* cast on try
+        cs.ShouldContain("(byte*)ErrUnion.Try(a.Create<byte>(");   // the nint -> T* cast on try
         cs.ShouldContain("a.Destroy<byte>(p)");                    // indirect destroy
         cs.ShouldNotContain("ZigAlloc.CreateCHeap<byte>(");        // NOT devirt'd at the call site
     }
@@ -4717,9 +4717,9 @@ public sealed class ZigFrontendTests
     [Fact]
     public void Casts_a_create_catch_return_pointer_payload_to_the_element_pointer()
     {
-        // `a.create(T) catch return X` carries the address as a nuint (a pointer can't be an
+        // `a.create(T) catch return X` carries the address as a nint (a pointer can't be an
         // ErrUnion<T> generic arg); the catch-return unwrap must cast `.Value` back to `T*`, exactly
-        // as the `try` path does. Regression pin for the Milestone V fix (was emitting a bare nuint →
+        // as the `try` path does. Regression pin for the Milestone V fix (was emitting a bare nint →
         // CS0266). Mixed so the created object is read by C across the seam.
         var cs = EmitMixed(
             "int read_int(int *p) { return *p; }\n",
@@ -4734,7 +4734,7 @@ public sealed class ZigFrontendTests
             "    return @intCast(v + 12);\n" +
             "}\n");
         cs.ShouldContain("ZigAlloc.CreateCHeap<int>");   // create devirtualizes to the direct C heap
-        cs.ShouldContain("(int*)");                      // the nuint payload is cast back to int*
+        cs.ShouldContain("(int*)");                      // the nint payload is cast back to int*
     }
 
     [Fact]

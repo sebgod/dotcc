@@ -332,6 +332,10 @@ internal sealed partial class CSharpBackend
         var optionalArrays = cg._target.OptionalArrayTypesText();
         structs.Append(optionalArrays);
         if (optionalArrays.Length > 0) { records.Add(new LinkRecord(LinkRecordKind.Type, "__zigOptionalArrays", false, optionalArrays)); }
+        // The array value types standing for an array element as a type argument (GH #481), likewise.
+        var arrayValues = cg._target.ArrayValueTypesText();
+        structs.Append(arrayValues);
+        if (arrayValues.Length > 0) { records.Add(new LinkRecord(LinkRecordKind.Type, "__zigArrayValues", false, arrayValues)); }
 
         // Zig test-mode manifest (empty for a normal build): each test's display name paired with the
         // emitted method name (TargetName — the same spelling `Func` above prints at line ~411), so the
@@ -740,7 +744,7 @@ internal sealed partial class CSharpBackend
         // body that falls off the end is a Zig success, so it returns Ok(default).
         if (retTy is CType.ErrorUnion eu)
         {
-            var ts = ErrUnionPayloadArg(eu);
+            var ts = _target.ErrorPayloadArg(eu.Payload);
             sb.Append("{\n");
             sb.Append(Pad(1)).Append("try\n");
             Stmt(sb, body, 1);
@@ -1593,14 +1597,6 @@ internal sealed partial class CSharpBackend
         DeferGuard g => Terminates(g.Body),
         _ => false,
     };
-
-    /// <summary>The generic argument of an error union's runtime <c>ErrUnion&lt;P&gt;</c>: <c>Unit</c> for
-    /// <c>!void</c>, <c>nuint</c> for a pointer payload (a pointer cannot be a generic argument; the <c>try</c>
-    /// unwrap casts it back), else the payload's own type. The same rule the type rendering follows.</summary>
-    private string ErrUnionPayloadArg(CType.ErrorUnion eu) =>
-        eu.Payload is CType.VoidType ? "Unit"
-        : eu.Payload.Unqualified is CType.Pointer ? "nuint"
-        : Cs(eu.Payload);
 
     /// <summary>True when an expression is (a paren-chain around) the C23
     /// <c>unreachable()</c> call — which the <see cref="ExprStmt"/> emitter lowers
@@ -2551,30 +2547,34 @@ internal sealed partial class CSharpBackend
             case ErrUnionOk ok:
             {
                 var eu = (CType.ErrorUnion)ok.Type;
-                var ts = ErrUnionPayloadArg(eu);
+                var ts = _target.ErrorPayloadArg(eu.Payload);
                 var arg = ok.Payload is null ? "default"
                         : eu.Payload is CType.VoidType ? Expr(ok.Payload)  // a Unit-valued `try`-of-!void
-                        // A pointer payload rides as a `nuint` (see ErrUnionPayloadArg).
-                        : eu.Payload.Unqualified is CType.Pointer ? $"(nuint)({Expr(ok.Payload)})"
-                        : Coerced(ok.Payload, eu.Payload);
+                        : ErrPayloadStand(ok.Payload, eu.Payload);
                 return ($"ErrUnion<{ts}>.Ok({arg})", PPrimary);
             }
             // `return error.Foo;` → ErrUnion<P>.Err(code) (code from the flat global set).
             case ErrUnionErr err:
             {
                 var eu = (CType.ErrorUnion)err.Type;
-                return ($"ErrUnion<{ErrUnionPayloadArg(eu)}>.Err({Expr(err.Code)})", PPrimary);
+                return ($"ErrUnion<{_target.ErrorPayloadArg(eu.Payload)}>.Err({Expr(err.Code)})", PPrimary);
             }
             // `try e` → ErrUnion.Try(e): the payload on success, else throw ZigErrorReturn
             // (caught at the enclosing `!T` function's emitted try/catch boundary — see Func).
             case ZigTry t:
-                return ($"ErrUnion.Try({Expr(t.Inner)})", PPrimary);
+                return ErrPayloadRead($"ErrUnion.Try({Expr(t.Inner)})", (CType.ErrorUnion)t.Inner.Type.Unqualified);
             // `u catch fallback` → ErrUnion.Catch<P>(u, fallback): the payload on success,
             // else the (side-effect-free) fallback. The type argument is explicit so a fitting
             // constant fallback (`f() catch 0`) converts to the payload implicitly — otherwise
             // C# infers T from both args and a bare `0` (int) clashes with the union's payload.
             case ZigCatch c:
             {
+                // A pointer is caught as the `nint` word standing for it (GH #482). An array's catch never comes here: the
+                // front end copies the fallback into a union of its own and reads that.
+                if (c.Union.Type.Unqualified is CType.ErrorUnion { Payload.Unqualified: CType.Pointer or CType.Func } words)
+                {
+                    return ErrPayloadRead($"ErrUnion.Catch<nint>({Expr(c.Union)}, {StandWord(c.Fallback, c.Type)})", words);
+                }
                 var cts = c.Type is CType.VoidType ? "Unit" : Cs(c.Type);
                 return ($"ErrUnion.Catch<{cts}>({Expr(c.Union)}, {Coerced(c.Fallback, c.Type)})", PPrimary);
             }
@@ -2584,7 +2584,8 @@ internal sealed partial class CSharpBackend
             case SliceNew sn:
             {
                 // A slice of arrays or of pointers takes the target's own shape (CSharpTarget.SliceType, tasks #152 / #153).
-                return ($"new {_target.SliceType(sn.Element.Unqualified, sn.Const)}({Expr(sn.Ptr)}, {Coerced(sn.Len, CType.ULong)})", PPrimary);
+                var data = CSharpTarget.SliceOfWords(sn.Element) ? $"(nint*){Sub(sn.Ptr, PUnary)}" : Expr(sn.Ptr);
+                return ($"new {_target.SliceType(sn.Element.Unqualified, sn.Const)}({data}, {Coerced(sn.Len, CType.ULong)})", PPrimary);
             }
             // A Zig allocator `a.alloc(T, n)` (Milestone F). Receiver null → the DEVIRTUALIZED
             // C-heap default: a direct `ZigAlloc.AllocCHeap<T>(n, oom)` (→ Libc.malloc, no vtable).
@@ -2592,24 +2593,26 @@ internal sealed partial class CSharpBackend
             // count coerces to the helper's `ulong`.
             case AllocCall ac:
             {
-                var elem = Cs(ac.Element.Unqualified);
+                var elem = _target.TypeArgument(ac.Element);
                 var n = Coerced(ac.Count, CType.ULong);
-                if (ac.FbaCtx is not null)   // FBA-site devirt → direct FBA bump over &fba (Milestone U)
-                    return ($"ZigAlloc.AllocFba<{elem}>({Expr(ac.FbaCtx)}, {n}, {ac.OomCode})", PPostfix);
-                return ac.Receiver is null
-                    ? ($"ZigAlloc.AllocCHeap<{elem}>({n}, {ac.OomCode})", PPostfix)
-                    : ($"{Sub(ac.Receiver, PPostfix)}.Alloc<{elem}>({n}, {ac.OomCode})", PPostfix);
+                var call = ac.FbaCtx is not null   // FBA-site devirt → direct FBA bump over &fba (Milestone U)
+                    ? $"ZigAlloc.AllocFba<{elem}>({Expr(ac.FbaCtx)}, {n}, {ac.OomCode})"
+                    : ac.Receiver is null
+                        ? $"ZigAlloc.AllocCHeap<{elem}>({n}, {ac.OomCode})"
+                        : $"{Sub(ac.Receiver, PPostfix)}.Alloc<{elem}>({n}, {ac.OomCode})";
+                return (ViewErrSlice(call, ac.Element, ac.Type), PPostfix);
             }
             // A Zig allocator `a.free(slice)` (Milestone F). Receiver null → devirtualized direct
             // `ZigAlloc.FreeCHeap<T>(slice)` (→ Libc.free); non-null → indirect `recv.Free<T>(slice)`.
             case FreeCall fc:
             {
-                var elem = Cs(fc.Element.Unqualified);
+                var elem = _target.TypeArgument(fc.Element);
+                var held = StandSliceArg(fc.SliceExpr, fc.Element);
                 if (fc.FbaCtx is not null)   // FBA-site devirt (Milestone U)
-                    return ($"ZigAlloc.FreeFba<{elem}>({Expr(fc.FbaCtx)}, {Expr(fc.SliceExpr)})", PPostfix);
+                    return ($"ZigAlloc.FreeFba<{elem}>({Expr(fc.FbaCtx)}, {held})", PPostfix);
                 return fc.Receiver is null
-                    ? ($"ZigAlloc.FreeCHeap<{elem}>({Expr(fc.SliceExpr)})", PPostfix)
-                    : ($"{Sub(fc.Receiver, PPostfix)}.Free<{elem}>({Expr(fc.SliceExpr)})", PPostfix);
+                    ? ($"ZigAlloc.FreeCHeap<{elem}>({held})", PPostfix)
+                    : ($"{Sub(fc.Receiver, PPostfix)}.Free<{elem}>({held})", PPostfix);
             }
             // A Zig allocator `a.create(T)` (Milestone U). Receiver null → the DEVIRTUALIZED
             // `ZigAlloc.CreateCHeap<T>(oom)` (→ Libc.malloc, no vtable); non-null → the indirect
@@ -2617,7 +2620,7 @@ internal sealed partial class CSharpBackend
             // unwrapped address back to `T*`.
             case CreateCall cc:
             {
-                var elem = Cs(cc.Element.Unqualified);
+                var elem = _target.TypeArgument(cc.Element);
                 if (cc.FbaCtx is not null)   // FBA-site devirt (Milestone U)
                     return ($"ZigAlloc.CreateFba<{elem}>({Expr(cc.FbaCtx)}, {cc.OomCode})", PPostfix);
                 return cc.Receiver is null
@@ -2628,25 +2631,28 @@ internal sealed partial class CSharpBackend
             // `ZigAlloc.DestroyCHeap<T>(p)` (→ Libc.free); non-null → indirect `recv.Destroy<T>(p)`.
             case DestroyCall dc:
             {
-                var elem = Cs(dc.Element.Unqualified);
+                var elem = _target.TypeArgument(dc.Element);
+                var object_ = CSharpTarget.HasStandIn(dc.Element) ? $"({elem}*){Sub(dc.Ptr, PUnary)}" : Expr(dc.Ptr);
                 if (dc.FbaCtx is not null)   // FBA-site devirt (Milestone U)
-                    return ($"ZigAlloc.DestroyFba<{elem}>({Expr(dc.FbaCtx)}, {Expr(dc.Ptr)})", PPostfix);
+                    return ($"ZigAlloc.DestroyFba<{elem}>({Expr(dc.FbaCtx)}, {object_})", PPostfix);
                 return dc.Receiver is null
-                    ? ($"ZigAlloc.DestroyCHeap<{elem}>({Expr(dc.Ptr)})", PPostfix)
-                    : ($"{Sub(dc.Receiver, PPostfix)}.Destroy<{elem}>({Expr(dc.Ptr)})", PPostfix);
+                    ? ($"ZigAlloc.DestroyCHeap<{elem}>({object_})", PPostfix)
+                    : ($"{Sub(dc.Receiver, PPostfix)}.Destroy<{elem}>({object_})", PPostfix);
             }
             // A Zig allocator `a.realloc(slice, n)` (Milestone U). FbaCtx → devirt FBA realloc;
             // Receiver null → devirt C-heap (direct Libc.realloc); non-null → indirect (emulated).
             case ReallocCall rc:
             {
-                var elem = Cs(rc.Element.Unqualified);
+                var elem = _target.TypeArgument(rc.Element);
+                var held = StandSliceArg(rc.OldSlice, rc.Element);
                 var n = Coerced(rc.NewCount, CType.ULong);
                 var tail = rc.OomCode + TerminatorArg(rc.Terminated);
-                if (rc.FbaCtx is not null)
-                    return ($"ZigAlloc.ReallocFba<{elem}>({Expr(rc.FbaCtx)}, {Expr(rc.OldSlice)}, {n}, {tail})", PPostfix);
-                return rc.Receiver is null
-                    ? ($"ZigAlloc.ReallocCHeap<{elem}>({Expr(rc.OldSlice)}, {n}, {tail})", PPostfix)
-                    : ($"{Sub(rc.Receiver, PPostfix)}.Realloc<{elem}>({Expr(rc.OldSlice)}, {n}, {tail})", PPostfix);
+                var call = rc.FbaCtx is not null
+                    ? $"ZigAlloc.ReallocFba<{elem}>({Expr(rc.FbaCtx)}, {held}, {n}, {tail})"
+                    : rc.Receiver is null
+                        ? $"ZigAlloc.ReallocCHeap<{elem}>({held}, {n}, {tail})"
+                        : $"{Sub(rc.Receiver, PPostfix)}.Realloc<{elem}>({held}, {n}, {tail})";
+                return (ViewErrSlice(call, rc.Element, rc.Type), PPostfix);
             }
             // A Zig allocator `a.resize(slice, n)` — an in-place resize (bool). FbaCtx → devirt FBA
             // resize; else the opaque vtable dispatch `recv.Resize<T>(slice, n)`. The lowering defers the
@@ -2654,25 +2660,30 @@ internal sealed partial class CSharpBackend
             // to prove it to flow analysis rather than a null-forgiving `!`).
             case ResizeCall zc:
             {
-                var elem = Cs(zc.Element.Unqualified);
+                var elem = _target.TypeArgument(zc.Element);
+                var held = StandSliceArg(zc.OldSlice, zc.Element);
                 var n = Coerced(zc.NewCount, CType.ULong);
                 if (zc.FbaCtx is { } fctx)
-                    return ($"ZigAlloc.ResizeFba<{elem}>({Expr(fctx)}, {Expr(zc.OldSlice)}, {n}{TerminatorArg(zc.Terminated)})", PPostfix);
+                    return ($"ZigAlloc.ResizeFba<{elem}>({Expr(fctx)}, {held}, {n}{TerminatorArg(zc.Terminated)})", PPostfix);
                 if (zc.Receiver is not { } recv)
                     throw new IrUnsupportedException("zig allocator `.resize` reached the backend with no FBA context and no receiver");
-                return ($"{Sub(recv, PPostfix)}.Resize<{elem}>({Expr(zc.OldSlice)}, {n}{TerminatorArg(zc.Terminated)})", PPostfix);
+                return ($"{Sub(recv, PPostfix)}.Resize<{elem}>({held}, {n}{TerminatorArg(zc.Terminated)})", PPostfix);
             }
             // A Zig allocator `a.remap(slice, n)` — resize-possibly-moving (?[]T). FbaCtx → devirt FBA
             // remap; else opaque vtable dispatch `recv.Remap<T>(slice, n)` → `Slice<T>?` (null = no remap).
             case RemapCall mc:
             {
-                var elem = Cs(mc.Element.Unqualified);
+                var elem = _target.TypeArgument(mc.Element);
+                var held = StandSliceArg(mc.OldSlice, mc.Element);
                 var n = Coerced(mc.NewCount, CType.ULong);
-                if (mc.FbaCtx is { } fctx)
-                    return ($"ZigAlloc.RemapFba<{elem}>({Expr(fctx)}, {Expr(mc.OldSlice)}, {n}{TerminatorArg(mc.Terminated)})", PPostfix);
-                if (mc.Receiver is not { } recv)
-                    throw new IrUnsupportedException("zig allocator `.remap` reached the backend with no FBA context and no receiver");
-                return ($"{Sub(recv, PPostfix)}.Remap<{elem}>({Expr(mc.OldSlice)}, {n}{TerminatorArg(mc.Terminated)})", PPostfix);
+                string call;
+                if (mc.FbaCtx is { } fctx) { call = $"ZigAlloc.RemapFba<{elem}>({Expr(fctx)}, {held}, {n}{TerminatorArg(mc.Terminated)})"; }
+                else if (mc.Receiver is { } recv) { call = $"{Sub(recv, PPostfix)}.Remap<{elem}>({held}, {n}{TerminatorArg(mc.Terminated)})"; }
+                else { throw new IrUnsupportedException("zig allocator `.remap` reached the backend with no FBA context and no receiver"); }
+                // `?[]T`: a Nullable of the slice, viewed as one.
+                return (CSharpTarget.HasStandIn(mc.Element)
+                    ? View(call, StandSlice(mc.Element, false) + "?", Cs(mc.Type))
+                    : call, PPostfix);
             }
             // An array-by-value return (the Milestone K cut, made sound). Copy the N elements of the
             // source array (a `T*`) into a heap-owned buffer so the returned pointer outlives the
@@ -2686,12 +2697,10 @@ internal sealed partial class CSharpBackend
                     ? ($"({elem}*)ZigAlloc.CopyArrayResult<nint>((nint*){Sub(abr.Source, PUnary)}, {abr.Count})", PUnary)
                     : ($"ZigAlloc.CopyArrayResult<{elem}>({Expr(abr.Source)}, {abr.Count})", PPostfix);
             }
-            // An array of pointers the runtime has no slice of (function pointers, `*anyopaque`, a pointer to a pointer; C#
-            // takes none as a type argument, CS0306) is copied as the pointer-sized words it is.
-            case ZigMemCall { Method: "CopyForwards", Args: [SliceNew to, SliceNew from] } words
-                when words.Element.IsPointerLowered && CSharpTarget.PtrSliceTarget(words.Element.Unqualified) is null:
-                return ($"ZigMem.CopyForwards<nint>(new Slice<nint>((nint*){Sub(to.Ptr, PUnary)}, {Coerced(to.Len, CType.ULong)}), "
-                    + $"new ConstSlice<nint>((nint*){Sub(from.Ptr, PUnary)}, {Coerced(from.Len, CType.ULong)}))", PPostfix);
+            // A helper over elements C# takes as no type argument (an array, a pointer, a function pointer) runs over their
+            // stand-ins (GH #481), unless the runtime has a PtrSlice overload for the call.
+            case ZigMemCall standing when NeedsStandInHelper(standing):
+                return (StandInMemCall(standing), PPostfix);
             // A curated `std.mem` helper / `@memcpy` / `@memset` → `ZigMem.{Method}<{elem}>(args)`.
             // The frontend fixes the method + element type + args; the backend supplies the C# element
             // name and renders the args (slice fat pointers, a value, or a sentinel pointer).
@@ -2707,10 +2716,7 @@ internal sealed partial class CSharpBackend
             // method on the runtime ZigList<T> struct (mutates the lvalue receiver in place).
             // The element type rides the receiver's C# type, so no explicit <T> is needed.
             case ZigListCall zl:
-            {
-                var callArgs = string.Join(", ", zl.Args.Select(x => Expr(x)));
-                return ($"{Sub(zl.Recv, PPostfix)}.{zl.Method}({callArgs})", PPostfix);
-            }
+                return (ListCallText(zl), PPostfix);
             // A Zig tuple literal `.{ a, b }` (Milestone G) → `new System.ValueTuple<T1, …>(e1, …)`,
             // each element coerced to its declared element type. Arity-uniform (incl. 1) — the
             // `(a, b)` shorthand has no 1-tuple form, so the explicit `ValueTuple` ctor is used.
@@ -2849,6 +2855,13 @@ internal sealed partial class CSharpBackend
                 return ("default(Unit)", PPrimary);
             case Member m:
             {
+                // An error union's `.Value` comes as the payload's stand-in (GH #482). First, since an array payload is no
+                // array member of a struct, which the cases below are about.
+                var unionOwner = m.Arrow && m.Base.Type.Unqualified is CType.Pointer { Pointee: var held } ? held : m.Base.Type;
+                if (m.Field == "Value" && unionOwner.Unqualified is CType.ErrorUnion read)
+                {
+                    return ErrPayloadRead($"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}Value", read);
+                }
                 // A flexible or zero-length array member has no emitted storage (StructText): it is the address its
                 // offset gives in the object (task #197, GH #246), which is where its elements live.
                 if (m.Type.Unqualified is CType.Array zeroField && FlatCount(zeroField) == 0)
@@ -2884,6 +2897,18 @@ internal sealed partial class CSharpBackend
                 if (m.Type.Unqualified is CType.Array fixedArr && !m.Arrow && RootsAtGlobal(m.Base))
                 {
                     return ($"({Cs(fixedArr.FlatElement)}*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref {dot}[0])", PUnary);
+                }
+                // `list.items` comes as a slice of the element's stand-in; view it at the slice the lowering gives it (GH #481).
+                var listOwner = m.Arrow && m.Base.Type.Unqualified is CType.Pointer { Pointee: var owned } ? owned : m.Base.Type;
+                if (m.Field == "Items" && listOwner.Unqualified is CType.ZigList { Element: var listed } && CSharpTarget.HasStandIn(listed)
+                    && m.Type.Unqualified is CType.Slice items)
+                {
+                    return (View(dot, StandSlice(items.Element, false), Cs(m.Type)), PPostfix);
+                }
+                // A slice of words (a function pointer's, say) stores `nint`s: its data pointer is cast to the element's.
+                if (m.Field == "Ptr" && SliceElementOfBase(m) is { } worded && CSharpTarget.SliceOfWords(worded))
+                {
+                    return ($"({Cs(m.Type)}){dot}", PUnary);
                 }
                 return QualifiedRead(m, dot, PPostfix);
             }
@@ -4454,6 +4479,7 @@ internal sealed partial class CSharpBackend
     {
         if (LowerAtomicCall(c) is { } atomic) { return atomic; }
         if (LowerVaCall(c) is { } va) { return va; }
+        if (c.ElementArg is { } element) { return AllocHelperText(c, element); }
         // Coerce each argument to its parameter type (C's implicit conversion at
         // a call C# requires explicit) when the callee's signature is known; the
         // variadic tail (index ≥ fixed-param count) and unknown-signature callees
@@ -4535,6 +4561,213 @@ internal sealed partial class CSharpBackend
                 ? NintStorage(v) ? $"({Expr(new VarRef(v) { Type = v.Type, IsLValue = true })})" : GlobalName(v)
             : c.CalleeSym?.TargetName ?? DotCC.EmitHelpers.Id(c.Callee);
         return $"{target}({string.Join(", ", a)})";
+    }
+
+    /// <summary>The element type of the slice <paramref name="m"/> reads a field of, or null when its base is no slice.</summary>
+    private static CType? SliceElementOfBase(Member m) => m.Base.Type.Unqualified switch
+    {
+        CType.Slice s => s.Element,
+        CType.Pointer { Pointee.Unqualified: CType.Slice s } when m.Arrow => s.Element,
+        _ => null,
+    };
+
+    /// <summary><paramref name="text"/>, a value of the C# type <paramref name="from"/>, viewed as <paramref name="to"/>.
+    /// The two are one layout (a slice over an element and over its stand-in, or an error union or Nullable of them), so
+    /// the view is a bit cast.</summary>
+    private static string View(string text, string from, string to) => from == to
+        ? text
+        : $"System.Runtime.CompilerServices.Unsafe.BitCast<{from}, {to}>({text})";
+
+    /// <summary>The slice over the stand-in of <paramref name="element"/> that a runtime helper takes and returns.</summary>
+    private string StandSlice(CType element, bool isConst)
+        => (isConst ? "ConstSlice<" : "Slice<") + _target.TypeArgument(element) + ">";
+
+    /// <summary>The C# type the rendered <paramref name="slice"/> has.</summary>
+    private string SliceShape(CExpr slice) => slice switch
+    {
+        SliceNew sn => _target.SliceType(sn.Element.Unqualified, sn.Const),
+        Paren p => SliceShape(p.Inner),
+        _ => Cs(slice.Type.Unqualified),
+    };
+
+    /// <summary>A slice argument of an allocator or list helper, as a slice of its element's stand-in (GH #481).</summary>
+    private string StandSliceArg(CExpr slice, CType element, bool isConst = false)
+        => CSharpTarget.HasStandIn(element) ? View(Expr(slice), SliceShape(slice), StandSlice(element, isConst)) : Expr(slice);
+
+    /// <summary>A helper's <c>ErrUnion&lt;Slice&lt;stand-in&gt;&gt;</c>, viewed as the error union of the slice the lowering
+    /// gives it (<paramref name="resultType"/>).</summary>
+    private string ViewErrSlice(string call, CType element, CType resultType)
+        => CSharpTarget.HasStandIn(element) ? View(call, $"ErrUnion<{StandSlice(element, false)}>", Cs(resultType)) : call;
+
+    /// <summary>Whether <paramref name="call"/> has to run over the stand-in of its element: an array, or a pointer for
+    /// which the runtime has no <c>PtrSlice</c> overload. Only a copy between two slices and a fill of a slice have one, so
+    /// <c>std.mem.eql(*u8, a, b)</c> compares the words.</summary>
+    private static bool NeedsStandInHelper(ZigMemCall call)
+    {
+        if (call.Element.Unqualified is CType.Array) { return true; }
+        if (!call.Element.IsPointerLowered) { return false; }
+        var overloaded = call.Method switch
+        {
+            "CopyForwards" or "Move" => call.Args.All(a => a.Type.Unqualified is CType.Slice),
+            "Set" => call.Args[0].Type.Unqualified is CType.Slice,
+            _ => false,
+        };
+        return !overloaded || CSharpTarget.PtrSliceTarget(call.Element.Unqualified) is null;
+    }
+
+    /// <summary>A pointer or function pointer <paramref name="value"/> as the <c>nint</c> word standing for it. It is
+    /// written at its own type first, which a <c>&amp;function</c> needs (C# converts no method group to <c>nint</c>).</summary>
+    private string StandWord(CExpr value, CType element) => $"(nint)({Cs(element.Unqualified)})({Coerced(value, element.Unqualified)})";
+
+    /// <summary>A success payload as the <c>ErrUnion</c> takes it (GH #482): a pointer as its <c>nint</c> word, an array
+    /// as its generated value type, which copies the elements in while the function that owns them is still running.</summary>
+    private string ErrPayloadStand(CExpr value, CType payload) => payload.Unqualified switch
+    {
+        CType.Pointer or CType.Func => StandWord(value, payload),
+        CType.Array array => $"({_target.TypeArgument(array)})({Coerced(value, payload)})",
+        _ => Coerced(value, payload),
+    };
+
+    /// <summary>The one reading of an error union's payload (GH #482): <paramref name="held"/> is its stand-in, as
+    /// <c>.Value</c>, <c>try</c> or <c>catch</c> give it. A pointer is cast back. An array is copied into storage of its
+    /// own, taken once per call and one per reading site, so a loop takes no new stack and no two reads share.</summary>
+    private (string Text, int Prec) ErrPayloadRead(string held, CType.ErrorUnion union)
+    {
+        switch (union.Payload.Unqualified)
+        {
+            case CType.Pointer or CType.Func:
+                return ($"({Cs(union.Payload.Unqualified)}){held}", PUnary);
+            case CType.Array array:
+                if (_staticInit || _callStorage is not { } storage)
+                {
+                    throw new IrUnsupportedException(
+                        $"zig `{union.Describe()}`: an array read out of an error union outside a function");
+                }
+                CType element = array;
+                long count = 1;
+                while (element.Unqualified is CType.Array { Slots: { } slots } rows)
+                {
+                    count *= slots;
+                    element = rows.Element;
+                }
+                var into = CallArray(storage, element.Unqualified, count);
+                return ($"{_target.TypeArgument(array)}.CopyTo({held}, {into})", PPostfix);
+            default:
+                return (held, PPostfix);
+        }
+    }
+
+    /// <summary>A <c>ZigMem</c> call over the stand-in of its element: a slice argument is viewed, a many-item pointer
+    /// and a value are converted, and a slice it returns is viewed back.</summary>
+    private string StandInMemCall(ZigMemCall zm)
+    {
+        var stand = _target.TypeArgument(zm.Element);
+        var args = new List<string>(zm.Args.Count);
+        for (var i = 0; i < zm.Args.Count; i++)
+        {
+            var arg = zm.Args[i];
+            if (i == 1 && zm.Method is "Set" or "SliceTo" or "SliceToSentinel")   // the element VALUE
+            {
+                args.Add(zm.Element.Unqualified is CType.Array
+                    ? $"({stand}){Sub(arg, PUnary)}"
+                    : StandWord(arg, zm.Element));
+            }
+            else if (arg.Type.Unqualified is CType.Slice slice)
+            {
+                // A destination is written, so it is a mutable slice whatever its element says (a function pointer
+                // element is const-qualified).
+                var written = i == 0 && zm.Method is "Set" or "CopyForwards" or "Move";
+                var constant = !written && (slice.Element.IsConst || arg is SliceNew { Const: true });
+                args.Add(View(Expr(arg), SliceShape(arg), StandSlice(zm.Element, constant)));
+            }
+            else
+            {
+                args.Add($"({stand}*){Sub(arg, PUnary)}");
+            }
+        }
+        var call = $"ZigMem.{zm.Method}<{stand}>({string.Join(", ", args)})";
+        return zm.Type.Unqualified is CType.Slice result
+            ? View(call, StandSlice(zm.Element, result.Element.IsConst), Cs(zm.Type))
+            : call;
+    }
+
+    /// <summary>A zig allocator helper naming its element (<c>Dupe</c>, <c>DupeSentinel</c>, <c>AllocSentinel</c>):
+    /// the element's stand-in is the type argument, a slice source and the returned slice are viewed, and a sentinel is
+    /// converted to it.</summary>
+    private string AllocHelperText(Call c, CType element)
+    {
+        var stand = _target.TypeArgument(element);
+        var args = new List<string>(c.Args.Count);
+        for (var i = 0; i < c.Args.Count; i++)
+        {
+            var arg = c.Args[i];
+            if (i == 1 && arg.Type.Unqualified is CType.Slice)
+            {
+                args.Add(StandSliceArg(arg, element, isConst: true));
+            }
+            else if (i == 2 && c.Callee is "ZigAlloc.DupeSentinel" or "ZigAlloc.AllocSentinel" && CSharpTarget.HasStandIn(element))
+            {
+                args.Add(element.Unqualified is CType.Array ? $"({stand}){Sub(arg, PUnary)}" : StandWord(arg, element));
+            }
+            else
+            {
+                args.Add(Sub(DecayEnum(arg), PAssign));
+            }
+        }
+        var call = $"{c.Callee}<{stand}>({string.Join(", ", args)})";
+        return c.Type.Unqualified is CType.ErrorUnion ? ViewErrSlice(call, element, c.Type) : call;
+    }
+
+    /// <summary>A <c>std.ArrayList(T)</c> member call. For an element with a stand-in (GH #481) the list is a
+    /// <c>ZigList</c> of the stand-in: an item goes in as one and comes out converted back, a slice goes in viewed, and
+    /// <c>pop</c> / <c>getLast</c> of a pointer are the bare nullable pointer.</summary>
+    private string ListCallText(ZigListCall zl)
+    {
+        var listType = zl.Recv.Type.Unqualified is CType.Pointer { Pointee: var pointee } ? pointee.Unqualified : zl.Recv.Type.Unqualified;
+        var recv = Sub(zl.Recv, PPostfix);
+        if (listType is not CType.ZigList { Element: var element } || !CSharpTarget.HasStandIn(element))
+        {
+            return $"{recv}.{zl.Method}({string.Join(", ", zl.Args.Select(x => Expr(x)))})";
+        }
+        var stand = _target.TypeArgument(element);
+        var array = element.Unqualified as CType.Array;
+        var args = new List<string>(zl.Args.Count);
+        for (var i = 0; i < zl.Args.Count; i++)
+        {
+            var arg = zl.Args[i];
+            var isItem = zl.Method switch
+            {
+                "Append" => i == 1,
+                "AppendAssumeCapacity" => i == 0,
+                "Insert" => i == 2,
+                "AppendNTimes" => i == 1,
+                "AppendNTimesAssumeCapacity" => i == 0,
+                _ => false,
+            };
+            var isSlice = zl.Method switch
+            {
+                "AppendSlice" => i == 1,
+                "InsertSlice" => i == 2,
+                "ReplaceRange" => i == 3,
+                "ReplaceRangeAssumeCapacity" => i == 2,
+                _ => false,
+            };
+            args.Add(isSlice ? View(Expr(arg), SliceShape(arg), StandSlice(element, true))
+                : !isItem ? Expr(arg)
+                : array is not null ? $"({stand}){Sub(arg, PUnary)}"
+                : StandWord(arg, element));
+        }
+        var joined = string.Join(", ", args);
+        var call = $"{recv}.{zl.Method}({joined})";
+        return zl.Method switch
+        {
+            // zig's `?*T` is the pointer itself, null when the list is empty.
+            "Pop" or "GetLast" when array is null => $"(({Cs(element.Unqualified)}){recv}.{zl.Method}Pointer())",
+            "Pop" or "GetLast" when array is { } rows => $"{_target.ArrayValueToOptional(rows)}({call})",
+            "OrderedRemove" or "SwapRemove" when array is null => $"(({Cs(element.Unqualified)}){call})",
+            "OrderedRemove" or "SwapRemove" => $"{stand}.Own({call})",
+            _ => call,
+        };
     }
 
     /// <summary>The libc names the C# backend lowers to the fluent

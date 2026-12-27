@@ -307,6 +307,26 @@ public static class ZigListOptionals
     /// <c>?T</c>).</summary>
     public static unsafe T? GetLast<T>(this ref ZigList<T> list) where T : unmanaged
         => list.Len == 0 ? null : list.Ptr[list.Len - 1];
+
+    /// <summary><c>pop</c> of a list of pointers, carried as <c>nint</c> words: zig's <c>?*T</c> is the pointer itself, 0
+    /// when the list is empty. Popping a null element of a <c>std.ArrayList(?*T)</c> is zig's <c>??*T</c>, which would
+    /// read here as an empty list, so it is refused (GH #481).</summary>
+    public static unsafe nint PopPointer(this ref ZigList<nint> list)
+    {
+        if (list.Len == 0) { return 0; }
+        var last = list.GetLastPointer();
+        list.Len -= 1;
+        return last;
+    }
+
+    /// <summary><c>getLast</c> of a list of pointers, with the same two rules as <see cref="PopPointer"/>.</summary>
+    public static unsafe nint GetLastPointer(this ref ZigList<nint> list)
+    {
+        if (list.Len == 0) { return 0; }
+        var last = list.Ptr[list.Len - 1];
+        return last != 0 ? last : throw new System.NotSupportedException(
+            "dotcc: zig ArrayList.pop / getLast of a null element is not supported: its ??*T would read as an empty list");
+    }
 }
 
 #pragma warning restore CS8500

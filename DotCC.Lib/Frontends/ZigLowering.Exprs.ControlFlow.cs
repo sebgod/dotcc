@@ -134,6 +134,25 @@ internal sealed partial class ZigLowering
                 // (std.fmt.parseFloat's `parseInfOrNan(…) orelse error.InvalidCharacter` returned 10.0 for "abc").
                 if (o.Arg2.Content is Zig.ErrorLit orErr && left.Type.Unqualified is CType.Optional { Inner: var orPayload })
                 {
+                    // An optional ARRAY is a generated value type the runtime helper does not take (GH #482): the union of
+                    // its elements when it has them, else the error.
+                    if (orPayload.Unqualified is CType.Array)
+                    {
+                        if (!IsPureReread(left))
+                        {
+                            if (_hoist is null || impureBeforeLeft)
+                            {
+                                throw new IrUnsupportedException(
+                                    "zig `orelse error.X` on an optional array with a non-trivial left operand not lowered yet (it would be double-evaluated)");
+                            }
+                            left = HoistLowered("orelse", new List<CStmt>(), left, impureBeforeLeft);
+                        }
+                        var union = new CType.ErrorUnion(orPayload);
+                        var some = new Member(left, "Value", false) { Type = orPayload };
+                        return new CondExpr(new Member(left, "HasValue", false) { Type = CType.Bool },
+                            new ErrUnionOk(some) { Type = union },
+                            new ErrUnionErr(LowerErrorLit(Tok(orErr.Arg2))) { Type = union }) { Type = union };
+                    }
                     var unionType = new CType.ErrorUnion(orPayload);
                     return new Call("ErrUnion.OrError", new List<CExpr> { left, LowerErrorLit(Tok(orErr.Arg2)) }) { Type = unionType };
                 }

@@ -31,8 +31,8 @@ namespace DotCC.Libc;
 /// <para>
 /// V1 erases the error SET: every error union shares one flat global code space
 /// (so <c>!T</c> / <c>anyerror!T</c> / <c>E!T</c> all lower the same way). The payload
-/// <c>T</c> is unconstrained: a pointer payload rides as a <c>nuint</c> (a C# generic can't
-/// take a pointer type argument), and an OPTIONAL one is a <c>Nullable&lt;T&gt;</c>, which an
+/// <c>T</c> is unconstrained: a pointer or function pointer payload rides as an <c>nint</c> and an array
+/// as a generated value type holding its elements (a C# generic can't take a pointer type argument), and an OPTIONAL one is a <c>Nullable&lt;T&gt;</c>, which an
 /// <c>unmanaged</c> or <c>struct</c> constraint would reject (std.hash_map's <c>!?KV</c>).
 /// </para>
 /// </remarks>

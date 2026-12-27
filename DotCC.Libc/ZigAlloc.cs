@@ -130,14 +130,14 @@ public unsafe struct Allocator
     public void Free<T>(ConstSlice<T> s) => Free(new Slice<T>(s.Ptr, s.Len));
 
     /// <summary><c>a.create(T)</c> — allocate one <typeparamref name="T"/> through the vtable
-    /// (Milestone U). The address is carried back as a <c>nuint</c>: a pointer cannot be the
+    /// (Milestone U). The address is carried back as an <c>nint</c>: a pointer cannot be the
     /// generic argument of <see cref="ErrUnion{T}"/> (C# takes no pointer as a type
-    /// argument), so <c>Error!*T</c> is represented as <c>ErrUnion&lt;nuint&gt;</c> and the caller
+    /// argument), so <c>Error!*T</c> is represented as <c>ErrUnion&lt;nint&gt;</c> and the caller
     /// casts the unwrapped value back to <c>T*</c>. Returns <paramref name="oom"/> on failure.</summary>
-    public ErrUnion<nuint> Create<T>(ushort oom)
+    public ErrUnion<nint> Create<T>(ushort oom)
     {
         byte* p = Vtable.alloc(Ctx, (ulong)sizeof(T), ZigAlloc.AlignOf<T>(), 0);
-        return p == null ? ErrUnion<nuint>.Err(oom) : ErrUnion<nuint>.Ok((nuint)p);
+        return p == null ? ErrUnion<nint>.Err(oom) : ErrUnion<nint>.Ok((nint)p);
     }
 
     /// <summary><c>a.destroy(p)</c> — free a single object previously returned by
@@ -161,6 +161,14 @@ public unsafe struct Allocator
     /// <c>?[]T</c>) when the allocator cannot do it without a copy.</summary>
     public Slice<T>? Remap<T>(Slice<T> s, ulong n, ulong terminator = 0)
         => ZigAllocRules.Remap<VTableMemory, T>(new(this), s, n, terminator);
+}
+
+/// <summary>A generated value type standing for a zig array <c>[N]T</c> as a type argument (GH #481), which tells an
+/// allocator the alignment it asks for: its element's.</summary>
+public interface IZigArrayValue
+{
+    /// <summary>The alignment of the array's element, in bytes.</summary>
+    ulong ZigAlignment { get; }
 }
 
 /// <summary>Where an allocator's bytes come from: the four functions of zig's <c>std.mem.Allocator.VTable</c>, without the
@@ -368,6 +376,8 @@ public static unsafe class ZigAlloc
     /// (16-aligned data start) satisfy every request dotcc can generate.</summary>
     internal static Alignment AlignOf<T>()
     {
+        // An array element asks for its ELEMENT's alignment, as zig does (`[4]u8` is 1), not its own size's (GH #481).
+        if (default(T) is IZigArrayValue array) { return new Alignment(array.ZigAlignment); }
         ulong s = (ulong)sizeof(T);
         ulong a = 1;
         while ((a << 1) <= s && (a << 1) <= 16) { a <<= 1; }
@@ -464,6 +474,12 @@ public static unsafe class ZigAlloc
     /// <summary><inheritdoc cref="AbsorbSentinel{T}(Slice{T})"/></summary>
     public static ConstSlice<T> AbsorbSentinel<T>(ConstSlice<T> s) => new(s.Ptr, s.Len + 1);
 
+    /// <summary><inheritdoc cref="AbsorbSentinel{T}(Slice{T})"/> This one takes a slice of pointers.</summary>
+    public static PtrSlice<T> AbsorbSentinel<T>(PtrSlice<T> s) => new(s.Ptr, s.Len + 1);
+
+    /// <summary><inheritdoc cref="AbsorbSentinel{T}(PtrSlice{T})"/></summary>
+    public static ConstPtrSlice<T> AbsorbSentinel<T>(ConstPtrSlice<T> s) => new(s.Ptr, s.Len + 1);
+
     /// <summary><c>a.dupeSentinel(T, m, s)</c> → <c>Error![:s]T</c>: a copy of <paramref name="src"/> with
     /// <paramref name="sentinel"/> stored one past its end, so the allocation holds <c>len + 1</c> elements and the
     /// returned slice the <c>len</c> before the sentinel (zig's <c>[:s]T</c> layout).</summary>
@@ -492,11 +508,11 @@ public static unsafe class ZigAlloc
 
     /// <summary>The <b>devirtualized</b> <c>page_allocator.create(T)</c> — a direct
     /// <see cref="Libc.malloc"/> of <c>sizeof(T)</c> bytes, no vtable. The address is carried as a
-    /// <c>nuint</c> (see <see cref="Allocator.Create{T}"/> for why).</summary>
-    public static ErrUnion<nuint> CreateCHeap<T>(ushort oom)
+    /// <c>nint</c> (see <see cref="Allocator.Create{T}"/> for why).</summary>
+    public static ErrUnion<nint> CreateCHeap<T>(ushort oom)
     {
         byte* p = (byte*)Libc.malloc(sizeof(T));
-        return p == null ? ErrUnion<nuint>.Err(oom) : ErrUnion<nuint>.Ok((nuint)p);
+        return p == null ? ErrUnion<nint>.Err(oom) : ErrUnion<nint>.Ok((nint)p);
     }
 
     /// <summary>The <b>devirtualized</b> <c>page_allocator.destroy(p)</c> — a direct
@@ -602,11 +618,11 @@ public static unsafe class ZigAlloc
     public static void FreeFba<T>(FixedBufferAllocator* self, Slice<T> s) => ZigAllocRules.Free<FbaMemory, T>(new(self), s);
 
     /// <summary>The FBA-site-devirtualized <c>a.create(T)</c> (Milestone U) — a direct FBA bump of
-    /// <c>sizeof(T)</c> bytes; the address rides as a <c>nuint</c> (see <see cref="Allocator.Create{T}"/>).</summary>
-    public static ErrUnion<nuint> CreateFba<T>(FixedBufferAllocator* self, ushort oom)
+    /// <c>sizeof(T)</c> bytes; the address rides as an <c>nint</c> (see <see cref="Allocator.Create{T}"/>).</summary>
+    public static ErrUnion<nint> CreateFba<T>(FixedBufferAllocator* self, ushort oom)
     {
         byte* p = FbaAlloc(self, (ulong)sizeof(T), AlignOf<T>(), 0);
-        return p == null ? ErrUnion<nuint>.Err(oom) : ErrUnion<nuint>.Ok((nuint)p);
+        return p == null ? ErrUnion<nint>.Err(oom) : ErrUnion<nint>.Ok((nint)p);
     }
 
     /// <summary>The FBA-site-devirtualized <c>a.destroy(p)</c> — reclaims the object iff it is the

@@ -12608,8 +12608,13 @@ public sealed class ZigOracleTests
 
     private static string Norm(string s) => s.ReplaceLineEndings("\n").TrimEnd('\n');
 
+    /// <remarks>This host's rows of <see cref="ZigElementTypePrograms.Programs"/> (<see cref="TestShard"/>).</remarks>
+    public static IEnumerable<object[]> ElementTypePrograms => TestShard.Rows(
+        ZigElementTypePrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }));
+
     [Theory]
     [MemberData(nameof(Programs))]
+    [MemberData(nameof(ElementTypePrograms))]
     public void Dotcc_matches_zig(string name, string program, int expectedExit, string expectedOutput)
     {
         if (!ZigRunRequested)

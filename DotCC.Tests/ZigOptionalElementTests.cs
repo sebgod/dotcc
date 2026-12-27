@@ -43,7 +43,7 @@ public sealed class ZigOptionalElementTests
             fn check(xs: []u8) !void { try std.testing.expectEqualSlices(u8, "ab", xs); }
             pub fn main() u8 { return 0; }
             """);
-        cs.ShouldContain("ZigAlloc.Dupe(a, (ConstSlice<byte>)xs, 1)");
+        cs.ShouldContain("ZigAlloc.Dupe<byte>(a, (ConstSlice<byte>)xs, 1)");
         cs.ShouldContain(", (ConstSlice<byte>)xs)");
     }
 }

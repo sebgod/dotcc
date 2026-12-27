@@ -126,7 +126,13 @@ public sealed record Assign(BinOp? CompoundOp, CExpr Target, CExpr Value) : CExp
 /// the way (internal-linkage collision with an external of the same name) is
 /// called under its renamed identifier rather than the raw C name.</summary>
 public sealed record Call(string Callee, IReadOnlyList<CExpr> Args,
-    IReadOnlyList<CType>? ParamTypes = null, Symbol? CalleeSym = null) : CExpr;
+    IReadOnlyList<CType>? ParamTypes = null, Symbol? CalleeSym = null) : CExpr
+{
+    /// <summary>The element type of a zig allocator helper (<c>ZigAlloc.Dupe</c> and the sentinel ones), which the
+    /// backend names as the helper's type argument: C# would infer it from the source slice, whose element is not the
+    /// slice's (a <c>[][2]u8</c> is a slice of bytes, GH #481). Null for any other call.</summary>
+    public CType? ElementArg { get; init; }
+}
 
 /// <summary>A call through a computed function-pointer expression — <c>(*fp)(x)</c>,
 /// <c>tbl[i](x)</c>, <c>s.fn(x)</c>. (A call of a named function or fn-ptr
@@ -421,9 +427,9 @@ public sealed record FreeCall(CExpr? Receiver, CExpr SliceExpr, CType Element, C
 /// <summary>A Zig allocator <c>a.create(T)</c> (Milestone U) — single-object allocation,
 /// Zig's <c>Error!*T</c>. <see cref="Element"/> is <c>T</c>, <see cref="OomCode"/> the
 /// <c>error.OutOfMemory</c> code. <see cref="CExpr.Type"/> is <c>ErrorUnion(Pointer(Element))</c>,
-/// so it composes with <c>try</c> (which casts the unwrapped <c>nuint</c> back to <c>T*</c>).
-/// The runtime carrier is <c>ErrUnion&lt;nuint&gt;</c>: a pointer cannot be an <c>ErrUnion&lt;T&gt;</c>
-/// generic argument, so the address rides as a <c>nuint</c>. <see cref="Receiver"/> null = the
+/// so it composes with <c>try</c> (which casts the unwrapped <c>nint</c> back to <c>T*</c>).
+/// The runtime carrier is <c>ErrUnion&lt;nint&gt;</c>: a pointer cannot be an <c>ErrUnion&lt;T&gt;</c>
+/// generic argument, so the address rides as an <c>nint</c>. <see cref="Receiver"/> null = the
 /// DEVIRTUALIZED C-heap default → <c>ZigAlloc.CreateCHeap&lt;T&gt;(oom)</c>; non-null = an
 /// opaque/runtime allocator → <c>recv.Create&lt;T&gt;(oom)</c>. <see cref="FbaCtx"/> non-null ⇒
 /// FBA-site devirt (Milestone U) → <c>ZigAlloc.CreateFba&lt;T&gt;(&amp;fba, oom)</c>, precedence

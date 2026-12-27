@@ -465,17 +465,7 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException("zig `try` requires an error-union operand");
         }
-        var unwrapped = new ZigTry(inner) { Type = eu.Payload };
-        // A `create`-style error-union-over-pointer (`Error!*T`, Milestone U) carries its
-        // payload as a `nuint` (a pointer can't be an `ErrUnion<T>` generic arg), so
-        // `ErrUnion.Try(...)` yields a `nuint`; cast it back to the `T*` the payload names.
-        // `create` is the only producer of a pointer-payload union, so the cast is
-        // exactly-and-only correct here.
-        if (eu.Payload.Unqualified is CType.Pointer)
-        {
-            return new Cast(eu.Payload, unwrapped) { Type = eu.Payload };
-        }
-        return unwrapped;
+        return new ZigTry(inner) { Type = eu.Payload };
     }
 
     private CExpr LowerCallInner(Item calleeItem, Item? argListItem)
