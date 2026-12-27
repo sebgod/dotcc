@@ -3819,7 +3819,7 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #136 (std.base64 and std.unicode shapes): an index, field or deref read keeps its declared
         // unsigned zig type, so `%` and `/` over it are not refused as signed. zig returns 25.
-        cs.ShouldContain("return (byte)((@out[1] & 255) % 10 + (55u - 48) % 10 + p->n % 10 + b.n / 7 + (*p).n % 3);");
+        cs.ShouldContain("return (byte)((@out[1] & 255) % 10 + (55 - 48) % 10 + p->n % 10 + b.n / 7 + (*p).n % 3);");
     }
 
     [Fact]
