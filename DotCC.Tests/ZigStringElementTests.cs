@@ -82,6 +82,17 @@ public sealed class ZigStringElementTests
         cs.ShouldNotContain("(byte)98");
     }
 
+    [Theory]
+    [InlineData("const a = \"abc\".*;")]
+    [InlineData("const a: [3]u8 = \"abc\".*;")]
+    [InlineData("const a = (\"ab\" ++ \"c\").*;")]
+    public void The_address_of_an_element_of_a_const_copy_is_in_a_static(string declaration)
+    {
+        var cs = EmitZig($"fn f() *const u8 {{ {declaration} return &a[1]; }}\npub fn main() u8 {{ return f().*; }}\n");
+        cs.ShouldNotContain("return &a[1];");
+        cs.ShouldContain("return &root__anon0[1];");
+    }
+
     [Fact]
     public void The_wat_target_still_takes_an_index_into_a_concatenation()
         => Compile("pub fn main() u8 { return (\"ab\" ++ \"c\")[2]; }\n", paths => Compiler.EmitWat(paths))

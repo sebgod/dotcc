@@ -302,9 +302,25 @@ internal sealed partial class ZigLowering
         if (isConst && _symbols.Resolve(Tok(nameTok)) is { } declared && !ReferenceEquals(declared, before))
         {
             _zigConstBindings.Add(declared);
-            if ((ConstLocalValue(decl, declared) ?? _arrayCopySources.GetValueOrDefault(declared)) is { } value) { _constLocalValues[declared] = value; }
+            if ((ConstLocalValue(decl, declared) ?? _arrayCopySources.GetValueOrDefault(declared)) is { } value) { _constLocalValues[declared] = StringArrayCopy(value, declared.Type) ?? value; }
         }
         return decl;
+    }
+    /// <summary>The array literal that a <c>const</c> copy of a string's array holds (<c>const a = "abc".*;</c>), its sentinel
+    /// with it: the static that <see cref="InStaticStorage"/> makes of the local needs its elements, and the string itself has
+    /// none to give (GH #434). Null for a local of another type, or a source that is no string known at compile time.</summary>
+    private StackArray? StringArrayCopy(CExpr source, CType type)
+    {
+        if (type.Unqualified is not CType.Array { Slots: { } slots } array || !array.Element.Unqualified.Equals(CType.UChar)
+            || StaticValue(source) is not { } known)
+        {
+            return null;
+        }
+        while (known is Paren or Unary { Op: UnOp.Deref }) { known = known is Paren p ? p.Inner : ((Unary)known).Operand; }
+        if (known is not LitStr text) { return null; }
+        var bytes = DotCC.EmitHelpers.StringByteValues(text.Segments);
+        var elems = Enumerable.Range(0, slots).Select(i => IntegerLiteral(i < bytes.Count ? bytes[i] : 0, CType.UChar)).ToList();
+        return new StackArray(CType.UChar, elems) { Type = type };
     }
     /// <summary>The declaration of a local whose value a statement left in <paramref name="temp"/> (a labeled block, an <c>if</c>
     /// or a <c>switch</c>). An array is a copy, sentinel included, since the temp may stand for the storage of another array,
