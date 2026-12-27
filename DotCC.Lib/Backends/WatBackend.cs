@@ -2859,9 +2859,15 @@ internal sealed partial class WatBackend
     }
 
     /// <summary>Read a variable: a frame-resident array decays to its address, a
-    /// frame-resident scalar loads from its slot, a fast local is a <c>local.get</c>.</summary>
+    /// frame-resident scalar loads from its slot, a fast local is a <c>local.get</c>. A local
+    /// <c>constexpr</c> is its value: control may have jumped past its declaration (GH #471).</summary>
     private void EmitVarRead(VarRef v)
     {
+        if (v.Sym is { IsConstexpr: true, IsGlobal: false } && v.Type.Unqualified is CType.Prim { Bytes: <= 8 } or CType.Enum)
+        {
+            Line($"{ValType(v.Type)}.const {v.Sym.ConstValue}");
+            return;
+        }
         if (v.Sym.Kind == SymKind.Func)
         {
             Line($"i32.const {TableIndex(v.Sym)}");

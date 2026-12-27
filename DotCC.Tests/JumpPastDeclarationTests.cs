@@ -150,7 +150,7 @@ public sealed class JumpPastDeclarationTests
     }
 
     [Fact]
-    public void A_constexpr_takes_along_the_constexpr_its_value_names()
+    public void A_moved_constexpr_leaves_the_constexpr_its_value_names_behind()
     {
         var method = Emitted("""
             static int f(int n) {
@@ -161,8 +161,8 @@ public sealed class JumpPastDeclarationTests
                 return -1;
             }
             """);
-        At(method, "int k1 = 3;").ShouldBeLessThan(At(method, "switch ("));
-        At(method, "int k2 = ").ShouldBeLessThan(At(method, "switch ("));
+        At(method, "int k1 = 3;").ShouldBeGreaterThan(At(method, "switch ("));
+        At(method, "int k2 = 4;").ShouldBeLessThan(At(method, "switch ("));
     }
 
     [Fact]
@@ -233,5 +233,105 @@ public sealed class JumpPastDeclarationTests
             """, "#include <setjmp.h>\n");
         At(method, "byte* b = stackalloc").ShouldBeLessThan(At(method, "goto done;"));
         method.ShouldContain("byte* c = stackalloc");
+    }
+
+    [Fact]
+    public void A_moved_constexpr_takes_its_folded_value_along()
+    {
+        var method = Emitted("""
+            static int f(int n) {
+                switch (n) {
+                case 1:;
+                    constexpr int k1 = 3;
+                    constexpr int k2 = k1 + 1;
+                    char b[sizeof(jmp_buf) * k1];
+                    b[0] = 1;
+                    return k2 + b[0];
+                case 2:
+                    b[0] = 2;
+                    return k2 + b[0];
+                }
+                return -1;
+            }
+            """, "#include <setjmp.h>\n");
+        var ahead = method[..At(method, "switch (")];
+        ahead.ShouldContain("int k2 = 4;");
+        ahead.ShouldContain("byte* b = stackalloc");
+        ahead.ShouldNotContain("k1");
+    }
+
+    [Fact]
+    public void A_constexpr_ahead_of_a_setjmp_capture_names_nothing_inside_it()
+    {
+        var method = Emitted("""
+            static jmp_buf env;
+            static int f(int n) {
+                int r = setjmp(env);
+                constexpr int k1 = 3;
+                if (n > 0) { constexpr int k2 = k1 + 1; L: r += k2; }
+                if (r < 8) goto L;
+                return r;
+            }
+            """, "#include <setjmp.h>\n");
+        method.ShouldContain(" = 4;");
+        method.ShouldNotContain("k1 + 1");
+    }
+
+    [Fact]
+    public void A_nested_switch_that_is_a_whole_section_takes_its_storage_ahead()
+    {
+        var method = Emitted("""
+            static int f(int n) {
+                switch (n) {
+                case 0: return 0;
+                default:
+                    switch (n) { case 1:; int v = 1; return v; case 2: v = 2; return v; default: return 3; }
+                }
+                return 9;
+            }
+            """);
+        At(method, "v = default").ShouldBeGreaterThan(At(method, "default:"));
+        At(method, "v = default").ShouldBeLessThan(At(method, "v = 1"));
+    }
+
+    /// <summary>A zig <c>const</c> whose value folds is a <c>constexpr</c> to the C# backend: behind a labelled block's
+    /// jump it moves with its value, not with an initializer that names a <c>const</c> declared after it.</summary>
+    [Fact]
+    public void A_zig_const_behind_a_jump_moves_with_its_value()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dotcc-jumpdecl-{Guid.NewGuid():N}.zig");
+        File.WriteAllText(path, """
+            pub fn main() u8 {
+                const c = true;
+                const k: i32 = 1;
+                const a: i32 = 2 + (if (c) blk: { break :blk @as(i32, 20); } else @as(i32, 0));
+                const b: i32 = 5 + (switch (k) { 1 => @as(i32, 7), else => @as(i32, 0) });
+                return @intCast(a + b);
+            }
+            """);
+        string emitted;
+        try { emitted = Compiler.EmitCSharp(new[] { path }); }
+        finally { File.Delete(path); }
+        emitted.ShouldContain("int b = 12;");
+    }
+
+    /// <summary>On wat a local <c>constexpr</c> reads as its value, since a later case never ran its declaration.</summary>
+    [Fact]
+    public void A_constexpr_reads_as_its_value_on_wat()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dotcc-jumpdecl-{Guid.NewGuid():N}.c");
+        File.WriteAllText(path, """
+            int main(void) {
+                switch (2) {
+                case 1:; constexpr int k = 4321; return k;
+                case 2: return k + 1;
+                }
+                return -1;
+            }
+            """);
+        string wat;
+        try { wat = Compiler.EmitWat(new[] { path }, dialect: CDialect.Parse("c23")); }
+        finally { File.Delete(path); }
+        wat.Split("i32.const 4321").Length.ShouldBe(4, "the initializer and both reads");
     }
 }

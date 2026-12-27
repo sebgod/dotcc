@@ -610,7 +610,8 @@ internal static class GotoScopeNormalizer
     /// <summary>Split a declaration into its storage and what runs where it stood. A declarator for which
     /// <paramref name="storageFor"/> names a list gets its storage there (defaulted), and its initializer stays in
     /// <paramref name="kept"/> as an assignment (<see cref="ArrayStore"/> for an array's). A <c>constexpr</c> variable is
-    /// its value and keeps it with the storage. A variable-length array stays where it is, since C forbids a jump into
+    /// its value and takes it along, folded: its initializer may name what stays behind (in C, or a zig <c>const</c> whose
+    /// value folds). A variable-length array stays where it is, since C forbids a jump into
     /// its scope (C11 6.8.6.1). Every other statement goes to <paramref name="kept"/>, through <paramref name="other"/> when
     /// given.</summary>
     private static void SplitDecl(CStmt st, Func<Symbol, List<CStmt>?> storageFor, List<CStmt> kept, Action<Symbol>? rename = null,
@@ -627,7 +628,7 @@ internal static class GotoScopeNormalizer
                         continue;
                     }
                     rename?.Invoke(d.Sym);
-                    var keeps = d.Sym.IsConstexpr ? d.Init : null;
+                    var keeps = d.Sym.IsConstexpr && d.Init is not null ? IrModule.ConstexprValue(d.Sym) : null;
                     storage.Add(new DeclStmt(new[] { new LocalDecl(d.Sym, keeps) }) { MaybeUnused = ds.MaybeUnused, Pos = ds.Pos });
                     if (d.Init is { } init && !d.Sym.IsConstexpr)
                     {
@@ -638,7 +639,7 @@ internal static class GotoScopeNormalizer
                 break;
             case ArrayDecl ad when !ad.IsVariableLength && (ad.Inits is null || ad.CountExpr is LitInt) && storageFor(ad.Sym) is { } into:
                 rename?.Invoke(ad.Sym);
-                into.Add(ad with { Inits = null });
+                into.Add(ad with { CountExpr = FoldConstexprs(ad.CountExpr), Inits = null });
                 if (ad is { Inits: { } elems, CountExpr: LitInt { Value: { } count } })
                 {
                     kept.Add(new ArrayStore(ad.Sym, ad.Element, count, elems) { Pos = ad.Pos });
@@ -652,6 +653,21 @@ internal static class GotoScopeNormalizer
                 break;
         }
     }
+
+    /// <summary>The count of an array whose storage moves, with the value of every <c>constexpr</c> variable it names in
+    /// place of the name (<c>char b[sizeof(jmp_buf) * k]</c>), since the variable may stay behind. It looks into what
+    /// <see cref="ArrayDecl.IsVariableLength"/> takes for a constant.</summary>
+    private static CExpr? FoldConstexprs(CExpr? e) => e switch
+    {
+        VarRef { Sym: { IsConstexpr: true } sym } => IrModule.ConstexprValue(sym),
+        Paren p when FoldConstexprs(p.Inner) is { } inner => p with { Inner = inner },
+        Unary u when FoldConstexprs(u.Operand) is { } operand => u with { Operand = operand },
+        Cast c when FoldConstexprs(c.Operand) is { } operand => c with { Operand = operand },
+        Binary b when FoldConstexprs(b.Left) is { } left && FoldConstexprs(b.Right) is { } right => b with { Left = left, Right = right },
+        CondExpr ce when FoldConstexprs(ce.Cond) is { } cond && FoldConstexprs(ce.Then) is { } then && FoldConstexprs(ce.Else) is { } otherwise
+            => ce with { Cond = cond, Then = then, Else = otherwise },
+        _ => e,
+    };
 
     /// <summary>
     /// In C a variable exists from the moment control enters its block, however control gets to a use of it
@@ -691,7 +707,6 @@ internal static class GotoScopeNormalizer
         var storage = new List<CStmt>();
         var afterGoto = false;
         var stmts = DeclareList(b.Stmts, storage, ref afterGoto);
-        TakeAlong(storage, stmts);
         return b with { Stmts = [.. storage, .. stmts] };
     }
 
@@ -705,7 +720,6 @@ internal static class GotoScopeNormalizer
             case Block b:
                 var afterGoto = false;
                 var stmts = DeclareList(b.Stmts, storage, ref afterGoto);
-                TakeAlong(storage, stmts);
                 return sc with { Body = b with { Stmts = stmts } };
             case Switch sw:
                 return sc with { Body = DeclareSwitch(sw, storage) };
@@ -743,24 +757,6 @@ internal static class GotoScopeNormalizer
             afterGoto |= ContainsGoto(st);
         }
         return result;
-    }
-
-    /// <summary>A <c>constexpr</c> variable keeps its value with its storage, and that value may name another
-    /// <c>constexpr</c> variable which stayed in <paramref name="from"/>: it moves along, to just before the one that
-    /// names it.</summary>
-    private static void TakeAlong(List<CStmt> moved, List<CStmt> from)
-    {
-        for (var i = 0; i < moved.Count; i++)
-        {
-            if (moved[i] is not DeclStmt { Decls: [{ Init: { } init }] }) { continue; }
-            var named = new HashSet<Symbol>(ReferenceEqualityComparer.Instance);
-            StmtTree.VisitExpr(init, e => { if (e is VarRef { Sym.IsConstexpr: true } v) { named.Add(v.Sym); } });
-            var at = from.FindIndex(x => x is DeclStmt d && d.Decls.Any(v => named.Contains(v.Sym)));
-            if (at < 0) { continue; }
-            moved.Insert(i, from[at]);
-            from.RemoveAt(at);
-            i--; // The one just moved is looked at next: what it names moves too.
-        }
     }
 
     /// <summary>A switch's case sections. A variable declared directly in a section and named in a later one (C# sees the
@@ -805,10 +801,6 @@ internal static class GotoScopeNormalizer
             }
             sections.Add(sec with { Body = wrapped is null ? body : new List<CStmt> { wrapped with { Stmts = body } } });
         }
-        for (var si = 0; si < sections.Count; si++)
-        {
-            TakeAlong(ahead, sections[si].Body is [Block inner] ? (List<CStmt>)inner.Stmts : (List<CStmt>)sections[si].Body);
-        }
         var result = sw with { Sections = sections };
         if (around is not null)
         {
@@ -834,7 +826,6 @@ internal static class GotoScopeNormalizer
         foreach (var st in part.Take(enteredAt + 1)) { CollectDeclared(UnderLabels(st), passed); }
         var result = DeclareList([first, .. part.Skip(1)], runsAgain || enteredAt >= 0 ? ahead : storage, ref afterGoto,
             sym => namedLater(sym) ?? (passed.Contains(sym) ? ahead : null));
-        TakeAlong(storage, result);
         if (labels.Count == 0) { return [.. storage, .. result]; }
         // The label's statement stays under it when nothing has to come between them.
         if (storage.Count == 0 && first is not (DeclStmt or ArrayDecl or Seq) && result.Count > 0)
