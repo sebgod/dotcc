@@ -96,4 +96,47 @@ public sealed class UnnamedObjectTests
         }
         finally { File.Delete(path); }
     }
+
+    [Theory]
+    [InlineData("static struct s *l = &(struct s){ 6 };")]
+    [InlineData("static struct s *l = (&((struct s){ 6 }));")]
+    [InlineData("static int *l = &(struct s){ 6 }.i;")]
+    [InlineData("static int *l = &(&(struct s){ 6 })->i;")]
+    [InlineData("static int *l = &(int[]){ 1, 2 }[1];")]
+    [InlineData("static int *l = &(int){ 5 };")]
+    [InlineData("static struct s *l = &(struct s){};")]
+    [InlineData("static int *l = (int[]){ 1 };")]
+    [InlineData("static char *l = (char *)(int[]){ 1 };")]
+    [InlineData("static int *l = (int[]){ 1, 2 } + 1;")]
+    [InlineData("static char *l = (char[]){ \"abc\" };")]
+    [InlineData("static int l = (struct s){ 6 }.i;")]
+    [InlineData("static int l = (int[]){ 1, 2 }[0];")]
+    [InlineData("static int l = *(int[]){ 1 };")]
+    [InlineData("static int *l = (struct arr){ { 1 } }.a;")]
+    [InlineData("static struct h l = { (int[]){ 1 } };")]
+    [InlineData("static struct s *l[2] = { 0, &(struct s){ 6 } };")]
+    [InlineData("static struct h l[] = { { 0 }, { (int[]){ 1 } } };")]
+    [InlineData("static int *l = 1 ? (int[]){ 1 } : 0;")]
+    public void A_block_scope_static_may_not_use_a_literals_storage(string declaration)
+    {
+        var error = Should.Throw<CompileException>(() => Emit(declaration, "struct h { int *q; };"));
+        error.Message.ShouldContain("initializer element is not constant");
+    }
+
+    [Theory]
+    [InlineData("static struct s x = (struct s){ 6 };")]
+    [InlineData("static int x = (int){ 5 };")]
+    [InlineData("static int x = (int){ 5 } + 1;")]
+    [InlineData("static struct s t[2] = { (struct s){ 1 }, (struct s){ 2 } };")]
+    [InlineData("static int x = sizeof (struct s){ 6 } + sizeof (int[]){ 1, 2 };")]
+    [InlineData("static struct s *x = 0 ? &(struct s){ 6 } : 0;")]
+    [InlineData("static int x = 1 || &(struct s){ 6 };")]
+    [InlineData("static int x = 0 && &(struct s){ 6 };")]
+    [InlineData("static int y; static int *x = &y; static void (*g)(int, struct s *) = f; static const char *c = \"abc\" + 1;")]
+    public void A_block_scope_static_may_take_a_literals_value(string declaration)
+        => Should.NotThrow(() => Emit(declaration));
+
+    [Fact]
+    public void A_file_scope_static_may_take_a_literals_address()
+        => Should.NotThrow(() => Emit("", "static struct s *g = &(struct s){ 6 }; static int *h = (int[]){ 1 };"));
 }
