@@ -764,9 +764,10 @@ internal sealed partial class ZigLowering
     {
         if (!_constLocalValues.TryGetValue(local, out var value)) { return null; }
         if (value is StackArray || local.Type.Unqualified is not CType.Array array || _stringLiteralSyms.Contains(local)) { return value; }
-        // The interpreter computes in `double`, which holds no f128.
+        // Only what the interpreter gives back exactly: a pointer or a slice out of it points at a copy of the data, the
+        // success of an error union is its bare payload, and a float is computed in `double`.
         var elements = StaticValue(value) is StackArray literal ? AtArray(literal, array)
-            : array.FlatElement.Unqualified.Equals(CType.Float128) ? null
+            : array.FlatElement.Unqualified is not (CType.Prim { Integer: true } or CType.Enum) ? null
             : _ir.EvalConstantArray(value, array, ConstantInit) is { } known ? _ir.SpliceComptimeValue(known) : null;
         return _constLocalValues[local] = elements ?? value;
     }
