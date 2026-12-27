@@ -36,7 +36,7 @@ public sealed class ZigStringElementTests
     public void An_element_at_a_comptime_index_is_a_byte_literal(string element)
     {
         var cs = EmitZig($"pub fn main() u8 {{ const e = {element}; return e; }}\n");
-        cs.ShouldContain("(byte)99");
+        cs.ShouldContain("byte e = 99;");
         cs.ShouldNotContain("99u");
     }
 
