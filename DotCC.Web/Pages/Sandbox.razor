@@ -573,7 +573,7 @@
         try
         {
             var sw = new StringWriter();
-            Compiler.Preprocess(new[] { SourcePath }, sw, dialect: dialect);
+            Compiler.Preprocess(new[] { SourcePath }, sw, dialect: dialect, wat: true);
             return sw.ToString();
         }
         catch (Exception ex)
