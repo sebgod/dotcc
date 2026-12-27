@@ -243,6 +243,75 @@ public static class ZigStringElementPrograms
                 return 200;
             }
             """, 200, ""),
+        ("element_address_of_a_copy_of_numbers_bools_and_enums", """
+            const E = enum(u8) { a, b, c };
+            const wide = [_]u64{ 5, 18446744073709551615 };
+            const signed = [_]i16{ 7, -300 };
+            const flags = [_]bool{ false, true };
+            const members = [_]E{ .a, .c };
+            fn ofWide() *const u64 { const p: *const [2]u64 = &wide; const a = p.*; return &a[1]; }
+            fn ofSigned() *const i16 { const p: *const [2]i16 = &signed; const a = p.*; return &a[1]; }
+            fn ofFlags() *const bool { const p: *const [2]bool = &flags; const a = p.*; return &a[1]; }
+            fn ofMembers() *const E { const p: *const [2]E = &members; const a = p.*; return &a[1]; }
+            fn clobber(x: u8) u32 {
+                var a: [64]u8 = @splat(x);
+                var n: u32 = 0;
+                for (&a) |*c| n += c.*;
+                return n;
+            }
+            pub fn main() u8 {
+                const a = ofWide();
+                const b = ofSigned();
+                const c = ofFlags();
+                const d = ofMembers();
+                if (clobber(40) != 2560) return 1;
+                if (a.* != 18446744073709551615) return 2;
+                if (b.* != -300) return 3;
+                if (!c.*) return 4;
+                if (d.* != .c) return 5;
+                return 200;
+            }
+            """, 200, ""),
+        ("element_of_a_copy_of_pointers", """
+            const tbl = [_]u8{ 5, 6 };
+            const ps = [_]*const u8{ &tbl[0], &tbl[1] };
+            pub fn main() u8 {
+                const p: *const [2]*const u8 = &ps;
+                const a = p.*;
+                var n: u8 = 0;
+                for (a[0..]) |v| n +%= v.*;
+                if (a[0..][1] != &tbl[1]) return 1;
+                return n;
+            }
+            """, 11, ""),
+        ("element_of_a_copy_of_error_unions", """
+            const E = error{ Bad, Worse };
+            pub fn main() u8 {
+                const x = [_]E!u8{ 1, 2 };
+                const a = x;
+                var n: u8 = 0;
+                for (a[0..]) |v| n += v catch 100;
+                return n;
+            }
+            """, 3, ""),
+        ("element_null_in_a_comptime_array", """
+            const S = struct { a: ?u8, b: ?u8 };
+            const file_level: [2]?u8 = blk: {
+                var t: [2]?u8 = undefined;
+                t[0] = null;
+                t[1] = 6;
+                break :blk t;
+            };
+            fn s() S { return .{ .a = null, .b = 7 }; }
+            pub fn main() u8 {
+                var i: usize = 1;
+                _ = &i;
+                const c = comptime s();
+                if (file_level[i - 1] != null) return 1;
+                if (c.a != null) return 2;
+                return file_level[i].? * 10 + c.b.?;
+            }
+            """, 67, ""),
         ("element_address_as_a_many_item_pointer", """
             const std = @import("std");
             const msg = "hello";

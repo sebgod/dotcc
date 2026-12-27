@@ -107,14 +107,41 @@ public sealed class ZigStringElementTests
     }
 
     [Fact]
-    public void A_null_in_a_const_copy_has_the_type_of_its_element()
+    public void A_null_in_a_comptime_array_has_the_type_of_its_element()
     {
         var cs = EmitZig("""
-            fn f() *const ?u8 { const p: *const [2]?u8 = &.{ null, 6 }; const a = p.*; return &a[1]; }
-            pub fn main() u8 { return f().*.?; }
+            const a: [2]?u8 = blk: { var t: [2]?u8 = undefined; t[0] = null; t[1] = 6; break :blk t; };
+            pub fn main() u8 {
+                var i: usize = 1;
+                _ = &i;
+                return a[i].?;
+            }
             """);
         cs.ShouldContain("new byte?[]{ default(byte?), (byte)6 }");
         cs.ShouldNotContain("default(void*)");
+    }
+
+    // The interpreter does not give these back as they were: a pointer would point at a copy of `tbl`, and the success
+    // of an error union would be its bare payload.
+    [Theory]
+    [InlineData("*const u8", "&tbl[0], &tbl[1]")]
+    [InlineData("[]const u8", "tbl[0..], tbl[1..]")]
+    [InlineData("error{Bad}!u8", "1, 2")]
+    public void A_const_copy_of_pointers_slices_or_error_unions_is_not_spelled_out_again(string element, string elements)
+    {
+        var cs = EmitZig($$"""
+            const tbl = [_]u8{ 5, 6 };
+            const all = [_]{{element}}{ {{elements}} };
+            pub fn main() u8 {
+                const p: *const [2]{{element}} = &all;
+                const a = p.*;
+                const e = &a[1];
+                _ = e;
+                return 0;
+            }
+            """);
+        cs.ShouldContain("&a[1]");
+        cs.ShouldNotContain("root__anon");
     }
 
     [Theory]
