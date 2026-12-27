@@ -1361,6 +1361,49 @@ public sealed class WatBackendTests
         finally { File.Delete(a); File.Delete(b); }
     }
 
+    [Theory]
+    [InlineData("(int){ 5 }")]
+    [InlineData("((int){ 5 })")]
+    [InlineData("(((double){ 2.5 }))")]
+    public void A_scalar_literal_in_parentheses_has_an_address(string literal)
+    {
+        // GH #466: the address is its frame slot's, as without the parentheses.
+        var wat = Wat($"int main(void) {{ void *p = &{literal}; return p == 0; }}");
+        Body(wat, "main").ShouldContain("local.get $__fp");
+    }
+
+    [Fact]
+    public void An_array_literals_elements_get_their_slots()
+    {
+        // GH #466: a literal, a variadic call and a struct-returning call nested in an array literal.
+        var wat = Wat("""
+            #include <stdarg.h>
+            struct s { int i; };
+            static int v(int n, ...) { va_list ap; va_start(ap, n); int r = va_arg(ap, int); va_end(ap); return r; }
+            static struct s make(int i) { struct s r = { i }; return r; }
+            int main(void) {
+                struct s **p = (struct s *[]){ &(struct s){ 1 } };
+                int *q = (int[]){ v(1, 2) };
+                struct s *m = (struct s[]){ make(7) };
+                return p[0]->i + q[0] + m->i;
+            }
+            """);
+        var body = Body(wat, "main");
+        body.ShouldContain("call $v");
+        // The result's slot is the call's hidden first argument.
+        body.ShouldMatch(@"global\.get \$__sp\n(i32\.const \d+\ni32\.add\n)?i32\.const 7\ncall \$make");
+    }
+
+    [Theory]
+    [InlineData("struct s *p = (struct s[]){ { 1 }, { 2 } };", 8)]
+    [InlineData("struct t *p = (struct t[]){ { { 1 }, { 2, 3 } } };", 16)]
+    public void The_braced_elements_of_an_array_literal_take_no_slot_of_their_own(string declaration, int frame)
+    {
+        // They are stored straight into the array's slot, so the frame is the array and the pointer.
+        var wat = Wat($"struct s {{ int i; }}; struct t {{ struct s s; int a[2]; }};\nint main(void) {{ {declaration} return p == 0; }}");
+        Body(wat, "main").ShouldContain($"i32.const {frame}\ni32.sub");
+    }
+
     [Fact]
     public void shift_result_keeps_the_left_operand_width()
     {
