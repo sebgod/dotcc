@@ -95,6 +95,44 @@ public sealed class WatWholeProgramTests
         finally { Directory.Delete(dir, recursive: true); }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Preprocess_only_predefines_wasm_for_the_wat_target(bool wat)
+    {
+        var output = new StringWriter();
+        WithSources(paths => { Compiler.Preprocess(paths, output, wat: wat); return ""; },
+            "#ifdef __wasm__\nint is_wasm;\n#else\nint is_native;\n#endif\n");
+        output.ToString().ShouldContain(wat ? "is_wasm" : "is_native");
+        output.ToString().ShouldNotContain(wat ? "is_native" : "is_wasm");
+    }
+
+    [Fact]
+    public void Preprocess_only_gives_each_unit_its_own_flags()
+    {
+        var output = new StringWriter();
+        var dir = Path.Combine(Path.GetTempPath(), $"dotcc-wpf-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(dir, "inc"));
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "inc", "extra.h"), "int extra_header;\n");
+            var a = Path.Combine(dir, "a.c");
+            var b = Path.Combine(dir, "b.c");
+            File.WriteAllText(a, "int a = WHICH;\n");
+            File.WriteAllText(b, "#include \"extra.h\"\nint b = WHICH;\n");
+            var units = new Dictionary<string, UnitFlags>
+            {
+                [a] = new(["WHICH=11"], []),
+                [b] = new(["WHICH=22"], [Path.Combine(dir, "inc")]),
+            };
+            Compiler.Preprocess([a, b], output, wat: true, units: units);
+            output.ToString().ShouldContain("int a = 11 ;");
+            output.ToString().ShouldContain("extra_header");
+            output.ToString().ShouldContain("int b = 22 ;");
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
     [Fact]
     public void An_undefined_function_only_main_cannot_reach_is_no_error()
     {

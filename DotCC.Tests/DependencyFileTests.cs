@@ -136,6 +136,56 @@ public sealed class DependencyFileTests
         });
     }
 
+    private static int Occurrences(string text, string needle) => text.Split(needle).Length - 1;
+
+    [Theory]
+    [InlineData("", 3)]
+    [InlineData("", 0)]
+    [InlineData(" limit(0)", 3)]
+    public void embedded_file_is_listed_once_under_md_and_mmd(string parameters, int length)
+    {
+        WithTempDir(dir =>
+        {
+            var incDir = Path.Combine(dir, "data");
+            Directory.CreateDirectory(incDir);
+            var blob = Path.Combine(incDir, "blob.bin");
+            File.WriteAllBytes(blob, new byte[length]);
+            var src = Path.Combine(dir, "main.c");
+            // The angle form too: an embedded file is no system header, so -MMD keeps it.
+            File.WriteAllText(src,
+                $"int a[] = {{ 1,\n#embed \"blob.bin\"{parameters}\n}};\nint b[] = {{ 1,\n#embed <blob.bin>{parameters}\n}};\nint main() {{ return 0; }}\n");
+
+            foreach (var includeSystemHeaders in new[] { true, false })
+            {
+                var rule = Compiler.EmitDependencyRule(
+                    src, new[] { "main.cs" }, includeSystemHeaders, includeDirs: new[] { incDir });
+
+                Occurrences(rule, Slashes(blob)).ShouldBe(1);
+            }
+        });
+    }
+
+    [Fact]
+    public void has_embed_takes_the_compile_branch_and_lists_nothing()
+    {
+        WithTempDir(dir =>
+        {
+            File.WriteAllBytes(Path.Combine(dir, "blob.bin"), new byte[] { 1 });
+            File.WriteAllText(Path.Combine(dir, "with.h"), "int with(void);\n");
+            File.WriteAllText(Path.Combine(dir, "without.h"), "int without(void);\n");
+            var src = Path.Combine(dir, "main.c");
+            File.WriteAllText(src,
+                "#if __has_embed(\"blob.bin\")\n#include \"with.h\"\n#else\n#include \"without.h\"\n#endif\n" +
+                "#if 0\n#embed \"blob.bin\"\n#endif\nint main() { return 0; }\n");
+
+            var rule = Compiler.EmitDependencyRule(src, new[] { "main.cs" }, includeSystemHeaders: true);
+
+            rule.ShouldContain(Slashes(Path.Combine(dir, "with.h")));
+            rule.ShouldNotContain("without.h");
+            rule.ShouldNotContain("blob.bin");
+        });
+    }
+
     [Fact]
     public void header_behind_false_if_is_not_listed()
     {

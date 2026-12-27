@@ -42,14 +42,11 @@ internal sealed class CFrontend : IFrontend
 
         // A library's units include the same headers as each other, like a program's own.
         var severalUnits = inputPaths.Count > 1 || req.Library is not null;
-        var includeResolver = Compiler.BuildIncludeResolver(includeDirs, req.Library?.Header, severalUnits);
-        var lexerTable = C.BuildLexer();
-        var activeDialect = dialect ?? CDialect.Default;
-        var seededDefines = Compiler.SeedDialectDefines(activeDialect, defines);
-        // C23 #embed: one byte side-table shared by every TU's preprocessor (which
-        // populates it in OnEmbed) and the single IrBuilder (which resolves the
-        // carrier tokens back in BuildEmbed). Keyed by content hash → cross-TU dedup.
-        var embeds = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        // Its embed table is filled by each unit's preprocessor and read back by the
+        // single IrBuilder (BuildEmbed).
+        var setup = new PreprocessorSetup(includeDirs, defines, dialect, severalUnits, req.Library?.Header, req.Units);
+        var lexerTable = setup.LexerTable;
+        var activeDialect = setup.Dialect;
 
         // Build the lexer → preprocessor → rewriter → parser pipeline for one
         // translation unit and parse it with the given (visitor-bound) parser.
@@ -57,37 +54,12 @@ internal sealed class CFrontend : IFrontend
         // twice: once with an analysis visitor, once with the emit visitor.
         // `quiet` suppresses the preprocessor's diagnostics on the analysis
         // pass so #warning / #include messages don't print twice.
-        // A unit with flags of its own (a compilation database's entry) is preprocessed with
-        // its -D after the program's and its -I after the program's, as its own command line
-        // would have them; it gets a resolver of its own when it adds include directories,
-        // which shares what the others have read.
         Item ParseUnit(string unitPath, global::LALR.CC.Parser parser, bool quiet, DialectGate? gate = null)
-        {
-            var flags = req.Units is { } units && units.TryGetValue(unitPath, out var f) ? f : null;
-            return ParseUnitText(unitPath, Compiler.ReadSource(unitPath), parser, quiet, gate, flags);
-        }
+            => ParseUnitText(unitPath, Compiler.ReadSource(unitPath), parser, quiet, gate);
 
-        Item ParseUnitText(string unitPath, ReadOnlyMemory<byte> source, global::LALR.CC.Parser parser, bool quiet, DialectGate? gate = null,
-            UnitFlags? flags = null)
+        Item ParseUnitText(string unitPath, ReadOnlyMemory<byte> source, global::LALR.CC.Parser parser, bool quiet, DialectGate? gate = null)
         {
-            var unitIncludeDirs = includeDirs;
-            var resolver = includeResolver;
-            if (flags is { IncludeDirs.Count: > 0 })
-            {
-                unitIncludeDirs = [.. includeDirs ?? [], .. flags.IncludeDirs];
-                resolver = includeResolver.Over(unitIncludeDirs);
-            }
-            var unitDefines = flags is { Defines.Count: > 0 }
-                ? Compiler.SeedDialectDefines(activeDialect, [.. defines ?? [], .. flags.Defines])
-                : seededDefines;
-            // #embed search path: the TU's own directory first, then the -I dirs
-            // (first-wins, mirroring #include). Resolved on the filesystem since
-            // OnEmbed reads RAW bytes (distinct from the include text map).
-            var embedDirs = new List<string>();
-            if (Path.GetDirectoryName(unitPath) is { Length: > 0 } unitDir) { embedDirs.Add(unitDir); }
-            if (unitIncludeDirs is not null) { embedDirs.AddRange(unitIncludeDirs); }
-            var pre = new CPreprocessor(lexerTable, resolver, unitDefines, quiet, gate, embedDirs, embeds);
-            pre.SetActiveFile(unitPath);
+            var pre = setup.ForUnit(unitPath, quiet, gate);
             using var lexer = Compiler.LexC(source, lexerTable);
             // Directives and #if conditions (macro-replaced by the same engine
             // as the text); ordinary text passes through to MacroExpander.
@@ -166,7 +138,7 @@ internal sealed class CFrontend : IFrontend
         // their structural fingerprints, which the parser computes as it reduces; an
         // object names its anonymous aggregates by their member lists'.
         var fingerprints = new ParseFingerprints(node => node is C.FuncDef or C.GlobalDeclList or C.MembersCons or C.MembersOne);
-        var irBuilder = new Ir.IrBuilder(gate, names ?? new Backends.CSharpNameLegalizer(), embeds, warnings)
+        var irBuilder = new Ir.IrBuilder(gate, names ?? new Backends.CSharpNameLegalizer(), setup.Embeds, warnings)
         {
             Fingerprints = fingerprints,
             ObjectKey = req.ObjectKey,
@@ -226,7 +198,7 @@ internal sealed class CFrontend : IFrontend
             foreach (var d in gate.Diagnostics) { Compiler.Diagnostics.WriteLine("dotcc: warning: " + d); }
         }
         irBuilder.PublishImportAnalysis();
-        bool Included(string header) => includeResolver.IncludedBuiltins.Contains(header);
+        bool Included(string header) => setup.Resolver.IncludedBuiltins.Contains(header);
         irBuilder.Module.RuntimePieces = (Included("Python.h") ? RuntimePieces.Python : RuntimePieces.None)
             | (Included("pthread.h") || Included("sched.h") ? RuntimePieces.Pthreads : RuntimePieces.None);
         return irBuilder.Module;

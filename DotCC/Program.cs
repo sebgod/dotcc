@@ -431,13 +431,21 @@ internal static class Program
         IReadOnlyDictionary<string, UnitFlags>? units = null)
     {
         imports ??= ImportOptions.Empty;
+        if (target is not null
+            && !target.Equals("cs", StringComparison.OrdinalIgnoreCase)
+            && !target.Equals("wat", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine($"dotcc: error: unknown --target '{target}' (expected cs or wat)");
+            return 1;
+        }
+        var wat = string.Equals(target, "wat", StringComparison.OrdinalIgnoreCase);
         if (preprocessOnly)
         {
             try
             {
                 // Not Console.Out, which flushes after every write: two per token took longer than the preprocessing.
                 using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), bufferSize: 64 * 1024);
-                Compiler.Preprocess(inputPaths, stdout, includeDirs, defines, dialect);
+                Compiler.Preprocess(inputPaths, stdout, includeDirs, defines, dialect, wat, units);
             }
             catch (CompileException ex)
             {
@@ -448,14 +456,7 @@ internal static class Program
             return 0;
         }
 
-        if (target is not null
-            && !target.Equals("cs", StringComparison.OrdinalIgnoreCase)
-            && !target.Equals("wat", StringComparison.OrdinalIgnoreCase))
-        {
-            Console.Error.WriteLine($"dotcc: error: unknown --target '{target}' (expected cs or wat)");
-            return 1;
-        }
-        if (string.Equals(target, "wat", StringComparison.OrdinalIgnoreCase))
+        if (wat)
         {
             if (imports is { HasAny: true })
             {
