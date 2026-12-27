@@ -423,7 +423,7 @@ internal sealed partial class ZigLowering
         // break :vectorized`, task #144): with no none path, the fallback never runs and the payload is that value.
         if (!isCatch && lhs.Type.Unqualified is not (CType.Optional or CType.Pointer) && ComptimeLong(lhs) is { } knownPayload)
         {
-            var payloadLit = new LitInt(knownPayload.ToString(CultureInfo.InvariantCulture), knownPayload) { Type = lhs.Type };
+            var payloadLit = ComptimeVarLit(knownPayload, lhs.Type);
             return bind is null ? new Seq(new List<CStmt>()) : bind(payloadLit);
         }
         // A compile-time-known OPTIONAL (a call returning `?comptime_int`, which zig evaluates at compile time: `const n =
@@ -444,7 +444,7 @@ internal sealed partial class ZigLowering
             }
             if (knownOptional is not DefaultLit && ComptimeLong(knownOptional) is { } knownValue)
             {
-                var payloadLit = new LitInt(knownValue.ToString(CultureInfo.InvariantCulture), knownValue) { Type = knownInner };
+                var payloadLit = ComptimeVarLit(knownValue, knownInner);
                 return bind is null ? new Seq(new List<CStmt>()) : bind(payloadLit);
             }
         }

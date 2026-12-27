@@ -1,0 +1,82 @@
+#nullable enable
+
+using System;
+using System.IO;
+using Shouldly;
+using Xunit;
+
+namespace DotCC.Tests;
+
+/// <summary>
+/// Emit pins for an element of a string that is known at compile time (GH #434): it is a <c>u8</c> literal that C# takes
+/// wherever a byte goes, its type is <c>u8</c> at a runtime index and at the terminator, and no <c>u8</c> case label is
+/// written <c>12u</c>. That the emitted C# runs and agrees with zig is the job of <c>ZigStringElementPrograms</c>.
+/// </summary>
+[Collection("ZigFrontend")]
+public sealed class ZigStringElementTests
+{
+    private static T Compile<T>(string source, Func<string[], T> emit)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dotcc-zigelem-{Guid.NewGuid():N}.zig");
+        File.WriteAllText(path, source);
+        try { return emit([path]); }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>The C# of <paramref name="source"/>, the runtime block left out.</summary>
+    private static string EmitZig(string source) => Compile(source, paths =>
+    {
+        var cs = Compiler.EmitCSharp(paths);
+        return cs[..cs.IndexOf("class Libc", StringComparison.Ordinal)];
+    });
+
+    [Theory]
+    [InlineData("(\"ab\" ++ \"c\")[2]")]
+    [InlineData("\"abc\"[2]")]
+    public void An_element_at_a_comptime_index_is_a_byte_literal(string element)
+    {
+        var cs = EmitZig($"pub fn main() u8 {{ const e = {element}; return e; }}\n");
+        cs.ShouldContain("(byte)99");
+        cs.ShouldNotContain("99u");
+    }
+
+    [Fact]
+    public void A_named_constant_is_a_case_label_of_a_byte()
+    {
+        var cs = EmitZig("""
+            const K: u8 = 4 * 3;
+            fn f(x: u8) u8 { return switch (x) { K => 5, else => 6 }; }
+            fn g(x: u8) u8 {
+                switch (x) {
+                    inline K => return 1,
+                    else => return 0,
+                }
+            }
+            pub fn main() u8 { return f(12) + g(12); }
+            """);
+        cs.ShouldContain("(byte)12 => ");
+        cs.ShouldContain("case (byte)12:");
+        cs.ShouldNotContain("12u");
+    }
+
+    [Fact]
+    public void An_element_at_a_runtime_index_and_at_the_terminator_has_the_type_u8()
+    {
+        var cs = EmitZig("""
+            pub fn main() u8 {
+                var i: usize = 1;
+                _ = &i;
+                if (@TypeOf("abc"[i]) != u8) return 1;
+                if (@TypeOf(("ab" ++ "c")[3]) != u8) return 2;
+                return 42;
+            }
+            """);
+        cs.ShouldNotContain("return 1;");
+        cs.ShouldNotContain("return 2;");
+    }
+
+    [Fact]
+    public void The_wat_target_still_takes_an_index_into_a_concatenation()
+        => Compile("pub fn main() u8 { return (\"ab\" ++ \"c\")[2]; }\n", paths => Compiler.EmitWat(paths))
+            .ShouldContain("i32.const 99");
+}
