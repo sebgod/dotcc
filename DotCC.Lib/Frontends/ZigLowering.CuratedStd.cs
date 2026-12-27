@@ -291,11 +291,15 @@ internal sealed partial class ZigLowering
         return new ZigListCall(ListRecv(c), "AppendSlice", new List<CExpr> { a, s, OomLit() }) { Type = new CType.ErrorUnion(CType.Void) };
     }
 
+    /// <summary>The type <c>pop</c> / <c>getLast</c> gives a list of <paramref name="element"/>: <c>?T</c>, by the rule
+    /// <see cref="LowerOptional"/> has, so a pointer's is the bare nullable pointer.</summary>
+    private static CType ListOptional(CType element) => IsNullablePointer(element) ? element : new CType.Optional(element);
+
     /// <summary>Lower <c>list.pop()</c> (a registry row): <c>?T</c>.</summary>
     internal CExpr LowerListPop(CuratedMemberCall c)
     {
         RequireListArgs(c.Member, c.Args, 0, "()");
-        return new ZigListCall(ListRecv(c), "Pop", new List<CExpr>()) { Type = new CType.Optional(ListOf(c).Element) };
+        return new ZigListCall(ListRecv(c), "Pop", new List<CExpr>()) { Type = ListOptional(ListOf(c).Element) };
     }
 
     /// <summary>Lower <c>list.deinit(alloc)</c> (a registry row).</summary>
@@ -373,7 +377,7 @@ internal sealed partial class ZigLowering
     internal CExpr LowerListGetLast(CuratedMemberCall c)
     {
         RequireListArgs(c.Member, c.Args, 0, "()");
-        return new ZigListCall(ListRecv(c), "GetLast", new List<CExpr>()) { Type = new CType.Optional(ListOf(c).Element) };
+        return new ZigListCall(ListRecv(c), "GetLast", new List<CExpr>()) { Type = ListOptional(ListOf(c).Element) };
     }
 
     /// <summary>Lower <c>list.ensureTotalCapacity(alloc, n)</c> or <c>ensureUnusedCapacity</c> (a registry row).</summary>
@@ -452,6 +456,7 @@ internal sealed partial class ZigLowering
         var elem = LowerType(c.Args[0]);
         return new Call("ZigAlloc.Dupe", new List<CExpr> { AllocatorValue(c), ConstSliceArg(c.Args[1], elem), OomLit() })
         {
+            ElementArg = elem,
             Type = new CType.ErrorUnion(new CType.Slice(elem)),
         };
     }
@@ -486,6 +491,7 @@ internal sealed partial class ZigLowering
         var helper = dupe ? "ZigAlloc.DupeSentinel" : "ZigAlloc.AllocSentinel";
         return new Call(helper, new List<CExpr> { AllocatorValue(c), source, new Cast(elem, sentinel) { Type = elem }, OomLit() })
         {
+            ElementArg = elem,
             Type = new CType.ErrorUnion(new CType.Slice(elem) { Sentinel = new(_ir.ConstEval(sentinel)) }),
         };
     }
@@ -529,8 +535,8 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Lower <c>a.create(T)</c> (a registry row; Milestone U): <c>Error!*T</c> is <c>ErrorUnion(Pointer(T))</c> at the
-    /// IR-type level (so <c>try</c> unwraps to a <c>*T</c>); the runtime carrier is <c>ErrUnion&lt;nuint&gt;</c> (a pointer can't
-    /// be an ErrUnion generic argument), and the <c>try</c> lowering casts the unwrapped nuint to <c>T*</c>.</summary>
+    /// IR-type level (so <c>try</c> unwraps to a <c>*T</c>); the runtime carrier is <c>ErrUnion&lt;nint&gt;</c> (a pointer can't
+    /// be an ErrUnion generic argument), and the <c>try</c> lowering casts the unwrapped word to <c>T*</c>.</summary>
     internal CExpr LowerAllocatorCreate(CuratedMemberCall c)
     {
         if (c.Args.Count != 1)

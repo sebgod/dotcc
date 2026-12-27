@@ -49,14 +49,8 @@ internal sealed class CSharpTarget : ITarget
         CType.Optional { Inner.Unqualified: CType.Optional } nested => throw new IrUnsupportedException(
             $"zig `{nested.Describe()}`: an optional of an optional"),
         CType.Optional o => RenderType(o.Inner) + "?",
-        // A Zig error union `E!T` → the runtime `ErrUnion<Payload>` value type. A `void`
-        // payload (`!void`) has no generic-over-void in C#, so it uses the `Unit` payload.
-        CType.ErrorUnion eu => "ErrUnion<" + (
-            eu.Payload is CType.VoidType ? "Unit"
-            // `Error!*T` (Milestone U `create`): a pointer can't be an `ErrUnion<T>` generic arg, so
-            // the address rides as a `nuint`; the `try` unwrap casts it back to `T*`.
-            : eu.Payload.Unqualified is CType.Pointer ? "nuint"
-            : RenderType(eu.Payload)) + ">",
+        // A Zig error union `E!T` → the runtime `ErrUnion<Payload>` value type (ErrorPayloadArg).
+        CType.ErrorUnion eu => "ErrUnion<" + ErrorPayloadArg(eu.Payload) + ">",
         // A Zig error-set value (a bare `error.Foo` / a captured error, Milestone N) → the raw
         // `ushort` error code. V1 erases the named set into one flat code space, so an error value
         // IS its code; error-value equality and a future error `switch` compare the codes directly.
@@ -70,7 +64,7 @@ internal sealed class CSharpTarget : ITarget
         CType.Allocator => "Allocator",
         // Zig's curated `std.ArrayList(T)` → the runtime `ZigList<T>` value type (wall-plan W0).
         // The element renders unqualified, like the slice above.
-        CType.ZigList zl => "ZigList<" + RenderType(zl.Element.Unqualified) + ">",
+        CType.ZigList zl => "ZigList<" + TypeArgument(zl.Element) + ">",
         // A Zig tuple `struct { T1, T2, … }` → `System.ValueTuple<T1, …>` (Milestone G).
         // Arity-uniform — including arity 1 (`System.ValueTuple<T>`), where C#'s `(T)` shorthand
         // would be a parenthesised expression, not a tuple. Empty → the non-generic `System.ValueTuple`;
@@ -252,23 +246,53 @@ internal sealed class CSharpTarget : ITarget
         _ => throw new IrUnsupportedException("C# target has no spelling for primitive " + p.Name),
     };
 
+    /// <summary>The one rule for what stands for a zig type as a C# TYPE ARGUMENT (GH #481), since C# takes no pointer
+    /// there (CS0306): a pointer or a function pointer is <c>nint</c>; an array is a generated value type holding all its
+    /// elements (<see cref="ArrayValueTypesText"/>); anything else is itself. Every allocator call and every list member
+    /// names its element through this, and views the result at the type the lowering gives it.</summary>
+    internal string TypeArgument(CType t) => t.Unqualified switch
+    {
+        CType.Pointer or CType.Func => "nint",
+        CType.Array array => ArrayValueName(array),
+        var other => RenderType(other),
+    };
+
+    /// <summary>The type argument of the runtime <c>ErrUnion&lt;P&gt;</c> over <paramref name="payload"/>: <c>Unit</c> for
+    /// <c>!void</c> (C# has no generic over <c>void</c>), else what <see cref="TypeArgument"/> says (GH #482).</summary>
+    internal string ErrorPayloadArg(CType payload) => payload is CType.VoidType ? "Unit" : TypeArgument(payload);
+
+    /// <summary>Whether <see cref="TypeArgument"/> names something else than <paramref name="element"/> itself.</summary>
+    internal static bool HasStandIn(CType element) => element.Unqualified is CType.Pointer or CType.Func or CType.Array;
+
     /// <summary>The C# slice type over <paramref name="element"/> (a zig <c>[]T</c>, or <c>[]const T</c> when
     /// <paramref name="isConst"/>). A pointer is no C# type argument, so two element kinds take another shape: a slice of
     /// ARRAYS (<c>[][8]u32</c>, task #152) views rows of one flat run, so it is a slice of the innermost element whose
     /// <c>.Len</c> counts rows (<c>s[i]</c> is <c>s.Ptr + i * N</c>); a slice of POINTERS (<c>[][*]const u8</c>, task #153)
-    /// is the runtime's <c>PtrSlice</c> over the pointees, whose <c>.Ptr</c> is a <c>T**</c>.</summary>
+    /// is the runtime's <c>PtrSlice</c> over the pointees, whose <c>.Ptr</c> is a <c>T**</c>. What <c>PtrSlice</c> does not
+    /// cover (function pointers, <c>*anyopaque</c>, a pointer to a pointer, rows of pointers) is a slice of <c>nint</c>,
+    /// whose <c>.Ptr</c> the backend casts to the element pointer (<see cref="SliceOfWords"/>).</summary>
     internal string SliceType(CType element, bool isConst)
     {
+        var slice = isConst ? "ConstSlice<" : "Slice<";
+        if (SliceOfWords(element)) { return slice + "nint>"; }
         if (element is CType.Array rows)
         {
-            return (isConst ? "ConstSlice<" : "Slice<") + RenderType(rows.FlatElement.Unqualified) + ">";
+            return slice + RenderType(rows.FlatElement.Unqualified) + ">";
         }
         if (PtrSliceTarget(element) is { } target)
         {
             return (isConst ? "ConstPtrSlice<" : "PtrSlice<") + RenderType(target) + ">";
         }
-        return (isConst ? "ConstSlice<" : "Slice<") + RenderType(element) + ">";
+        return slice + RenderType(element) + ">";
     }
+
+    /// <summary>Whether a slice of <paramref name="element"/> is a slice of <c>nint</c> words (see <see cref="SliceType"/>).</summary>
+    internal static bool SliceOfWords(CType element) => element.Unqualified switch
+    {
+        CType.Array rows => rows.FlatElement.Unqualified is CType.Pointer or CType.Func,
+        CType.Pointer or CType.Func => PtrSliceTarget(element.Unqualified) is null,
+        _ => false,
+    };
 
     /// <summary>The pointee a slice of <paramref name="element"/> is a <c>PtrSlice</c> over (see <see cref="SliceType"/>),
     /// or null when the element is not a pointer that shape covers. Also the type argument of a <c>ZigMem</c> helper over
@@ -302,6 +326,103 @@ internal sealed class CSharpTarget : ITarget
         var name = "ZigOptArray_" + element + "_" + count.ToString(System.Globalization.CultureInfo.InvariantCulture);
         _optionalArrays[name] = (element, count);
         return name;
+    }
+
+    /// <summary>A generated array value type: its name, the flat element's C# spelling, what stores an element of it
+    /// (<c>nint</c> for a pointer), the flat slot count (a sentinel's included), and the optional array type a
+    /// <c>pop</c> / <c>getLast</c> turns it into, when a program asks for one.</summary>
+    private sealed record ArrayValue(string Name, string Element, string Storage, int Count)
+    {
+        /// <summary>The name of the <c>?[N]T</c> value type <c>Optional</c> returns, or null when nothing asks for it.</summary>
+        public string? OptionalName { get; set; }
+    }
+
+    /// <summary>The array value types rendered so far, by name (GH #481).</summary>
+    private readonly SortedDictionary<string, ArrayValue> _arrayValues = new(System.StringComparer.Ordinal);
+
+    /// <summary>The name of the value type standing for the array <paramref name="array"/> as a type argument, registering
+    /// it for <see cref="ArrayValueTypesText"/>.</summary>
+    private string ArrayValueName(CType.Array array) => ArrayValueOf(array).Name;
+
+    /// <summary>The <c>Optional</c> conversion of <paramref name="array"/>'s value type, as <c>Type.Optional</c>: a
+    /// <c>Nullable</c> of it, from a list's <c>pop</c> / <c>getLast</c>, becomes zig's <c>?[N]T</c>.</summary>
+    internal string ArrayValueToOptional(CType.Array array)
+    {
+        var value = ArrayValueOf(array);
+        value.OptionalName = OptionalArrayName(array);
+        return value.Name + ".Optional";
+    }
+
+    /// <summary>The registered <see cref="ArrayValue"/> of <paramref name="array"/>.</summary>
+    private ArrayValue ArrayValueOf(CType.Array array)
+    {
+        var flat = array.FlatElement.Unqualified;
+        var element = RenderType(flat);
+        var count = FlatCount(array) ?? throw new IrUnsupportedException(
+            $"zig array `{array.Describe()}` as an element type: the array needs a comptime-known length");
+        var stem = "ZigArr_" + string.Concat(element.Replace("*", "Ptr").Select(c => char.IsAsciiLetterOrDigit(c) ? c : '_'))
+                   + "_" + count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var name = stem;
+        for (var i = 2; _arrayValues.TryGetValue(name, out var taken); i++)
+        {
+            if (taken.Element == element) { return taken; }
+            name = stem + "__" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        var value = new ArrayValue(name, element, flat is CType.Pointer or CType.Func ? "nint" : element, count);
+        _arrayValues[name] = value;
+        return value;
+    }
+
+    /// <summary>One declaration per array value type rendered so far (GH #481): the flat elements inline, in a
+    /// <c>fixed</c> buffer where C# allows the element there and an <c>[InlineArray]</c> otherwise. It converts from the
+    /// element pointer (what an array IS here) by copying, gives back a heap copy (<c>Own</c>, as an array returned by
+    /// value is one) or copies into storage the reader names (<c>CopyTo</c>, an error union's payload), and asks an allocator for its element's alignment (<c>IZigArrayValue</c>). <c>[0]T</c> is an empty
+    /// struct, since C# has no zero-length buffer.</summary>
+    internal string ArrayValueTypesText()
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var (name, value) in _arrayValues)
+        {
+            var (element, storage, count) = (value.Element, value.Storage, value.Count);
+            var fixedBuffer = count > 0 && CSharpBackend.IsFixedBufferType(storage);
+            var bytes = $"sizeof({storage}) * {count}";
+            sb.Append("/// <summary>zig `[").Append(count).Append(']').Append(element).Append("` as a value.</summary>\n");
+            if (count > 0 && !fixedBuffer)
+            {
+                sb.Append("[System.Runtime.CompilerServices.InlineArray(").Append(count).Append(")]\n");
+            }
+            sb.Append("struct ").Append(name).Append(" : IZigArrayValue\n{\n");
+            if (fixedBuffer) { sb.Append("    public unsafe fixed ").Append(storage).Append(" Buf[").Append(count).Append("];\n"); }
+            else if (count > 0) { sb.Append("    private ").Append(storage).Append(" _element0;\n"); }
+            sb.Append("    public readonly ulong ZigAlignment => ZigAlloc.AlignOf<").Append(storage).Append(">().toByteUnits();\n")
+              .Append("    public static unsafe implicit operator ").Append(name).Append('(').Append(element).Append("* p)\n    {\n")
+              .Append("        var r = default(").Append(name).Append(");\n");
+            if (count > 0)
+            {
+                sb.Append("        if (p != null) { System.Buffer.MemoryCopy(p, System.Runtime.CompilerServices.Unsafe.AsPointer(ref r), ")
+                  .Append(bytes).Append(", ").Append(bytes).Append("); }\n");
+            }
+            sb.Append("        return r;\n    }\n")
+              .Append("    public static unsafe ").Append(element).Append("* Own(").Append(name).Append(" v) => (")
+              .Append(element).Append("*)ZigAlloc.CopyArrayResult<").Append(storage).Append(">((").Append(storage)
+              .Append("*)&v, ").Append(count).Append(");\n")
+              .Append("    public static unsafe ").Append(element).Append("* CopyTo(").Append(name).Append(" v, ")
+              .Append(element).Append("* into)\n    {\n");
+            if (count > 0)
+            {
+                sb.Append("        System.Buffer.MemoryCopy(&v, into, ").Append(bytes).Append(", ").Append(bytes).Append(");\n");
+            }
+            sb.Append("        return into;\n    }\n");
+            if (value.OptionalName is { } optional)
+            {
+                sb.Append("    public static unsafe ").Append(optional).Append(" Optional(").Append(name).Append("? v)\n    {\n")
+                  .Append("        if (!v.HasValue) { return default; }\n")
+                  .Append("        var held = v.GetValueOrDefault();\n")
+                  .Append("        return (").Append(element).Append("*)&held;\n    }\n");
+            }
+            sb.Append("}\n\n");
+        }
+        return sb.ToString();
     }
 
     /// <summary>The flat element count of a (possibly nested) array, or null when a dimension is not comptime-known.</summary>

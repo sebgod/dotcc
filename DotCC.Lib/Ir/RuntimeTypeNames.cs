@@ -21,7 +21,7 @@ internal static class RuntimeTypeNames
     private static readonly HashSet<string> Names = new(System.StringComparer.Ordinal)
     {
         "Alignment", "Allocator", "AllocatorVTable", "ArenaAllocator", "ArenaChunk", "Atomic", "CBool",
-        "ConstPtrSlice", "ConstSlice", "ErrUnion", "FixedBufferAllocator", "Float128", "IZigMemory", "Libc", "NativeImports",
+        "ConstPtrSlice", "ConstSlice", "ErrUnion", "FixedBufferAllocator", "Float128", "IZigArrayValue", "IZigMemory", "Libc", "NativeImports",
         "PrintfBuilder", "PtrSlice", "ScanfReader", "Slice", "Unit", "VTableMemory",
         "ZigAlloc", "ZigAllocRules", "ZigErrorReturn", "ZigList", "ZigListOptionals", "ZigMath", "ZigMem", "ZigTesting", "ZigVec",
     };

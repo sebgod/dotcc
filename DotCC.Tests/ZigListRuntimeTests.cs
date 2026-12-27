@@ -134,4 +134,23 @@ public sealed class ZigListRuntimeTests
         Should.Throw<System.InvalidOperationException>(() => list.AppendNTimesAssumeCapacity(9, 100));
         list.Deinit(a);
     }
+
+    [Fact]
+    public void A_list_of_pointer_words_pops_the_pointer_itself_and_refuses_a_null_element()
+    {
+        // GH #481: a zig list of pointers is a ZigList<nint>, whose pop is the bare nullable pointer (0 when empty).
+        // A null element (a std.ArrayList(?*T)) would read as an empty list, so it is refused.
+        var list = default(ZigList<nint>);
+        var a = ZigAlloc.CHeap();
+        list.PopPointer().ShouldBe((nint)0);
+        list.GetLastPointer().ShouldBe((nint)0);
+        list.Append(a, 0, Oom).IsErr.ShouldBeFalse();
+        list.Append(a, 64, Oom).IsErr.ShouldBeFalse();
+        list.GetLastPointer().ShouldBe((nint)64);
+        list.PopPointer().ShouldBe((nint)64);
+        Should.Throw<System.NotSupportedException>(() => list.GetLastPointer());
+        Should.Throw<System.NotSupportedException>(() => list.PopPointer());
+        list.Len.ShouldBe(1UL);
+        list.Deinit(a);
+    }
 }

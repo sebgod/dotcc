@@ -399,4 +399,25 @@ public sealed class ZigAllocRuntimeTests
         ZigAlloc.AllocCHeap<ulong>(ulong.MaxValue / 4, Oom).Code.ShouldBe(Oom);
         calls.Alloc.ShouldBe(0);
     }
+
+    /// <summary>A stand-in for zig's <c>[4]u8</c>, as the backend generates one: it asks for its element's alignment.</summary>
+    private struct FourBytes : IZigArrayValue
+    {
+        public int Bytes { get; init; }
+
+        public readonly ulong ZigAlignment => 1;
+    }
+
+    [Fact]
+    public unsafe void An_array_element_is_aligned_as_its_element_is()
+    {
+        // GH #481: zig's `[4]u8` has alignment 1, so 13 bytes hold a u8 and then three of them. Sized as a 4-byte value
+        // they would be padded to 4 and not fit.
+        byte* buffer = stackalloc byte[32];
+        var aligned = (byte*)(((nuint)buffer + 7) & ~(nuint)7);
+        var fba = FixedBufferAllocator.Init(aligned, 13);
+        ZigAlloc.CreateFba<byte>(&fba, Oom).IsErr.ShouldBeFalse();
+        ZigAlloc.AllocFba<FourBytes>(&fba, 3, Oom).IsErr.ShouldBeFalse();
+        fba.EndIndex.ShouldBe(13UL);
+    }
 }

@@ -103,6 +103,11 @@ internal sealed partial class ZigLowering
             RejectIntegerNarrowing(valueItem, eu, v);
             if (UnifyErrUnionArms(v, eu) is { } unified) { v = unified; }
             if (v.Type.Unqualified is CType.ErrorUnion) { return new Return(v); }
+            // A slice deref'd to its array lowers as the slice, whose elements start at its data pointer.
+            if (eu.Payload.Unqualified is CType.Array && v.Type.Unqualified is CType.Slice arraySlice)
+            {
+                v = new Member(v, "Ptr", false) { Type = new CType.Pointer(arraySlice.Element) };
+            }
             // An array (`return &[0]u8{};`) at a slice payload is that slice.
             if (eu.Payload.Unqualified is CType.Slice okSlice && (v.Type.Unqualified is CType.Array || PointedArray(v) is ({ }, _)))
             {
@@ -197,9 +202,13 @@ internal sealed partial class ZigLowering
         if (capName is null)
         {
             var (fb, fbHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, payload));
-            if (fbHoisted.Count == 0 && IsSimpleReeval(fb)) { return (pre, new ZigCatch(union, fb) { Type = PeerSentinel(payload, fb.Type) }); }
+            var peer = PeerSentinel(payload, fb.Type);
+            if (fbHoisted.Count == 0 && IsSimpleReeval(fb) && payload.Unqualified is not CType.Array)
+            {
+                return (pre, new ZigCatch(union, fb) { Type = peer });
+            }
             var ce = HoistCatchUnion(union, pre);
-            return (pre, LazyCatchFallback(ce, fb, fbHoisted, PeerSentinel(payload, fb.Type), pre));
+            return (pre, LazyCatchFallback(ce, CopiedFallback(fb, peer), fbHoisted, peer, pre));
         }
 
         // Capture form `catch |e| b`: hoist, bind `e`, then the lazy ternary (with `e` visible).
@@ -210,8 +219,16 @@ internal sealed partial class ZigLowering
             pre.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(ceCap, "Code", false) { Type = CType.ErrorSet }) }));
         }
         var (fbCap, fbCapHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, payload));
-        return (pre, LazyCatchFallback(ceCap, fbCap, fbCapHoisted, PeerSentinel(payload, fbCap.Type), pre));
+        var capPeer = PeerSentinel(payload, fbCap.Type);
+        return (pre, LazyCatchFallback(ceCap, CopiedFallback(fbCap, capPeer), fbCapHoisted, capPeer, pre));
     }
+
+    /// <summary>An array <c>catch</c> fallback as a value of its own (GH #482), as the caught payload is: it is put into an
+    /// error union and read back, the one way an array is copied out. Another fallback stays as it is.</summary>
+    private static CExpr CopiedFallback(CExpr fallback, CType type)
+        => type.Unqualified is CType.Array && !IsUnreachableCallExpr(fallback)
+            ? new Member(new ErrUnionOk(fallback) { Type = new CType.ErrorUnion(type) }, "Value", false) { Type = type }
+            : fallback;
 
     /// <summary>The lazy value of <c>e catch b</c> over the once-read union <paramref name="union"/>: the ternary
     /// <c>union.IsErr ? b : union.Value</c>, or, when <c>b</c> hoisted statements (task #203), a statement <c>if</c>
@@ -428,14 +445,6 @@ internal sealed partial class ZigLowering
             }
             test = new Member(lhsRef, "IsErr", false) { Type = CType.Bool };
             payload = new Member(lhsRef, "Value", false) { Type = eu.Payload };
-            // A `create`-style error-union-over-pointer (`Error!*T`, Milestone U) carries its payload
-            // as a `nuint` (a pointer can't be an `ErrUnion<T>` generic arg), so `.Value` is a `nuint`;
-            // cast it back to the `T*` the payload names. Mirrors the `try` lowering (PreTry above);
-            // `create` is the only producer of a pointer-payload union, so the cast is exactly correct.
-            if (eu.Payload.Unqualified is CType.Pointer)
-            {
-                payload = new Cast(eu.Payload, payload) { Type = eu.Payload };
-            }
         }
         else if (ct is CType.Optional opt)
         {

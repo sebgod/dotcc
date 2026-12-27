@@ -156,7 +156,7 @@ public sealed class ZigStdHelperShapesTests
     public void Dupe_and_an_empty_array_at_an_error_union_slice_return()
     {
         var cs = EmitZig(Program);
-        cs.ShouldContain("return ErrUnion<Slice<byte>>.Ok((Cond.B(z) ? ErrUnion.Try(ZigAlloc.Dupe(a, new ConstSlice<byte>(root__anon0, 1UL), 1)) : new Slice<byte>(null, 0UL)));");
+        cs.ShouldContain("return ErrUnion<Slice<byte>>.Ok((Cond.B(z) ? ErrUnion.Try(ZigAlloc.Dupe<byte>(a, new ConstSlice<byte>(root__anon0, 1UL), 1)) : new Slice<byte>(null, 0UL)));");
     }
 
     [Fact]
@@ -1747,9 +1747,9 @@ public sealed class ZigStdHelperShapesTests
         // Task #107: `[:s]T` from an allocator is one element more with the sentinel past the end; the result is the
         // `len`-long slice before it (reading `z[4]` still sees it). The real-std probe with
         // these calls returns 188 on both zig and dotcc.
-        cs.ShouldContain("ZigAlloc.DupeSentinel(ZigAlloc.FbaAllocator(&fba), new ConstSlice<byte>(Libc.L(\"abcd\\0\"u8), 4UL), (byte)0, 1)");
-        cs.ShouldContain("ZigAlloc.AllocSentinel(ZigAlloc.FbaAllocator(&fba), 3, (ushort)65535, 1)");
-        cs.ShouldContain("ZigAlloc.DupeSentinel(ZigAlloc.CHeap(), new ConstSlice<byte>(Libc.L(\"xy\\0\"u8), 2UL), (byte)33, 1)");
+        cs.ShouldContain("ZigAlloc.DupeSentinel<byte>(ZigAlloc.FbaAllocator(&fba), new ConstSlice<byte>(Libc.L(\"abcd\\0\"u8), 4UL), (byte)0, 1)");
+        cs.ShouldContain("ZigAlloc.AllocSentinel<ushort>(ZigAlloc.FbaAllocator(&fba), 3, (ushort)65535, 1)");
+        cs.ShouldContain("ZigAlloc.DupeSentinel<byte>(ZigAlloc.CHeap(), new ConstSlice<byte>(Libc.L(\"xy\\0\"u8), 2UL), (byte)33, 1)");
     }
 
     [Fact]
