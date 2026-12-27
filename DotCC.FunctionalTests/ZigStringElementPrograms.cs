@@ -128,8 +128,43 @@ public static class ZigStringElementPrograms
                 return 200;
             }
             """, 200, ""),
+        ("element_address_returned", """
+            const q = "abc";
+            fn name() *const u8 { return &q[1]; }
+            fn literal() *const u8 { return &"abc"[1]; }
+            const S = struct { p: *const u8 };
+            fn field() S { return .{ .p = &("ab" ++ "c")[1] }; }
+            fn clobber(x: u8) u32 {
+                var a: [64]u8 = @splat(x);
+                var n: u32 = 0;
+                for (&a) |*c| n += c.*;
+                return n;
+            }
+            pub fn main() u8 {
+                const a = name();
+                const b = literal();
+                const c = field().p;
+                if (clobber(40) != 2560) return 1;
+                if (a.* != 'b' or b.* != 'b' or c.* != 'b') return 2;
+                return 200;
+            }
+            """, 200, ""),
+        ("element_address_as_a_many_item_pointer", """
+            const std = @import("std");
+            const msg = "hello";
+            pub fn main() u8 {
+                const p: [*]const u8 = @ptrCast(&"abc"[1]);
+                const a = "abc".*;
+                const r: [*]const u8 = @ptrCast(&a[0]);
+                const z: [*:0]const u8 = @ptrCast(&msg[0]);
+                if (p[0] != 'b' or p[1] != 'c') return 1;
+                if (r[2] != 'c') return 2;
+                if (std.mem.span(z).len != 5) return 3;
+                return 200;
+            }
+            """, 200, ""),
     ];
 
-    /// <summary><see cref="Programs"/> as theory rows of name, source and exit code.</summary>
-    public static IEnumerable<object[]> All => Programs.Select(p => new object[] { p.Name, p.Source, p.Exit });
+    /// <summary><see cref="Programs"/> as theory rows of name, source, exit code and what it prints.</summary>
+    public static IEnumerable<object[]> All => Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output });
 }

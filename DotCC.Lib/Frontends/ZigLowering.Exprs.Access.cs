@@ -10,6 +10,10 @@ namespace DotCC.Frontends;
 /// in the main file.</summary>
 internal sealed partial class ZigLowering
 {
+    /// <summary>The operands of <c>&amp;</c> (<c>&amp;s[1]</c>). A set, since lowering the const at the root of a place can lower
+    /// another <c>&amp;</c> first.</summary>
+    private readonly HashSet<Item> _addressedElements = new(ReferenceEqualityComparer.Instance);
+
     /// <summary>Lowers a postfix access: dereference <c>p.*</c>, subscript, the four slicing forms and the optional unwrap <c>.?</c>.</summary>
     private CExpr LowerAccessExpr(Item expr)
     {
@@ -42,7 +46,9 @@ internal sealed partial class ZigLowering
                 if (TryFoldTypeInfoListValue(expr, out var tiIdx)) { return tiIdx; }
                 // `fmt[i]` over a comptime STRING with a comptime index (std.Io.Writer.print's format scan)
                 // is that byte, a comptime value, so a `switch (fmt[i])` over it folds.
-                if (AsLitStr(TryEvalComptime(ix.Arg0)) is LitStr cstr)
+                // Not under `&`, which wants the element's place in the string's data: the address of a folded value
+                // would be that of a copy on the current frame.
+                if (!_addressedElements.Contains(expr) && AsLitStr(TryEvalComptime(ix.Arg0)) is LitStr cstr)
                 {
                     CExpr ciExpr;
                     using (EnterThrowawayHoist()) { ciExpr = LowerUsizeOperand(ix.Arg2); }
