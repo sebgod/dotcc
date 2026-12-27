@@ -248,7 +248,7 @@ public static partial class Compiler
         WarningFlags warnings = WarningFlags.Default,
         IReadOnlyDictionary<string, UnitFlags>? units = null)
     {
-        var irBuilder = BuildIr(inputPaths, includeDirs, ["__wasm__=1", .. defines ?? []], dialect,
+        var irBuilder = BuildIr(inputPaths, includeDirs, WatDefines(defines), dialect,
             new Backends.WatNameLegalizer(), warnings, library: WatLibc, units: units);
         return Backends.WatBackend.Run(irBuilder);
     }
@@ -266,10 +266,15 @@ public static partial class Compiler
         CDialect? dialect = null,
         WarningFlags warnings = WarningFlags.Default)
     {
-        var irBuilder = BuildIr([inputPath], includeDirs, ["__wasm__=1", .. defines ?? []], dialect,
+        var irBuilder = BuildIr([inputPath], includeDirs, WatDefines(defines), dialect,
             new Backends.WatNameLegalizer(), warnings, library: WatLibc);
         return Backends.WatBackend.RunUnit(irBuilder);
     }
+
+    /// <summary>The <c>-D</c> list of a <c>--target=wat</c> compile: what the target
+    /// predefines, ahead of the user's <paramref name="defines"/> so that those still
+    /// win.</summary>
+    private static string[] WatDefines(IReadOnlyList<string>? defines) => ["__wasm__=1", .. defines ?? []];
 
     /// <summary>
     /// Inventory a binary <c>.wasm</c> module and render a human-readable summary —
@@ -325,25 +330,28 @@ public static partial class Compiler
     /// <summary>
     /// Run the preprocessor over <paramref name="inputPaths"/> and write the
     /// post-expansion token stream (one line per token, prefixed with the
-    /// input filename comment) to <paramref name="output"/>.
+    /// input filename comment) to <paramref name="output"/>. A <c>#embed</c> prints as
+    /// the bytes it stands for, decimal constants separated by commas. With
+    /// <paramref name="wat"/> the <c>--target=wat</c> predefines apply, and
+    /// <paramref name="units"/> gives the units that have flags of their own, by path.
     /// </summary>
     public static void Preprocess(
         IReadOnlyList<string> inputPaths,
         TextWriter output,
         IReadOnlyList<string>? includeDirs = null,
         IReadOnlyList<string>? defines = null,
-        CDialect? dialect = null)
+        CDialect? dialect = null,
+        bool wat = false,
+        IReadOnlyDictionary<string, UnitFlags>? units = null)
     {
-        var resolver = BuildIncludeResolver(includeDirs, severalUnits: inputPaths.Count > 1);
-        var lexerTable = C.BuildLexer();
-        var seededDefines = SeedDialectDefines(dialect ?? CDialect.Default, defines);
+        var setup = new PreprocessorSetup(includeDirs, wat ? WatDefines(defines) : defines, dialect,
+            severalUnits: inputPaths.Count > 1, units: units);
         foreach (var unitPath in inputPaths)
         {
             output.WriteLine($"# {unitPath}");
             var source = ReadSource(unitPath);
-            var pre = new CPreprocessor(lexerTable, resolver, seededDefines);
-            pre.SetActiveFile(unitPath);
-            using var lexer = LexC(source, lexerTable);
+            var pre = setup.ForUnit(unitPath);
+            using var lexer = LexC(source, setup.LexerTable);
             using var preproc = pre.WrapPreprocessor(lexer);
             // -E mode also routes through MacroExpander so function-like
             // macro expansion is visible in the dumped token stream.
@@ -353,9 +361,17 @@ public static partial class Compiler
                 while (macroExp.MoveNext())
                 {
                     var t = macroExp.Current;
-                    // A stray byte prints as itself, as gcc -E prints it.
-                    output.Write(t.ID == StraySymbol ? ((char)StrayTokenGuard.StrayByte(t)).ToString()
-                        : t.Content is string s ? s : t.Content?.ToString());
+                    if (t.ID == EmbedSymbol && t.Content is string key)
+                    {
+                        // The token holds the key of the bytes, not the bytes.
+                        WriteEmbed(output, setup.Embeds[key]);
+                    }
+                    else
+                    {
+                        // A stray byte prints as itself, as gcc -E prints it.
+                        output.Write(t.ID == StraySymbol ? ((char)StrayTokenGuard.StrayByte(t)).ToString()
+                            : t.Content is string s ? s : t.Content?.ToString());
+                    }
                     output.Write(' ');
                 }
             }
@@ -367,22 +383,35 @@ public static partial class Compiler
         }
     }
 
+    /// <summary>Write what a <c>#embed</c> of <paramref name="bytes"/> stands for in C23,
+    /// integer constants separated by commas, one at a time: a large file is never one
+    /// string.</summary>
+    private static void WriteEmbed(TextWriter output, byte[] bytes)
+    {
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (i > 0) { output.Write(", "); }
+            output.Write((int)bytes[i]);
+        }
+    }
+
     /// <summary>
     /// Build a Make-format dependency rule for one translation unit — the
     /// <c>-MD</c> / <c>-MMD</c> depfile contents. The rule lists
     /// <paramref name="targets"/> as the rule target(s) and the source plus
-    /// every <c>#include</c>d header (transitively) as prerequisites, so
-    /// CMake / Ninja / make can track header→TU dependencies and recompile a
-    /// unit when any header it pulls in changes.
+    /// every <c>#include</c>d header (transitively) and <c>#embed</c>ded file as
+    /// prerequisites, so CMake / Ninja / make can recompile a unit when a file it
+    /// pulls in changes.
     /// </summary>
     /// <param name="includeSystemHeaders">When false (<c>-MMD</c>), drop
-    /// headers included via the angle <c>&lt;...&gt;</c> form. When true
+    /// headers included via the angle <c>&lt;...&gt;</c> form (an embedded file is
+    /// no system header and stays). When true
     /// (<c>-MD</c>), keep them — though the synthetic system headers carry no
     /// disk path and so never appear regardless.</param>
     /// <remarks>
     /// Runs a focused preprocess-only pass (it drives the same lexer →
     /// preprocessor → macro-expander pipeline the compile uses, then discards
-    /// the tokens) purely to collect the include set. Conditional compilation
+    /// the tokens) purely to collect those files. Conditional compilation
     /// is honoured — a header behind a false <c>#if</c> is not listed. Only
     /// headers that resolve to a real on-disk file become prerequisites;
     /// embedded synthetic headers (no path) are skipped, since there is
@@ -396,25 +425,21 @@ public static partial class Compiler
         IReadOnlyList<string>? defines = null,
         CDialect? dialect = null)
     {
-        var resolver = BuildIncludeResolver(includeDirs);
-        var lexerTable = C.BuildLexer();
-        var seededDefines = SeedDialectDefines(dialect ?? CDialect.Default, defines);
+        var setup = new PreprocessorSetup(includeDirs, defines, dialect);
 
         var source = ReadSource(sourcePath);
-        var pre = new CPreprocessor(lexerTable, resolver, seededDefines, quiet: true);
-        pre.SetActiveFile(sourcePath);
-        var lexer = LexC(source, lexerTable);
+        var pre = setup.ForUnit(sourcePath, quiet: true);
+        var lexer = LexC(source, setup.LexerTable);
         var preproc = pre.WrapPreprocessor(lexer);
         using (lexer)
         using (preproc)
         using (var macroExp = new MacroExpander(preproc, pre))
         {
-            // Drain — every #include the preprocessor reaches (respecting
-            // #if/#ifdef conditionals) fires OnInclude, which records the
-            // header in pre.IncludedHeaders.
+            // Drain — every #include and #embed the preprocessor reaches (respecting
+            // #if/#ifdef conditionals) records its file in pre.Dependencies.
             try
             {
-                while (macroExp.MoveNext()) { /* tokens discarded; we only want the include set */ }
+                while (macroExp.MoveNext()) { /* tokens discarded; we only want the files */ }
             }
             catch (global::LALR.CC.LexicalGrammar.LexerException ex)
             {
@@ -423,7 +448,7 @@ public static partial class Compiler
         }
 
         var prereqs = new List<string> { sourcePath };
-        foreach (var (path, isSystem) in pre.IncludedHeaders)
+        foreach (var (path, isSystem) in pre.Dependencies)
         {
             if (isSystem && !includeSystemHeaders) { continue; }   // -MMD: drop <...> headers
             prereqs.Add(path);
@@ -548,6 +573,10 @@ public static partial class Compiler
     /// <summary>The grammar's <c>STRAY</c> terminal: the symbol of a byte no lexer
     /// rule matches (see <see cref="LexC"/>).</summary>
     internal static readonly int StraySymbol = C.Definition.SymbolNames.Single(s => s.Name == "STRAY").ID;
+
+    /// <summary>The grammar's <c>EMBED</c> terminal: the one token a <c>#embed</c> leaves
+    /// (<see cref="CPreprocessor.OnEmbed"/>).</summary>
+    private static readonly int EmbedSymbol = C.Definition.SymbolNames.Single(s => s.Name == "EMBED").ID;
 
     /// <summary>
     /// A lexer over C source. A byte no rule matches becomes a <c>STRAY</c> token and

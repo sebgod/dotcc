@@ -107,15 +107,30 @@ internal sealed class CPreprocessor : C.IPreprocessor
     internal int IncludeOptimizationHits { get; private set; }
 
     // Dependency tracking for -MD/-MMD depfiles: every disk file actually
-    // `#include`d (transitively — recursive includes share this instance), in
-    // first-seen order, paired with whether it arrived via the angle `<...>`
-    // (system) or quoted `"..."` form. The angle flag is what -MMD keys on to
-    // drop system headers. Embedded headers have no path and are not recorded
-    // (nothing for a build tool to stat). Populated in OnInclude; read by
-    // Compiler.EmitDependencyRule after draining the stream.
-    private readonly List<(string Path, bool IsSystem)> _includedHeaders = new();
-    private readonly HashSet<string> _includeSeen = new(StringComparer.Ordinal);
-    internal IReadOnlyList<(string Path, bool IsSystem)> IncludedHeaders => _includedHeaders;
+    // `#include`d (transitively — recursive includes share this instance) or
+    // `#embed`ded, once, in first-seen order, paired with whether it arrived only
+    // through the angle `#include <...>` form. That flag is what -MMD keys on to
+    // drop system headers. Built-in headers have no path and are not recorded
+    // (nothing for a build tool to stat). Read by Compiler.EmitDependencyRule
+    // after draining the stream.
+    private readonly List<(string Path, bool IsSystem)> _dependencies = new();
+    // Where each recorded file is in _dependencies, by its key.
+    private readonly Dictionary<string, int> _dependencyAt = new(StringComparer.Ordinal);
+    internal IReadOnlyList<(string Path, bool IsSystem)> Dependencies => _dependencies;
+
+    /// <summary>Record the disk file <paramref name="path"/> as a prerequisite of the unit.
+    /// A file already recorded stays where it is, and is no system header once any
+    /// directive names it as something else.</summary>
+    private void AddDependency(string key, string path, bool isSystem)
+    {
+        if (_dependencyAt.TryGetValue(key, out var at))
+        {
+            if (!isSystem) { _dependencies[at] = (_dependencies[at].Path, false); }
+            return;
+        }
+        _dependencyAt[key] = _dependencies.Count;
+        _dependencies.Add((path, isSystem));
+    }
 
     // Symbol ids resolved once for the predefined identifiers (`__FILE__`
     // synthesizes a STRING token, `__LINE__` a NUM token) and for the `#if`
@@ -274,10 +289,7 @@ internal sealed class CPreprocessor : C.IPreprocessor
         // first-seen order, BEFORE the pragma-once / include-guard
         // short-circuits below, so a header that's pulled in many times is
         // still listed.
-        if (_includeSeen.Add(file.Key) && file.Path is { } diskPath)
-        {
-            _includedHeaders.Add((diskPath, isSystem));
-        }
+        if (file.Path is { } diskPath) { AddDependency(file.Key, diskPath, isSystem); }
         if (_pragmaOnceFiles.Contains(file.Key))
         {
             // Already processed via `#pragma once` — drop the include body.
@@ -369,6 +381,11 @@ internal sealed class CPreprocessor : C.IPreprocessor
             _diag.WriteLine($"dotcc: #embed '{name}' not found (searched -I dirs and the source directory)");
             return Array.Empty<Item>();
         }
+        // A prerequisite whatever it holds: an empty file, or limit(0), still changes
+        // what the unit compiles to once the file does. #embed searches the program's
+        // directories only, so no such file is a system header.
+        var fullPath = System.IO.Path.GetFullPath(path);
+        AddDependency(fullPath, fullPath, isSystem: false);
         byte[] bytes;
         try { bytes = System.IO.File.ReadAllBytes(path); }
         catch (Exception ex)

@@ -173,6 +173,70 @@ public sealed class EmbedTests
         emit.ShouldContain("new byte[]{ 222, 173 }");
     }
 
+    // ---- -E prints the bytes, found as the compile finds them --------------
+
+    /// <summary>The <c>-E</c> output of <paramref name="mainC"/> with <c>blob.bin</c> beside
+    /// it, or with <paramref name="inIncludeDir"/> only in a <c>-I</c> directory.</summary>
+    private static string Preprocess(string mainC, byte[] blob, bool inIncludeDir = false)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"dotcc-embed-{Guid.NewGuid():N}");
+        var inc = Path.Combine(dir, "inc");
+        Directory.CreateDirectory(inc);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(inIncludeDir ? inc : dir, "blob.bin"), blob);
+            var mainPath = Path.Combine(dir, "main.c");
+            File.WriteAllText(mainPath, mainC);
+            var output = new StringWriter();
+            Compiler.Preprocess(new[] { mainPath }, output, includeDirs: inIncludeDir ? new[] { inc } : null);
+            return output.ToString();
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch { /* best-effort */ } }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void preprocess_only_prints_the_embedded_bytes(bool inIncludeDir)
+    {
+        var output = Preprocess("""
+            int d[] = {
+            #embed "blob.bin"
+            };
+            """, new byte[] { 222, 0, 7 }, inIncludeDir);
+        // The bytes and nothing else between the braces: no hash of them.
+        output.ShouldContain("int d [ ] = { 222, 0, 7 } ;");
+    }
+
+    [Fact]
+    public void preprocess_only_honors_limit_and_if_empty()
+    {
+        var output = Preprocess("""
+            int d[] = {
+            #embed "blob.bin" limit(2)
+            ,
+            #embed "blob.bin" limit(0) if_empty(99)
+            };
+            """, new byte[] { 222, 173, 190 });
+        output.ShouldContain("{ 222, 173 , 99 }");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void preprocess_only_answers_has_embed_as_the_compile_does(bool inIncludeDir)
+    {
+        var output = Preprocess("""
+            #if __has_embed("blob.bin")
+            int found;
+            #else
+            int missing;
+            #endif
+            """, new byte[] { 1 }, inIncludeDir);
+        output.ShouldContain("found");
+        output.ShouldNotContain("missing");
+    }
+
     // ---- dialect gate: #embed is C23 --------------------------------------
 
     [Fact]
