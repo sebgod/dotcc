@@ -738,7 +738,13 @@ internal sealed partial class IrBuilder
         {
             throw new IrUnsupportedException("an array compound literal with an open bound over array rows");
         }
-        var elems = BuildArrayElems(elem, dims, ParseInitList(initListItem));
+        var items = ParseInitList(initListItem);
+        // `(char[]){"abc"}` holds the string's characters, as a declared array does (C11 6.7.9p14, GH #392).
+        if (items is [InitVal { Value: var sole }] && StringArrayElems(arr, sole) is { Elems: { } chars } text)
+        {
+            return new StackArray(text.Elem, chars) { Type = text.Type };
+        }
+        var elems = BuildArrayElems(elem, dims, items);
         return new StackArray(elem, elems) { Type = new CType.Array(elem, elems.Count) };
     }
 

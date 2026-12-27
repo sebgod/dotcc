@@ -47,4 +47,53 @@ public sealed class UnnamedObjectTests
     [Fact]
     public void At_file_scope_it_lives_as_long_as_the_program()
         => Emit("", "struct s *g = &(struct s){ 5 };").ShouldContain("s* g = &Libc.GlobalArrayFrom<s>(new s[]{ new s { i = 5 } })[0];");
+
+    public static TheoryData<string, string, string> Strings => new()
+    {
+        // at file scope, in a function: an open, a larger and an exact extent
+        { "", "p = (char[]){\"abc\"};", "p = (char[]){97, 98, 99, 0};" },
+        { "", "p = (char[8]){\"abc\"};", "p = (char[8]){97, 98, 99, 0};" },
+        { "", "p = (char[3]){\"abc\"};", "p = (char[3]){97, 98, 99};" },
+        // parentheses, a trailing comma, a qualified and an unsigned element, wide characters
+        { "", "p = (char[]){(\"abc\")};", "p = (char[]){97, 98, 99, 0};" },
+        { "", "p = (char[]){\"abc\",};", "p = (char[]){97, 98, 99, 0};" },
+        { "", "const char *q = (const char[]){\"abc\"}; (void)q;", "const char *q = (const char[]){97, 98, 99, 0}; (void)q;" },
+        { "", "unsigned char *q = (unsigned char[]){\"\\xff\"}; (void)q;", "unsigned char *q = (unsigned char[]){255, 0}; (void)q;" },
+        { "", "wchar_t *q = (wchar_t[]){L\"ab\"}; (void)q;", "wchar_t *q = (wchar_t[]){97, 98, 0}; (void)q;" },
+        // a call argument, a subscript, sizeof
+        { "", "n = puts((char[]){\"abc\"});", "n = puts((char[]){97, 98, 99, 0});" },
+        { "", "n = (char[]){\"abc\"}[1];", "n = (char[]){97, 98, 99, 0}[1];" },
+        { "", "n = sizeof (char[]){\"abc\"};", "n = sizeof (char[]){97, 98, 99, 0};" },
+        // file scope
+        { "char *g = (char[]){\"abc\"};", "p = g;", "char *g = (char[]){97, 98, 99, 0};" },
+    };
+
+    /// <summary>A string that initializes an array compound literal is its characters (GH #392): the program is the one the
+    /// same characters written out give, on both targets. A file-scope case names its written-out declaration third.</summary>
+    [Theory]
+    [MemberData(nameof(Strings))]
+    public void A_string_initializes_an_array_literal_with_its_characters(string fileScope, string statement, string writtenOut)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dotcc-unnamed-{Guid.NewGuid():N}.c");
+        var atFileScope = fileScope.Length > 0;
+        string Program(string global, string body) => $$"""
+            #include <stdio.h>
+            #include <wchar.h>
+            char *p;
+            {{global}}
+            void f(int n) { {{body}} }
+            int main(void) { f(0); return 0; }
+            """;
+        try
+        {
+            foreach (var emit in new Func<string>[] { () => Compiler.EmitCSharp(new[] { path }), () => Compiler.EmitWat(new[] { path }) })
+            {
+                File.WriteAllText(path, Program(fileScope, statement));
+                var fromString = emit();
+                File.WriteAllText(path, atFileScope ? Program(writtenOut, statement) : Program(fileScope, writtenOut));
+                fromString.ShouldBe(emit());
+            }
+        }
+        finally { File.Delete(path); }
+    }
 }
