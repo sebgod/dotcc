@@ -550,8 +550,9 @@ internal sealed partial class ZigLowering
             _unfoldedConstInits[sym2] = init;
         }
         // A const bound to a `comptime label: { … }` block (std.meta.stringToEnum's `const kvs = comptime build_kvs: { … };`,
-        // task #116) is comptime-known: its evaluated aggregate is what a later comptime use reads (`initComptime(kvs)`).
-        if (isConst && initExpr.Content is Zig.PreComptime { Arg1.Content: Zig.LabeledBlock or Zig.LabeledSwitch } && _ir.EvalComptimeValue(init) is { } blockValue)
+        // task #116) is comptime-known: its evaluated aggregate is what a later comptime use reads (`initComptime(kvs)`). A
+        // string is known as its text (above), not as the array that its literal is lowered to.
+        if (isConst && init is not LitStr && initExpr.Content is Zig.PreComptime { Arg1.Content: Zig.LabeledBlock or Zig.LabeledSwitch } && _ir.EvalComptimeValue(init) is { } blockValue)
         {
             _ir.ComptimeGlobals[sym2] = blockValue;
         }

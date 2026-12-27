@@ -133,11 +133,16 @@ internal sealed partial class ZigLowering
             {
                 CExpr inner;
                 using (EnterComptime()) { inner = LowerExpr(p.Arg1); }   // a call under `comptime` runs at compile time (task #92)
+                // A string literal, or a name of known text, is a pointer to static bytes, which `comptime` leaves as it is. Its
+                // value as an array would be a copy in the frame, which a pointer to it may outlive.
+                var isLiteral = IsStringLiteralValue(inner);
+                if (isLiteral && AsBytes(TryEvalComptime(p.Arg1)) is not null) { return inner; }
                 var fold = new ComptimeFold(inner) { Type = inner.Type };
                 // Evaluated NOW when it can be (the comptime engine's E2 lowers a pending callee on demand),
                 // so a position that needs the value during lowering has it; otherwise after the drain.
                 if (_ir.ResolveComptimeFold(inner) is { } now)
                 {
+                    if (isLiteral) { return inner; }
                     // A folded `a or b` is zig's `bool`, though the IR types the operator C's `int`.
                     if (now is LitBool) { return new ComptimeFold(inner) { Type = CType.Bool, Resolved = now }; }
                     fold.Resolved = now;

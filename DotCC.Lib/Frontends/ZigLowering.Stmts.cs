@@ -1034,7 +1034,9 @@ internal sealed partial class ZigLowering
             // (`self.cv_stack[self.cv_stack_len] = new_cv;` in std.crypto.blake3, task #154) is such a target too, and so is
             // the array a `*[N]T` names (`out.* = @as(*[digest_length]u8, @ptrCast(&d.h)).*;` in std.crypto.blake2's final,
             // task #184): a plain assignment there rebound the pointer PARAMETER, and the caller's array was never written.
-            if (target.Type.Unqualified is CType.Array { Count: not null } assignArr
+            // A variable that holds a string literal holds a pointer, whose text nothing can write, so it is stored to below.
+            var holdsLiteral = StringArrayType(target);
+            if (holdsLiteral is null && target.Type.Unqualified is CType.Array { Count: not null } assignArr
                 && target is VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref })
             {
                 if (rhsItem.Content is Zig.UndefinedLit) { return new Seq(new List<CStmt>()); }
@@ -1057,6 +1059,10 @@ internal sealed partial class ZigLowering
                     temp => FillFromArm(target, new VarRef(temp) { Type = temp.Type }, target.Type));
             }
             var value = LowerExprSink(rhsItem, target.Type);   // target type is the sink (`x = .member;`)
+            if (holdsLiteral is not null && (StringArrayType(value) is { } text ? !text.Equals(holdsLiteral) : value.Type.Unqualified is CType.Slice))
+            {
+                throw new CompileException($"zig: expected type '{PeerOperandType(target).Describe()}', found '{PeerOperandType(value).Describe()}'");
+            }
             // Storing a void value into void storage (`unit = {};`) moves no data; nor into void-as-data storage (the runtime
             // `Unit`), such as hash_map's `self.values()[idx] = value;` for a set (`V = void`, std.BufSet, task #198), where the
             // value is an erased `void` parameter.

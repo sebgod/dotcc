@@ -575,7 +575,7 @@ internal sealed partial class ZigLowering
                         // as a comptime string, the way an `inline for` capture over field names is.
                         if (IsByteSliceOrArray(valueParamType))
                         {
-                            if ((AsLitStr(argScope.TryEvalComptime(argItems[i]))
+                            if ((AsLitStr(argScope.TryEvalComptime(argItems[i], argItems[i].Content is Zig.PreComptime ? ComptimeTier.Lowering : ComptimeTier.Syntactic))
                                  ?? (argItems[i].Content is Zig.PreAddrOf { Arg1.Content: Zig.AnonStructInit byteList } ? argScope.TryComptimeByteList(byteList.Arg2) : null)) is not { } str)
                             {
                                 throw new IrUnsupportedException(

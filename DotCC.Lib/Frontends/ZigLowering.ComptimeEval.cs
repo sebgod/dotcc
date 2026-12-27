@@ -52,6 +52,9 @@ internal sealed partial class ZigLowering
         {
             case Zig.Grouped g:
                 return TryEvalComptime(g.Arg1, tier);
+            // `comptime e` is known wherever `e` is. What `e` alone does not show (a block, a call), its lowering does.
+            case Zig.PreComptime p:
+                return TryEvalComptime(p.Arg1, tier) ?? (tier == ComptimeTier.Lowering ? EvalByLowering(item) : null);
             case Zig.StrLit:
                 return LowerExpr(item) is LitStr lit ? FromExpr(lit) : null;
             case Zig.IntLit:
