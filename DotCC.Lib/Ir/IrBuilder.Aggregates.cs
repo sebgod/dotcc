@@ -699,7 +699,7 @@ internal sealed partial class IrBuilder
             return lit;
         }
         var items = ParseInitList(initListItem);
-        if (items is [InitVal one]) { return new Cast(type, one.Value) { Type = type }; }
+        if (items is [InitVal one]) { return new Cast(type, one.Value) { Type = type, FromLiteral = true }; }
         throw new IrUnsupportedException($"compound literal of non-aggregate type '{type.Describe()}' needs exactly one value");
     }
 

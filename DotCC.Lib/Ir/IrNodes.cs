@@ -149,6 +149,10 @@ public sealed record IndirectCall(CExpr Callee, IReadOnlyList<CExpr> Args,
 /// 2^N for a type of N bits (<see cref="CType.Prim.Wrap"/>), also where a wider type carries it.</summary>
 public sealed record Cast(CType Target, CExpr Operand) : CExpr
 {
+    /// <summary>Whether this is a C scalar compound literal (<c>(int){ 5 }</c>), which lowers to a cast and, unlike one,
+    /// may stand by itself in a static's initializer.</summary>
+    public bool FromLiteral { get; init; }
+
     /// <summary>Whether the value is known to be one of <see cref="Target"/>'s, so the conversion has nothing to cut off
     /// (zig's <c>@intCast</c>, or a sum that zig says does not overflow).</summary>
     public bool InRange { get; init; }
