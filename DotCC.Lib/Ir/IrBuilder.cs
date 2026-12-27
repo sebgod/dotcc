@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Item = global::LALR.CC.LexicalGrammar.Item;
 
 namespace DotCC.Ir;
@@ -2566,6 +2567,7 @@ internal sealed partial class IrBuilder
             if (d.Init is { } ii)
             {
                 slInit = BuildInitValue(sym.Type, ii);
+                CheckConstantStorage(slInit, SrcPos.From(ii));
                 CheckQualifierDiscard(slInit, sym.Type, SrcPos.From(ii), "initialization");
                 (slInit, flexible) = SplitFlexibleInit(slInit, SrcPos.From(ii));
             }
@@ -2575,6 +2577,55 @@ internal sealed partial class IrBuilder
         });
         return new DeclStmt(System.Array.Empty<LocalDecl>());
     }
+
+    /// <summary>A block-scope static's initializer is constant (C11 6.7.9p4), and a compound literal inside a function
+    /// has automatic storage (6.5.2.5p5): a value that uses that storage is refused with gcc's error (GH #475). At file
+    /// scope the literal's storage is static, so nothing is checked there.</summary>
+    private void CheckConstantStorage(CExpr value, SrcPos pos)
+    {
+        if (UsesLiteralStorage(value))
+        {
+            Diagnostics.Add(new Diagnostic(Severity.Error, "initializer element is not constant", pos, _file));
+        }
+    }
+
+    /// <summary>Whether the value <paramref name="e"/> depends on a compound literal's storage: the literal's address, an
+    /// array literal used as a pointer, or something read from a literal. A struct or scalar literal that is the value
+    /// itself does not, nor does an arm a constant condition does not choose.</summary>
+    private bool UsesLiteralStorage(CExpr e) => e switch
+    {
+        StackArray => true,
+        Paren p => UsesLiteralStorage(p.Inner),
+        // A scalar literal is a cast in the IR, so its value cannot be told from a cast's: both are looked through.
+        Cast c => UsesLiteralStorage(c.Operand),
+        Unary { Op: UnOp.AddrOf } u => IsInLiteral(u.Operand) || UsesLiteralStorage(u.Operand),
+        Unary u => UsesLiteralStorage(u.Operand),
+        Member or Index => IsInLiteral(e),
+        Binary { Op: BinOp.LogAnd } b when ConstEval(b.Left) == 0 => false,
+        Binary { Op: BinOp.LogOr } b when ConstEval(b.Left) is { } left && left != 0 => false,
+        Binary b => UsesLiteralStorage(b.Left) || UsesLiteralStorage(b.Right),
+        CondExpr c when ConstEval(c.Cond) is { } chosen => UsesLiteralStorage(chosen != 0 ? c.Then : c.Else),
+        CondExpr c => UsesLiteralStorage(c.Then) || UsesLiteralStorage(c.Else),
+        StructInit s => s.Members.Any(m => UsesLiteralStorage(m.Value)),
+        ArrayValue a => a.Elems.Any(UsesLiteralStorage),
+        _ => false,
+    };
+
+    /// <summary>Whether the object <paramref name="e"/> designates lies in a compound literal's storage: the literal, or a
+    /// member or element of it, also through its address.</summary>
+    private bool IsInLiteral(CExpr e) => e switch
+    {
+        // Only a scalar literal is a cast that can be designated: `&(int){5}`.
+        StructInit or StackArray or DefaultLit or Cast => true,
+        Paren p => IsInLiteral(p.Inner),
+        Member { Arrow: false } m => IsInLiteral(m.Base),
+        Member m => UsesLiteralStorage(m.Base),
+        // An array is subscripted where it stands; a pointer's value says where its elements are.
+        Index { Base: var b } when b.Type.Unqualified is CType.Array => IsInLiteral(b),
+        Index i => UsesLiteralStorage(i.Base),
+        Unary { Op: UnOp.Deref } u => UsesLiteralStorage(u.Operand),
+        _ => false,
+    };
 
     /// <summary>A <c>for</c> loop's initial declaration (C99 6.8.5p3).</summary>
     private CStmt BuildForInitDecl(Item declItem)
