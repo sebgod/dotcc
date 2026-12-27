@@ -340,6 +340,7 @@ internal sealed partial class ZigLowering
         {
             return LowerControlFlowFallback(cfLhs, cfCatch, cfCap, cfArm, payload =>
             {
+                if (UnionPlace(declared) is { } boundPlace) { payload = CoerceToUnionPlace(payload, boundPlace); }
                 var ptype = declared ?? payload.Type ?? CType.Int;
                 var psym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = ptype });
                 // A `const` bound to a compile-time-known payload is itself comptime-known (`const chunk_len =
@@ -367,11 +368,12 @@ internal sealed partial class ZigLowering
             string? capName = initExpr.Content is Zig.CatchCapture cc ? Tok(cc.Arg3) : null;
             var unionIt = initExpr.Content switch { Zig.CatchOp co => co.Arg0, Zig.CatchCapture c2 => c2.Arg0, _ => initExpr };
             var fbIt = initExpr.Content switch { Zig.CatchOp co => co.Arg2, Zig.CatchCapture c2 => c2.Arg5, _ => initExpr };
-            var (pre, value) = LowerCatchValue(unionIt, capName, fbIt);
+            var (pre, value) = LowerCatchValue(unionIt, capName, fbIt, UnionPlace(declared));
             // Capture always lowers structurally; a no-capture catch only when it hoisted (i.e. the
             // fallback was side-effecting). A simple no-capture catch (empty pre) falls through.
             if (capName is not null || pre.Count > 0)
             {
+                if (UnionPlace(declared) is { } caughtPlace) { value = CoerceToUnionPlace(value, caughtPlace); }
                 var ctype = declared ?? value.Type ?? CType.Int;
                 var csym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = ctype });
                 pre.Add(new DeclStmt(new List<LocalDecl> { new(csym, value) }));

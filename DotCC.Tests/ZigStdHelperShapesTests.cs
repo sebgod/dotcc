@@ -156,7 +156,7 @@ public sealed class ZigStdHelperShapesTests
     public void Dupe_and_an_empty_array_at_an_error_union_slice_return()
     {
         var cs = EmitZig(Program);
-        cs.ShouldContain("return ErrUnion<Slice<byte>>.Ok((Cond.B(z) ? ErrUnion.Try(ZigAlloc.Dupe<byte>(a, new ConstSlice<byte>(root__anon0, 1UL), 1)) : new Slice<byte>(null, 0UL)));");
+        cs.ShouldContain("return (Cond.B(z) ? ErrUnion<Slice<byte>>.Ok(ErrUnion.Try(ZigAlloc.Dupe<byte>(a, new ConstSlice<byte>(root__anon0, 1UL), 1))) : ErrUnion<Slice<byte>>.Ok(new Slice<byte>(null, 0UL)));");
     }
 
     [Fact]
