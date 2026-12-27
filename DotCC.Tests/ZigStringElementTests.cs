@@ -76,6 +76,13 @@ public sealed class ZigStringElementTests
     }
 
     [Fact]
+    public void The_address_of_an_element_is_not_the_address_of_a_copy()
+    {
+        var cs = EmitZig("pub fn main() u8 { const p = &\"abc\"[1]; return p.*; }\n");
+        cs.ShouldNotContain("(byte)98");
+    }
+
+    [Fact]
     public void The_wat_target_still_takes_an_index_into_a_concatenation()
         => Compile("pub fn main() u8 { return (\"ab\" ++ \"c\")[2]; }\n", paths => Compiler.EmitWat(paths))
             .ShouldContain("i32.const 99");

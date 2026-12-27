@@ -93,6 +93,10 @@ internal sealed partial class ZigLowering
                 // `&vtable` of a container's or a module's const (`.inner = .{ .vtable = &vtable }`): zig gives the const
                 // static storage, so every `&` is one lasting address, never a copy on the current frame.
                 if (TryStaticConst(p.Arg1) is { } constant) { return AddressOfStatic(constant); }
+                // `&s[1]` wants the element's place, never its folded value (GH #434).
+                var placeItem = p.Arg1;
+                while (placeItem.Content is Zig.Grouped grouped) { placeItem = grouped.Arg1; }
+                _addressedElements.Add(placeItem);
                 // `&[_]u8{ 1, 2 }` / `&S{ .x = 1 }`: a comptime-known literal, or a const local holding one, is there too, and so
                 // is a part of one (`&arr[1]`, `&s.y`).
                 var operand = LowerConstPlace(p.Arg1) ?? PlaceInStaticStorage(LowerExpr(p.Arg1));

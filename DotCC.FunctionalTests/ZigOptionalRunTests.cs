@@ -21,7 +21,7 @@ namespace DotCC.FunctionalTests;
 /// </summary>
 public class ZigOptionalRunTests
 {
-    private static (string stdout, int exit) Run(string source, bool onThisThread = false)
+    private static (string stdout, string stderr, int exit) Run(string source, bool onThisThread = false)
     {
         var path = Path.Combine(Path.GetTempPath(), $"dotcc-zigopt-{Guid.NewGuid():N}.zig");
         File.WriteAllText(path, source);
@@ -35,7 +35,7 @@ public class ZigOptionalRunTests
                 cs.ShouldContain("__dotccThread.Start();");
                 cs = cs.Replace("__dotccThread.Start();", "__DotCcEntry();").Replace("__dotccThread.Join();", "");
             }
-            return FixtureRunner.CompileAndRunCapturingExit(cs, Array.Empty<string>());
+            return FixtureRunner.CompileAndRunCapturingStreams(cs, Array.Empty<string>());
         }
         finally { File.Delete(path); }
     }
@@ -74,10 +74,13 @@ public class ZigOptionalRunTests
 
     [Theory]
     [MemberData(nameof(ZigStringElementPrograms.All), MemberType = typeof(ZigStringElementPrograms))]
-    public void An_element_of_a_known_string_is_a_u8_wherever_it_is_used(string name, string source, int exit)
+    public void An_element_of_a_known_string_is_a_u8_wherever_it_is_used(string name, string source, int exit, string output)
     {
         name.ShouldNotBeNullOrEmpty();
-        Run(source).exit.ShouldBe(exit);
+        var run = Run(source);
+        run.exit.ShouldBe(exit);
+        // `std.debug.print` writes to stderr.
+        run.stderr.ReplaceLineEndings("\n").TrimEnd('\n').ShouldBe(output);
     }
 
     // Not an oracle row: `**` is in zig 0.16.0, but later versions of zig have removed it.
