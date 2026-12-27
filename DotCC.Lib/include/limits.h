@@ -7,10 +7,9 @@
 
    dotcc maps `long` unconditionally to 64-bit C# `long` (LP64 model),
    so LONG_MIN/MAX have the width of LLONG_MIN/MAX. That's the same
-   shape as Linux
-   glibc; MSVC-Windows's `long` is 32-bit, so user code that depends
-   on `LONG_MAX == 2147483647` will behave differently on dotcc. This
-   is a documented choice — see CLAUDE.md "long" notes. */
+   shape as Linux glibc; MSVC-Windows's `long` is 32-bit, so user code
+   that depends on `LONG_MAX == 2147483647` will behave differently on
+   dotcc. This is a documented choice — see CLAUDE.md "long" notes. */
 
 /* `char` width — bits per char. The C standard mandates ≥ 8; we
    emit `char` as C# `byte` so it's exactly 8. */

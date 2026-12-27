@@ -446,6 +446,22 @@ internal static class EmitHelpers
 
     // ---- hexadecimal floating constants ---------------------------------
 
+    /// <summary>Reject a suffix C does not have on the integer constant <paramref name="raw"/>,
+    /// whose suffix starts at <paramref name="start"/>. C11 6.4.4.1 allows one <c>u</c> or
+    /// <c>U</c>, one of <c>l</c>, <c>L</c>, <c>ll</c> or <c>LL</c>, or both in either order; so
+    /// <c>1lL</c>, <c>1LLL</c> and <c>1uu</c> are errors.</summary>
+    internal static void RequireIntSuffix(string raw, int start)
+    {
+        var suffix = raw[start..];
+        var rest = suffix;
+        if (rest.StartsWith('u') || rest.StartsWith('U')) { rest = rest[1..]; }
+        else if (rest.EndsWith('u') || rest.EndsWith('U')) { rest = rest[..^1]; }
+        if (rest is not ("" or "l" or "L" or "ll" or "LL"))
+        {
+            throw new CompileException($"invalid suffix '{suffix}' on integer constant '{raw}'");
+        }
+    }
+
     /// <summary>The value of the C integer constant <paramref name="raw"/> (C11 6.4.4.1):
     /// decimal, hex (<c>0x</c>), octal (a leading <c>0</c>) or binary (C23 <c>0b</c>), with
     /// digit separators and a <c>u</c>/<c>l</c> suffix. False when it is not one, or when it
@@ -455,6 +471,7 @@ internal static class EmitHelpers
         value = 0;
         var end = raw.Length;
         while (end > 0 && raw[end - 1] is 'u' or 'U' or 'l' or 'L') { end--; }
+        RequireIntSuffix(raw, end);
         var digits = raw[..end].Replace("'", "");
         if (digits.Length == 0) { return false; }
         var inv = System.Globalization.CultureInfo.InvariantCulture;

@@ -23,11 +23,20 @@ public sealed class IntLiteralTypingTests
 {
     /// <summary>Emit a program whose <c>main</c> declares a local initialised by the
     /// literal, so the literal surfaces (with its type suffix) in the C# output.</summary>
-    private static string EmitInit(string cType, string literal)
+    private static string EmitInit(string cType, string literal) =>
+        EmitSource($"int main(void){{ {cType} x = {literal}; return 0; }}");
+
+    /// <summary>Emit <paramref name="source"/>, under <c>-std=c90 -pedantic-errors</c> when asked.</summary>
+    private static string EmitSource(string source, bool pedanticC90 = false)
     {
         var path = Path.Combine(Path.GetTempPath(), $"dotcc-lit-{System.Guid.NewGuid():N}.c");
-        File.WriteAllText(path, $"int main(void){{ {cType} x = {literal}; return 0; }}");
-        try { return Compiler.EmitCSharp(new[] { path }); }
+        File.WriteAllText(path, source);
+        try
+        {
+            return pedanticC90
+                ? Compiler.EmitCSharp(new[] { path }, dialect: CDialect.Parse("c90"), warnings: WarningFlags.Default | WarningFlags.PedanticErrors)
+                : Compiler.EmitCSharp(new[] { path });
+        }
         finally { File.Delete(path); }
     }
 
@@ -99,5 +108,52 @@ public sealed class IntLiteralTypingTests
     {
         EmitInit("int", $"_Generic({constant}, int: 1, unsigned: 2, long: 3, unsigned long: 4, long long: 5, unsigned long long: 6)")
             .ShouldContain($"int x = {expected};");
+    }
+
+    [Theory]
+    [InlineData("1lL")]
+    [InlineData("1Ll")]
+    [InlineData("1LLL")]
+    [InlineData("1uu")]
+    [InlineData("1lul")]
+    [InlineData("0x1ulu")]
+    public void a_suffix_c_does_not_have_is_rejected(string constant)
+    {
+        Should.Throw<CompileException>(() => EmitInit("int", constant))
+            .Message.ShouldContain("invalid suffix");
+    }
+
+    [Fact]
+    public void a_suffix_c_does_not_have_is_rejected_in_an_if_condition()
+    {
+        Should.Throw<CompileException>(() => EmitSource("#if 1lL\n#endif\nint main(void){ return 0; }"))
+            .Message.ShouldContain("invalid suffix");
+    }
+
+    [Theory]
+    [InlineData("1u")]
+    [InlineData("1l")]
+    [InlineData("1uL")]
+    [InlineData("1Lu")]
+    [InlineData("1uLL")]
+    [InlineData("1llU")]
+    public void every_suffix_c_has_is_accepted(string constant)
+    {
+        EmitSource($"#if {constant}\n#endif\nint main(void){{ return (int){constant}; }}").ShouldContain("return");
+    }
+
+    [Theory]
+    [InlineData("1LL")]
+    [InlineData("0x1ull")]
+    public void an_ll_constant_is_gated_as_c99_under_pedantic(string constant)
+    {
+        Should.Throw<CompileException>(() => EmitSource($"int main(void){{ return (int){constant}; }}", pedanticC90: true))
+            .Message.ShouldContain("long long");
+    }
+
+    [Fact]
+    public void an_l_constant_is_not_gated_under_c90_pedantic()
+    {
+        EmitSource("int main(void){ return (int)1UL; }", pedanticC90: true).ShouldContain("return");
     }
 }
