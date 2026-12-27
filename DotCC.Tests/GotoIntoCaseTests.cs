@@ -129,6 +129,23 @@ public sealed class GotoIntoCaseTests
     }
 
     [Fact]
+    public void A_goto_reaches_the_second_of_two_labels_inside_braces()
+    {
+        var method = Emitted("""
+            static int f(int a, int b) {
+                int r = 0;
+                switch (a) {
+                case 1: goto hit;
+                case 2: { r = 2; x: hit: r += 10; if (b-- == 5) goto x; break; }
+                }
+                return r;
+            }
+            """);
+        method.ShouldContain("hit:");
+        method.ShouldContain("x:");
+    }
+
+    [Fact]
     public void A_goto_under_setjmp_reaches_a_braced_label_of_another_case()
     {
         var emitted = Emit("""
