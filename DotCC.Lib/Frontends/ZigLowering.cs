@@ -2303,6 +2303,7 @@ internal sealed partial class ZigLowering
             Name = "__ctblk" + _comptimeBlockStatics.Count, Kind = SymKind.Var, Type = type, Storage = Storage.Static, IsGlobal = true,
         });
         _ir.Globals.Add(new GlobalVar(sym, init));
+        _zigConstBindings.Add(sym);
         _comptimeBlockStatics[key] = sym;
         return new VarRef(sym) { Type = type, IsLValue = true };
     }
