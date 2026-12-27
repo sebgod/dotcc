@@ -241,8 +241,8 @@ internal sealed class CPreprocessor : C.IPreprocessor
     /// <summary>
     /// Set the active translation unit: its name as <c>__FILE__</c> reports it,
     /// its identity for <c>#pragma once</c>, and its directory, where a quoted
-    /// <c>#include</c> looks first. Called by <see cref="Compiler.EmitCSharp"/> /
-    /// <see cref="Compiler.Preprocess"/> at the start of each translation unit.
+    /// <c>#include</c> looks first. Called by <see cref="PreprocessorSetup.ForUnit"/>,
+    /// which makes the preprocessor of every translation unit.
     /// <c>#include</c>'s recursive drive overwrites these around the nested
     /// processing (then restores).
     /// </summary>

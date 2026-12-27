@@ -166,6 +166,43 @@ public sealed class DependencyFileTests
     }
 
     [Fact]
+    public void embedded_file_beside_the_source_is_listed_under_md()
+    {
+        WithTempDir(dir =>
+        {
+            var blob = Path.Combine(dir, "blob.bin");
+            File.WriteAllBytes(blob, new byte[] { 1 });
+            var src = Path.Combine(dir, "main.c");
+            File.WriteAllText(src, "int a[] = {\n#embed \"blob.bin\"\n};\nint main() { return 0; }\n");
+
+            var rule = Compiler.EmitDependencyRule(src, new[] { "main.cs" }, includeSystemHeaders: true);
+
+            Occurrences(rule, Slashes(blob)).ShouldBe(1);
+        });
+    }
+
+    [Theory]
+    [InlineData("<both.h>", "\"both.h\"")]
+    [InlineData("\"both.h\"", "<both.h>")]
+    public void header_named_both_ways_is_listed_once_under_mmd(string first, string second)
+    {
+        WithTempDir(dir =>
+        {
+            var incDir = Path.Combine(dir, "include");
+            Directory.CreateDirectory(incDir);
+            var header = Path.Combine(incDir, "both.h");
+            File.WriteAllText(header, "int both(void);\n");
+            var src = Path.Combine(dir, "main.c");
+            File.WriteAllText(src, $"#include {first}\n#include {second}\nint main() {{ return 0; }}\n");
+
+            var rule = Compiler.EmitDependencyRule(
+                src, new[] { "main.cs" }, includeSystemHeaders: false, includeDirs: new[] { incDir });
+
+            Occurrences(rule, Slashes(header)).ShouldBe(1);
+        });
+    }
+
+    [Fact]
     public void has_embed_takes_the_compile_branch_and_lists_nothing()
     {
         WithTempDir(dir =>
