@@ -17,12 +17,7 @@ internal sealed partial class ZigLowering
     {
         // `return {};` — the void value is what a bare `return;` returns: nothing to spell in C#
         // (`default(void)` is not an expression). In a `!void` function it is the success value.
-        if (valueItem.Content is Zig.VoidValue)
-        {
-            return _currentFnRet is CType.ErrorUnion voidEu
-                ? new Return(new ErrUnionOk(null) { Type = voidEu })
-                : new Return(null);
-        }
+        if (valueItem.Content is Zig.VoidValue) { return LowerReturnVoid(); }
         // `return unmanaged.replaceRangeAssumeCapacity(…);` in a `void` function (std.array_list): zig returns
         // the void call's (void) value; C# forbids a value on a void return, so the call is a statement first.
         if (_currentFnRet?.Unqualified is CType.VoidType)
@@ -36,33 +31,24 @@ internal sealed partial class ZigLowering
         {
             return new Seq(new List<CStmt> { new ExprStmt(LowerExpr(valueItem)), new Return(new ErrUnionOk(null) { Type = voidUnion }) });
         }
+        // Parentheses change nothing about what is returned, so the forms below see through them.
+        if (_currentFnRet is CType.ErrorUnion)
+        {
+            while (valueItem.Content is Zig.Grouped grouped) { valueItem = grouped.Arg1; }
+        }
         // `return blk: { … break :blk v; };` — a labeled value-block return (Milestone L, part 2).
-        // Temp-fill against the function's return type, then `return` the result temp. (In an error-
-        // union function the wrapping below would need to apply to the temp — deferred with a clear
-        // error rather than silently returning an unwrapped value.)
+        // Temp-fill against the function's return type, then `return` the result temp. In an error-
+        // union function the temp has the union type, so it is returned as a union value is (GH #433).
         if (IsLabeledValue(valueItem))
         {
-            if (_currentFnRet is CType.ErrorUnion)
-            {
-                throw new IrUnsupportedException(
-                    "a labeled value-block `return blk: {…}` in an error-union (`!T`) function is not supported yet");
-            }
-            return LowerLabeledValue(valueItem, _currentFnRet,
-                temp => new Return(new VarRef(temp) { Type = temp.Type }));
+            return LowerLabeledValue(valueItem, _currentFnRet, ReturnTemp);
         }
         // `return switch (y) { … blk: {…} };` / `return if (c) blk:{…} else …;` — a value-position
         // if/switch with a statement-producing branch (Milestone Y, part 1): temp-fill against the
-        // return type, then `return` the temp. An error-union `!T` function is deferred (like the
-        // labeled-block return above — the ErrUnion wrapping would need to apply to the temp).
+        // return type, then `return` the temp.
         if (IsValueControlFlowStmt(valueItem))
         {
-            if (_currentFnRet is CType.ErrorUnion)
-            {
-                throw new IrUnsupportedException(
-                    "a value-position `if`/`switch` with a block branch in an error-union (`!T`) function `return` is not supported yet");
-            }
-            return LowerValueControlFlowStmt(valueItem, _currentFnRet,
-                temp => new Return(new VarRef(temp) { Type = temp.Type }));
+            return LowerValueControlFlowStmt(valueItem, _currentFnRet, ReturnTemp);
         }
         if (_currentFnRet is CType.ErrorUnion eu)
         {
@@ -75,54 +61,13 @@ internal sealed partial class ZigLowering
             if (errName is not null)
             {
                 CheckReturnedErrorInSet(errName);
-                // With an `errdefer` in this function, the error must propagate via a thrown
-                // ZigErrorReturn so it passes through the errdefer catch(es) on the stack (a C#
-                // catch can't observe a direct return); the `!T` boundary catch converts it back
-                // to an Err. Without an errdefer, keep the direct, exception-free Err return.
                 var code = ErrorCode(errName);
                 var codeLit = new LitInt(code.ToString(CultureInfo.InvariantCulture), code) { Type = CType.ErrorSet };
-                if (_currentFnHasErrdefer) { return new ZigErrorThrow(codeLit); }
-                return new Return(new ErrUnionErr(codeLit) { Type = eu });
+                return ReturnErrorUnion(new ErrUnionErr(codeLit) { Type = eu }, eu);
             }
-            // A result-located literal (`return .{ .named = arg_name };` in std.fmt.Parser.specifier, a `!Specifier`)
-            // takes the payload type; anything else keeps its own (a call may return the error union itself).
-            // So does a result-location cast builtin (`return @intCast(total % 251);` in a `!u8` main).
-            var v = valueItem.Content is Zig.AnonStructInit or Zig.AnonStructInitEmpty or Zig.EnumLit
-                        or Zig.PreAddrOf { Arg1.Content: Zig.AnonStructInit or Zig.AnonStructInitEmpty }
-                    || valueItem.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var castTok }
-                       && Tok(castTok) is "@intCast" or "@truncate" or "@ptrCast" or "@bitCast" or "@floatCast"
-                          or "@intFromFloat" or "@floatFromInt" or "@enumFromInt" or "@alignCast"
-                    // A value `if` at a slice payload (std.mem.join's `return if (zero) try allocator.dupe(…) else
-                    // &[0]u8{};`): each arm coerces to the slice.
-                    || valueItem.Content is Zig.IfElseExpr { Arg4: null, Arg7: null } && eu.Payload.Unqualified is CType.Slice
-                    // A comptime-bounded slice at an array-pointer payload (std.Io.Reader.takeArray's `return (try
-                    // r.take(n))[0..n];` for a `*[n]u8`, task #202): the slice's own pointer.
-                    || valueItem.Content is Zig.SliceRange && eu.Payload.Unqualified is CType.Pointer
-                ? LowerExprSink(valueItem, eu.Payload)
-                : LowerExpr(valueItem);
-            RejectIntegerNarrowing(valueItem, eu, v);
-            if (UnifyErrUnionArms(v, eu) is { } unified) { v = unified; }
-            if (v.Type.Unqualified is CType.ErrorUnion) { return new Return(v); }
-            // A slice deref'd to its array lowers as the slice, whose elements start at its data pointer.
-            if (eu.Payload.Unqualified is CType.Array && v.Type.Unqualified is CType.Slice arraySlice)
-            {
-                v = new Member(v, "Ptr", false) { Type = new CType.Pointer(arraySlice.Element) };
-            }
-            // An array (`return &[0]u8{};`) at a slice payload is that slice.
-            if (eu.Payload.Unqualified is CType.Slice okSlice && (v.Type.Unqualified is CType.Array || PointedArray(v) is ({ }, _)))
-            {
-                v = CoerceToSlice(v, okSlice);
-            }
-            // `return e;` where `e` is an error VALUE (a `catch |e|` / `else => |e|` capture) — an ERROR
-            // return of that runtime code, not a success wrapping it as the payload. (Unless the payload
-            // type IS an error set — `!anyerror`, where returning one as a value is a success; zig types
-            // that the same way: an error value coerces to the error half only when it isn't the payload.)
-            if (v.Type.Unqualified is CType.ErrorSetType && eu.Payload.Unqualified is not CType.ErrorSetType)
-            {
-                if (_currentFnHasErrdefer) { return new ZigErrorThrow(v); }
-                return new Return(new ErrUnionErr(v) { Type = eu });
-            }
-            return new Return(new ErrUnionOk(v) { Type = eu });
+            // Every other value takes the union as its result type (GH #433), as at any other error-union place: an
+            // error value is the failure, a plain one the success, a union passes, arm by arm.
+            return ReturnErrorUnion(LowerExprSink(valueItem, eu), eu);
         }
         // An array-by-value return (the Milestone K cut, made sound). A `[N]T`-returning function
         // emits a `T*` signature, but `return t;` of a stackalloc array local would hand back a
@@ -145,13 +90,49 @@ internal sealed partial class ZigLowering
         // a struct/enum-returning function.
         return new Return(LowerExprSink(valueItem, _currentFnRet));
     }
-    /// <summary>Lower <c>return;</c>. In a <c>!void</c> function it is a success error union
-    /// with no payload (<c>ErrUnion&lt;Unit&gt;.Ok(default)</c>); otherwise a plain
-    /// <c>return;</c>.</summary>
-    private CStmt LowerReturnVoid() =>
-        _currentFnRet is CType.ErrorUnion eu
-            ? new Return(new ErrUnionOk(null) { Type = eu })
-            : new Return(null);
+    /// <summary>Return the result temp of a value-position block, <c>if</c>, <c>switch</c> or loop, which was filled at the
+    /// function's return type.</summary>
+    private CStmt ReturnTemp(Symbol temp)
+    {
+        var value = new VarRef(temp) { Type = temp.Type };
+        return _currentFnRet is CType.ErrorUnion eu ? ReturnErrorUnion(value, eu) : new Return(value);
+    }
+
+    /// <summary>Return <paramref name="value"/>, already of the union type, from an error-union function. An error must
+    /// pass the function's <c>errdefer</c>s, which are C# catches of a thrown <c>ZigErrorReturn</c> and cannot see a
+    /// direct return. So in a function with one, a returned error throws, and a value that may be an error goes through
+    /// <c>try</c>, its payload returned as the success. A known success, and every function without an <c>errdefer</c>,
+    /// keeps the direct, exception-free return.</summary>
+    private CStmt ReturnErrorUnion(CExpr value, CType.ErrorUnion eu)
+    {
+        if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
+        if (!_currentFnHasErrdefer || IsKnownSuccess(value)) { return new Return(value); }
+        if (value is ErrUnionErr failure) { return new ZigErrorThrow(failure.Code); }
+        var tried = LowerTry(value);
+        return eu.Payload.Unqualified is CType.VoidType
+            ? new Seq(new List<CStmt> { new ExprStmt(tried), new Return(new ErrUnionOk(null) { Type = eu }) })
+            : new Return(new ErrUnionOk(tried) { Type = eu });
+    }
+
+    /// <summary>Whether an error-union expression is a success on every path.</summary>
+    private static bool IsKnownSuccess(CExpr value) => Unparen(value) switch
+    {
+        ErrUnionOk => true,
+        CommaOp comma => IsKnownSuccess(comma.Items[^1]),
+        CondExpr c => IsKnownSuccess(c.Then) && IsKnownSuccess(c.Else),
+        SwitchExpr s => s.Arms.All(arm => IsKnownSuccess(arm.Value)),
+        var leaf => IsUnreachableCallExpr(leaf),
+    };
+
+    /// <summary>Lower <c>return;</c> and <c>return {};</c>. In a <c>!void</c> function it is a success error union
+    /// with no payload (<c>ErrUnion&lt;Unit&gt;.Ok(default)</c>), which a <c>?E!void</c> one returns in its optional;
+    /// otherwise a plain <c>return;</c>. A union of another payload has no such success, and zig refuses it.</summary>
+    private CStmt LowerReturnVoid()
+    {
+        if (UnionPlace(_currentFnRet) is not { } place || ErrorUnionSink(place) is not { } eu) { return new Return(null); }
+        if (eu.Payload.Unqualified is not CType.VoidType) { throw PayloadMismatch(eu.Payload, CType.Void); }
+        return new Return(CoerceToUnionPlace(new ErrUnionOk(null) { Type = eu }, place));
+    }
     /// <summary>Lower a <c>catch</c> fallback's VALUE at a statement-context position (a
     /// <c>const</c>/<c>var</c> initializer), returning the pre-statements that must run first plus
     /// the value expression. Three shapes:
@@ -166,8 +147,10 @@ internal sealed partial class ZigLowering
     /// <c>b</c>.</item>
     /// </list>
     /// The left operand must be an error union; the lazy ternary keeps Zig's evaluate-fallback-only-
-    /// on-error semantics where the eager helper can't.</summary>
-    private (List<CStmt> Pre, CExpr Value) LowerCatchValue(Item unionItem, string? capName, Item fallbackItem)
+    /// on-error semantics where the eager helper can't. <paramref name="place"/> is the type of the place the value lands
+    /// at, when that takes an error union (<see cref="UnionPlace"/>, GH #433): the fallback is lowered at it, whatever the
+    /// caught payload is, and the value has that type unless the fallback is a plain success of the caught payload's.</summary>
+    private (List<CStmt> Pre, CExpr Value) LowerCatchValue(Item unionItem, string? capName, Item fallbackItem, CType? place)
     {
         var union = LowerExpr(unionItem);
         // A `comptime_int` has no runtime form, so a union carrying one (std.crypto.sha2's `pub const digest_length =
@@ -199,9 +182,24 @@ internal sealed partial class ZigLowering
         // The fallback is result-located at the payload type: `bufPrint(…) catch "ERR"` coerces the string literal to the
         // slice the payload is (it had been left a `byte*` beside a `Slice<byte>`, CS0029).
         // It runs only on error, so what it hoists stays with it (task #203).
+        // A fallback that yields an error makes the whole `catch` an error union (GH #433).
+        var errorPossible = payload.Unqualified is not (CType.ErrorUnion or CType.ErrorSetType);
+        CType fallbackSink = place ?? (errorPossible && YieldsError(fallbackItem, capName) ? new CType.ErrorUnion(payload) : payload);
         if (capName is null)
         {
-            var (fb, fbHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, payload));
+            var (fb, fbHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, fallbackSink));
+            if (place is not null)
+            {
+                if (PlainFallback(fb, payload, place) is not { } plain)
+                {
+                    return (pre, ErrorUnionFallback(union, fb, fbHoisted, place, payload, pre));
+                }
+                fb = plain;
+            }
+            if (errorPossible && fb.Type.Unqualified is CType.ErrorUnion or CType.ErrorSetType)
+            {
+                return (pre, ErrorUnionFallback(union, fb, fbHoisted, fb.Type.Unqualified as CType.ErrorUnion ?? new CType.ErrorUnion(payload), payload, pre));
+            }
             var peer = PeerOfFallback(payload, fb);
             // The helper gives the payload or the fallback as it is, so not where a pointer to an array becomes a slice.
             if (fbHoisted.Count == 0 && IsSimpleReeval(fb) && payload.Unqualified is not CType.Array && (SliceOfPointee(payload) is null || peer.Equals(payload)))
@@ -219,9 +217,31 @@ internal sealed partial class ZigLowering
             var errSym = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = CType.ErrorSet });
             pre.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(ceCap, "Code", false) { Type = CType.ErrorSet }) }));
         }
-        var (fbCap, fbCapHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, payload));
+        var (fbCap, fbCapHoisted) = LowerArmIsolated(() => LowerExprSink(fallbackItem, fallbackSink));
+        if (place is not null)
+        {
+            if (PlainFallback(fbCap, payload, place) is not { } plain)
+            {
+                return (pre, ErrorUnionFallback(ceCap, fbCap, fbCapHoisted, place, payload, pre));
+            }
+            fbCap = plain;
+        }
+        if (errorPossible && fbCap.Type.Unqualified is CType.ErrorUnion or CType.ErrorSetType)
+        {
+            return (pre, ErrorUnionFallback(ceCap, fbCap, fbCapHoisted, fbCap.Type.Unqualified as CType.ErrorUnion ?? new CType.ErrorUnion(payload), payload, pre));
+        }
         var capPeer = PeerOfFallback(payload, fbCap);
         return (pre, LazyCatchFallback(ceCap, CopiedFallback(fbCap, capPeer), fbCapHoisted, payload, capPeer, pre));
+    }
+
+    /// <summary><c>e catch b</c> where <c>b</c> yields an error (GH #433): the union itself on failure's <c>b</c>, and the
+    /// payload of <paramref name="caught"/> wrapped on success, so <c>b</c> still runs only on error and the union is read
+    /// once. Both sides are at <paramref name="place"/>, a union whose payload may differ from the caught one's, or the optional
+    /// of one.</summary>
+    private CExpr ErrorUnionFallback(CExpr caught, CExpr fallback, List<CStmt> fallbackHoisted, CType place, CType payload, List<CStmt> pre)
+    {
+        var once = HoistCatchUnion(caught, pre);
+        return LazyCatchFallback(once, CoerceToUnionPlace(fallback, place), fallbackHoisted, payload, place, pre);
     }
 
     /// <summary>An array <c>catch</c> fallback as a value of its own (GH #482), as the caught payload is: it is put into an
@@ -238,7 +258,9 @@ internal sealed partial class ZigLowering
     private CExpr LazyCatchFallback(CExpr union, CExpr fallback, List<CStmt> fallbackHoisted, CType payload, CType type, List<CStmt> pre)
     {
         var isErr = new Member(union, "IsErr", false) { Type = CType.Bool };
-        var value = AtPeerType(new Member(union, "Value", false) { Type = payload }, type);
+        // Where an error union is wanted the success is the caught payload, wrapped (<see cref="ErrorUnionFallback"/>).
+        CExpr caught = new Member(union, "Value", false) { Type = payload };
+        var value = UnionPlace(type) is { } place ? UnwrappedAtUnion(caught, place) : AtPeerType(caught, type);
         if (fallbackHoisted.Count == 0) { return new CondExpr(isErr, AtPeerType(fallback, type), value) { Type = type }; }
         if (type.Unqualified is CType.VoidType)
         {
@@ -292,8 +314,8 @@ internal sealed partial class ZigLowering
     /// <summary>A control-flow <c>orelse</c> / <c>catch</c> (see <see cref="IsControlFlowFallback"/>) in a SUB-expression:
     /// hoisted to a temp before the enclosing statement (ANF). The conditional jump and the payload capture become buffer
     /// statements, and the construct evaluates to the payload temp. In a full-RHS position DeclOf / LowerStmt handle it.
-    /// </summary>
-    private CExpr LowerControlFlowFallbackExpr(Item expr)
+    /// <paramref name="resultSink"/> is the type of the place the result lands at, when there is one.</summary>
+    private CExpr LowerControlFlowFallbackExpr(Item expr, CType? resultSink = null)
     {
         IsControlFlowFallback(expr, out var cfLhs, out var cfIsCatch, out var cfCap, out var cfArm);
         var buf = RequireHoistable(cfIsCatch ? "catch (control-flow fallback)" : "orelse (control-flow fallback)");
@@ -303,7 +325,7 @@ internal sealed partial class ZigLowering
         {
             anfSym = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = payload.Type });
             return new DeclStmt(new List<LocalDecl> { new(anfSym, payload) });
-        });
+        }, resultSink);
         _hoistImpureSeen = savedImpure;   // the construct's internals are sequenced in the buffer
         if (anfSym is not { } payloadSym)
         {
@@ -392,7 +414,7 @@ internal sealed partial class ZigLowering
     /// by <paramref name="bind"/> (a decl initializer binds it; an expression-statement passes null
     /// and discards it). Emitted as <c>{ var __cf = a; if (&lt;none/error&gt;) { return …; }
     /// [bind(payload)] }</c>. <paramref name="resultSink"/> is the declared type of what binds the result, when there is
-    /// one: an OPTIONAL there types a value arm's result (see below).</summary>
+    /// one: an optional or an error union there types a value arm's result (see below).</summary>
     private CStmt LowerControlFlowFallback(Item lhsItem, bool isCatch, string? capture, Item arm, Func<CExpr, CStmt>? bind,
         CType? resultSink = null)
     {
@@ -471,17 +493,26 @@ internal sealed partial class ZigLowering
         // switch (e) { error.OutOfMemory => { …; return; } };` in array_list) yields no value: it is a
         // statement switch on the failure path, so its prongs may be void blocks.
         var voidSwitch = arm.Content is Zig.SwitchExpr && bind is null && payload.Type.Unqualified.Equals(CType.Void);
+        // At a place that takes an error union the payload is that union's success, and each arm is lowered at the place,
+        // whatever the operand's own payload is (GH #433): a `null` arm is none at a `?E!T`, not a success.
+        var valueArm = !voidSwitch && arm.Content is Zig.SwitchExpr or Zig.LabeledBlock or Zig.LabeledSwitch;
+        var voidPayload = payload.Type.Unqualified is CType.VoidType;
+        if (UnionPlace(resultSink) is { } place) { payload = UnwrappedAtUnion(payload, place); }
         // The value arm's result is at the RESULT type, which zig takes from the result location: `const lnum: ?usize =
         // parseUnsigned(…) catch |err| switch (err) { error.InvalidCharacter => null, … };` (std.SemanticVersion.order,
         // task #195) is a `?usize` whose prong may be `null`, not the `usize` payload. Only an optional sink over the payload
         // widens it; any other declared type keeps the payload's (the binding coerces it as before).
-        if (resultSink?.Unqualified is CType.Optional { Inner: var sinkInner }
-            && sinkInner.SameLayout(payload.Type)
-            && arm.Content is Zig.SwitchExpr or Zig.LabeledBlock or Zig.LabeledSwitch)
+        else if (valueArm && resultSink?.Unqualified is CType.Optional { Inner: var sinkInner } && sinkInner.SameLayout(payload.Type))
         {
             payload = new Cast(resultSink, payload) { Type = resultSink };
         }
-        Symbol? switchResult = arm.Content is Zig.SwitchExpr or Zig.LabeledBlock or Zig.LabeledSwitch && !voidSwitch
+        // With no declared type, an error value in an arm makes the whole expression an error union.
+        else if (valueArm && resultSink is null && payload.Type.Unqualified is not (CType.ErrorUnion or CType.ErrorSetType)
+                 && YieldsError(arm, capture))
+        {
+            payload = new ErrUnionOk(payload) { Type = new CType.ErrorUnion(payload.Type) };
+        }
+        Symbol? switchResult = valueArm
             ? _symbols.Declare(new Symbol { Name = "__cfv" + _anfTempCounter++, Kind = SymKind.Var, Type = payload.Type })
             : null;
         // The failure path, in its own scope: `catch |e|` binds the error code first (a `_` binds
@@ -502,10 +533,24 @@ internal sealed partial class ZigLowering
                 // prong a value or a jump, and the success path fills it with the payload, so the consumer reads one temp
                 // either way. The arm is lowered at the payload's type, unless that is a pointer to an array: a string of
                 // another length does not fit it, and the two meet at a slice.
-                var filled = new FilledTemp { Temp = result, Sink = SliceOfPointee(payload.Type) is null ? payload.Type : null };
-                var onSuccess = Supply(filled, lhsItem, payload);
-                CStmt Fill(Symbol temp) => Supply(filled, arm, new VarRef(temp) { Type = temp.Type });
-                onFail.Add(IsLabeledValue(arm) ? LowerLabeledValue(arm, filled.Sink, Fill) : LowerValueControlFlowStmt(arm, filled.Sink, Fill));
+                FilledTemp? filled = null;
+                CStmt? onSuccess = null;
+                CStmt Fill(Symbol temp)
+                {
+                    // With no declared type, a `break` of an error widened the block to a union (GH #433).
+                    if (temp.Type.Unqualified is CType.ErrorUnion widened && payload.Type.Unqualified is not CType.ErrorUnion)
+                    {
+                        payload = UnwrappedAtUnion(payload, widened);
+                    }
+                    filled = new FilledTemp { Temp = result, Sink = SliceOfPointee(payload.Type) is null ? payload.Type : null };
+                    onSuccess = Supply(filled, lhsItem, payload);
+                    return Supply(filled, arm, new VarRef(temp) { Type = temp.Type });
+                }
+                var armSink = SliceOfPointee(payload.Type) is null ? payload.Type : null;
+                onFail.Add(IsLabeledValue(arm)
+                    ? LowerLabeledValue(arm, armSink, Fill, errorMayWiden: resultSink is null)
+                    : LowerValueControlFlowStmt(arm, armSink, Fill));
+                if (filled is null || onSuccess is null) { throw new IrUnsupportedException("internal: a value fallback arm filled no result"); }
                 var type = Settle(filled) ?? payload.Type;
                 pre.Add(ResultTempDecl(result, type, null));
                 pre.Add(new If(test, new Block(onFail), new Block(new List<CStmt> { onSuccess })));
@@ -520,7 +565,9 @@ internal sealed partial class ZigLowering
             }
             else
             {
-                if (bind is not null && ArmCanFallThrough(arm))
+                // `h() catch {}` at an `E!void` place: the void block's value is the success, as the void payload's is.
+                var voidSuccess = voidPayload && ErrorUnionSink(resultSink)?.Payload.Unqualified is CType.VoidType;
+                if (bind is not null && !voidSuccess && ArmCanFallThrough(arm))
                 {
                     throw new IrUnsupportedException(
                         $"zig `{(isCatch ? "catch" : "orelse")} {{ … }}`: where the fallback must produce a value, the block must "

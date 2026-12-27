@@ -177,9 +177,12 @@ public sealed class ZigUnionVariantTests
 
     [Fact]
     public void An_error_beside_a_void_arm_is_not_dropped()
-        => Should.Throw<IrUnsupportedException>(() => EmitZig(
-                "fn f() void {}\nfn n(c: bool) !void { return if (c) blk: { f(); break :blk {}; } else error.Bad; }\n"
-                + "pub fn main() u8 { n(false) catch return 9; return 0; }\n"));
+    {
+        var cs = EmitZig("fn f() void {}\nfn n(c: bool) !void { return if (c) blk: { f(); break :blk {}; } else error.Bad; }\n"
+            + "pub fn main() u8 { n(false) catch return 9; return 0; }\n");
+        cs.ShouldContain("ErrUnion<Unit>.Err(");
+        cs.ShouldContain("ErrUnion<Unit>.Ok(");
+    }
 
     [Fact]
     public void A_value_that_is_not_void_is_refused_for_a_void_variant()

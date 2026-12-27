@@ -5141,20 +5141,19 @@ public sealed class ZigFrontendTests
     }
 
     [Fact]
-    public void Rejects_a_block_bodied_value_switch_in_an_error_union_return()
+    public void Returns_the_temp_of_a_block_bodied_value_switch_from_an_error_union_function()
     {
-        // The result-temp `return` of a value-position switch/if is deferred in an error-union (`!T`)
-        // function — the `ErrUnion<T>` wrapping would need to apply to the temp (mirrors the bare
-        // labeled-block `!T` return cut). A clear deferred error, not a silent unwrapped return.
-        var ex = Should.Throw<CompileException>(() => EmitZig(
+        // The result temp has the union type (GH #433), so it is returned as it is.
+        var cs = EmitZig(
             "fn f(n: i32) !i32 {\n" +
             "    return switch (n) {\n" +
             "        0 => blk: { break :blk 1; },\n" +
             "        else => 2,\n" +
             "    };\n" +
             "}\n" +
-            "pub fn main() u8 { return @intCast(f(0) catch 9); }\n"));
-        ex.Message.ShouldContain("error-union");
+            "pub fn main() u8 { return @intCast(f(0) catch 9); }\n");
+        cs.ShouldContain("ErrUnion<int> __vcf");
+        cs.ShouldContain("return __vcf");
     }
 
     [Fact]

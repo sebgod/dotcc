@@ -27,6 +27,27 @@ internal sealed partial class ZigLowering
         _ => null,
     };
 
+    /// <summary>The bits of the significand of a float type, so every integer of as many bits is one of its values. Null for
+    /// a type that is no float.</summary>
+    private static int? FloatPrecision(CType type) => type.Unqualified switch
+    {
+        CType.Prim { Integer: false, Name: "float" } => 24,
+        CType.Prim { Integer: false } => 53,
+        CType.Float128Type => 113,
+        _ => null,
+    };
+
+    /// <summary>zig's widening of a number that only the running program has: into another type exactly when that holds every
+    /// value of its own. An integer goes into a wider one (<see cref="CType.Widens"/>) and into a float with as many bits as
+    /// its values take (a <c>u24</c> or an <c>i25</c> into an <c>f32</c>), a float into a wider float.</summary>
+    private static bool WidensNumber(CType from, CType to) => (IntegerTypeOf(from), IntegerTypeOf(to)) switch
+    {
+        ({ } a, { } b) => CType.Widens(a, b),
+        ({ } a, null) => a.Bits - (a.Signed ? 1 : 0) <= FloatPrecision(to),
+        (null, null) => FloatPrecision(from) <= FloatPrecision(to),
+        _ => false,
+    };
+
     /// <summary>Whether an operand is an untyped integer, zig's <c>comptime_int</c>, which takes the type of whatever it
     /// meets. The IR carries one in an <c>int</c> or in the first C type that holds it, so a known value of such a type is
     /// taken for untyped unless the source spells the type.</summary>
@@ -611,12 +632,14 @@ internal sealed partial class ZigLowering
         return !_constLocalValues.TryGetValue(name, out var value) || (_runtimeNames[name] = IsRuntimeValue(value));
     }
 
-    /// <summary>The value of an integer constant declared with a type, as it is written out where its name is read. It takes
+    /// <summary>The value of a constant declared with a type, as it is written out where its name is read. A <c>null</c> of an
+    /// optional type is that optional, not the bare <c>null</c>, which is another value at a <c>?E!?u8</c>. An integer takes
     /// the type along: a literal is a plain <c>int</c> at every integer type, which is all that a store needs, but a reader
     /// has only the value to go by (<c>limits.max +% 100</c> wraps in the <c>u8</c> that <c>max</c> is). In the three types
     /// that carry a <c>comptime_int</c> too, a cast to the type it has already says that it is declared.</summary>
     private CExpr OfDeclaredType(CExpr value, CType? declared)
     {
+        if (declared?.Unqualified is CType.Optional && Unparen(value) is NullPtr) { return new DefaultLit { Type = declared }; }
         if (IntegerTypeOf(declared) is not { IsComptimeInt: false } type || IntegerTypeOf(value.Type) is null) { return value; }
         if (_ir.ConstEval128(value) is { } known && type.Holds(known)) { value = IntegerLiteral(known, type); }
         var same = value.Type.Unqualified.Equals(type);
@@ -702,8 +725,12 @@ internal sealed partial class ZigLowering
     /// <param name="value">What <paramref name="valueItem"/> lowered to.</param>
     private void RejectIntegerNarrowing(Item valueItem, CType? sinkType, CExpr value)
     {
-        // An integer goes into an optional or an error union as its payload.
-        var place = sinkType?.Unqualified switch { CType.Optional o => o.Inner, CType.ErrorUnion u => u.Payload, var other => other };
+        // An integer goes into an optional or an error union as its payload, through as many of them as there are (`?E!?u8`).
+        var place = sinkType;
+        while (place?.Unqualified is CType.Optional or CType.ErrorUnion)
+        {
+            place = place.Unqualified switch { CType.Optional o => o.Inner, CType.ErrorUnion u => u.Payload, var other => other };
+        }
         if (IntegerTypeOf(place) is not { IsComptimeInt: false } sink || place?.Unqualified is CType.Prim { Name: "char" }
             || IntegerTypeOf(value.Type) is null || !MayNarrow(valueItem))
         {

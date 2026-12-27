@@ -364,7 +364,7 @@ internal sealed partial class ZigLowering
     /// <summary>Lower a value-position switch prong's BLOCK, which must never complete (every path ends in a
     /// <c>return</c>, <c>break</c>, <c>continue</c> or <c>unreachable</c>): a block that falls through would yield
     /// <c>void</c> where the switch needs a value, which zig rejects too. When the switch is itself <c>void</c>
-    /// (<paramref name="rt"/>), that is its value.</summary>
+    /// (<paramref name="rt"/>), that is its value, and where it is an <c>E!void</c>, its success.</summary>
     private CStmt LowerNoReturnProngBlock(Item block, FilledTemp rt)
     {
         var lowered = LowerBlock(block);
@@ -372,6 +372,10 @@ internal sealed partial class ZigLowering
         {
             if (rt.ResultType is null) { rt.Meet(CType.Void); }
             if (rt.ResultType?.Unqualified is CType.VoidType) { return lowered; }
+            if (rt.ResultType is { } place && ErrorUnionSink(place) is { Payload.Unqualified: CType.VoidType } voidUnion)
+            {
+                return new Seq(new List<CStmt> { lowered, Supply(rt, block, CoerceToUnionPlace(new ErrUnionOk(null) { Type = voidUnion }, place)) });
+            }
             throw new IrUnsupportedException(
                 "a value-position switch prong must yield a value (`v => expr` or `v => blk: {… break :blk v;}`) "
                 + "or jump (`v => return …`); a void block prong or a `|*x|` capture in a switch expression is not supported yet");
@@ -426,9 +430,10 @@ internal sealed partial class ZigLowering
         {
             SwitchExpr s => s with { Arms = s.Arms.Select(a => a with { Value = Arm(a.Value) }).ToList(), Type = eu },
             CondExpr c => c with { Then = Arm(c.Then), Else = Arm(c.Else), Type = eu },
-            var leaf when leaf.Type?.Unqualified is CType.ErrorUnion || leaf is Call { Callee: "__dotcc_unreachable" } => leaf,
+            Call { Callee: "__dotcc_unreachable" } trap => trap,
+            var leaf when leaf.Type?.Unqualified is CType.ErrorUnion => PassUnion(leaf, eu),
             var leaf when IsError(leaf) => new ErrUnionErr(leaf) { Type = eu },
-            var leaf => new ErrUnionOk(leaf) { Type = eu },
+            var leaf => VoidCallSuccess(leaf, eu) ?? new ErrUnionOk(leaf) { Type = eu },
         };
         return Unparen(value) is SwitchExpr or CondExpr && NeedsUnify(value) ? Arm(value) : null;
     }
