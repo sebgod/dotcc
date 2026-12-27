@@ -3878,6 +3878,9 @@ internal sealed partial class IrBuilder
             if (raw[end - 1] is 'l' or 'L') { ls++; } else { hasU = true; }
             end--;
         }
+        DotCC.EmitHelpers.RequireIntSuffix(raw, end);
+        // `long long` constants came with C99, as the type did.
+        if (ls == 2) { Gate(1999, "long long", n.Arg0); }
         var digits = raw[..end].Replace("'", "");
         // The literal's numeric CORE (suffix-free); the backend re-adds a target
         // suffix from the CType derived below. Octal normalises to decimal here.
