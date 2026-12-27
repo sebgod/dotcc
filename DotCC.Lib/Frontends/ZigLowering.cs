@@ -896,6 +896,7 @@ internal sealed partial class ZigLowering
             {
                 var qualifiedBlock = QualifyTypeName(name);
                 var (blockType, blockInit) = ComptimeLabeledBlockInit($"'{name}'", vc.rhs, vc.typeItem is null ? null : sink);
+                if (blockInit is LitStr) { return _lazyConstValues[name] = blockInit; }
                 var blockSym = _symbols.Declare(new Symbol
                 {
                     Name = qualifiedBlock + "__static", Kind = SymKind.Var, Type = blockType, Storage = Storage.Static, IsGlobal = true,
@@ -1978,7 +1979,7 @@ internal sealed partial class ZigLowering
         {
             var (blockType, blockValue) = ComptimeLabeledBlockInit(
                 $"the global '{spelled}'", rhsItem, typeItem is not null ? LowerType(typeItem) : null);
-            if (blockType.Unqualified is CType.Array blockArray)
+            if (blockType.Unqualified is CType.Array blockArray && blockValue is not LitStr)
             {
                 return AddArrayGlobal(name, blockArray, blockValue);
             }
@@ -2243,6 +2244,7 @@ internal sealed partial class ZigLowering
                 if (!_staticContainerConsts.TryGetValue((container, name), out var blockSym))
                 {
                     var (blockType, blockInit) = ComptimeLabeledBlockInit($"'{container}.{name}'", rhs, sink);
+                    if (blockInit is LitStr) { return _foldedContainerConsts[(container, name)] = blockInit; }
                     // A `comptime_int` (std.MultiArrayList's `const init_capacity: comptime_int = init: { … }`, task #108) is
                     // the literal itself, which meets a typed peer at that peer's width (`minimum +| (… + init_capacity)`
                     // stays a usize); a static would carry it at the 128-bit comptime width.
@@ -2341,6 +2343,9 @@ internal sealed partial class ZigLowering
         var type = declared ?? resultSym.Type;
         IrUnsupportedException Unspliceable() => new(
             $"the labeled block initializing {what} evaluated to a value with no static form");
+        // A string literal is a pointer to bytes that are static already, so the block's value is the literal, not an array
+        // made from it.
+        if (value is IrModule.CtArray { IsLiteral: true } text && _stringLiteralSyms.Contains(resultSym)) { return (type, IrModule.LiteralOf(text)); }
         // An array breaks out of the block decayed to a pointer (the temp is `T*`), so without an annotation the
         // array type is the evaluated value's own.
         if (value is IrModule.CtArray array

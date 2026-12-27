@@ -5,8 +5,9 @@ using System.Linq;
 
 namespace DotCC.FunctionalTests;
 
-/// <summary>The zig programs of GH #513, a value that is one of several strings or arrays: run by
-/// <see cref="ZigOptionalRunTests"/> and compared with zig by the <c>peer_*</c> rows of <see cref="ZigOracleTests"/>. Each checks many values, in the order they are written, and returns 200 when all are right,
+/// <summary>The zig programs of GH #513, a value that is one of several strings or arrays, and of GH #514, a string behind
+/// <c>comptime</c>: run by <see cref="ZigOptionalRunTests"/> and compared with zig by the <c>peer_*</c> rows of
+/// <see cref="ZigOracleTests"/>. Each checks many values, in the order they are written, and returns 200 when all are right,
 /// else the number of the first one whose text or length is wrong. The last one prints, so it returns 0: what a program
 /// prints with <c>std.debug.print</c> is compared only then.</summary>
 public static class ZigPeerTypePrograms
@@ -231,6 +232,7 @@ public static class ZigPeerTypePrograms
             """, 200, ""),
         ("peer_text_uses", Want + """
             const Row = struct { text: []const u8, n: u8 };
+            var kept = "xyz";
             fn chosen(k: u8) [:0]const u8 {
                 const r = if (k == 1) "abc" else "vwxyz";
                 return r;
@@ -263,6 +265,12 @@ public static class ZigPeerTypePrograms
                 want(v, v.len, if (k == 3) "something longer" else long);
                 v = v[1..];
                 want(v, v.len, if (k == 1) "bc" else if (k == 2) "wxyz" else "omething longer");
+                var w = "abc";
+                w = if (k == 1) "def" else "ghi";
+                want(w, w.len, if (k == 1) "def" else "ghi");
+                w = "jkl";
+                kept = w;
+                want(kept, kept.len, "jkl");
                 that(lenOf(long) == long.len and lenOf(if (k == 1) "abc" else "vwxyz") == long.len);
                 if (std.mem.eql(u8, if (k == 1) "abc" else "vwxyz", "abc")) that(k == 1) else that(k != 1);
                 var n: usize = 0;
@@ -352,6 +360,76 @@ public static class ZigPeerTypePrograms
             }
             pub fn main() u8 {
                 for ([_]u8{ 1, 2, 3 }) |k| check(k);
+                return verdict();
+            }
+            """, 200, ""),
+        ("peer_comptime_text", Want + """
+            const file = "file";
+            const by_block = blk: {
+                break :blk "abc";
+            };
+            const by_choice = blk: {
+                if (file.len == 9) break :blk "no";
+                break :blk "abcd";
+            };
+            const C = struct {
+                const text = blk: {
+                    break :blk "abc";
+                };
+                const other = if (file.len == 9) "no" else "abcd";
+            };
+            fn size(comptime s: []const u8) usize {
+                return s.len;
+            }
+            fn keptText() []const u8 {
+                const a = comptime "abcdefgh";
+                return a;
+            }
+            fn clobber(n: u8) u8 {
+                var b: [64]u8 = undefined;
+                for (&b, 0..) |*x, i| x.* = @truncate(i + n);
+                return b[n];
+            }
+            pub fn main() u8 {
+                const a = comptime "abc";
+                want(a, a.len, "abc");
+                const b = comptime file;
+                want(b, b.len, "file");
+                const local = "local text";
+                const l = comptime local;
+                want(l, l.len, "local text");
+                const c = comptime blk: {
+                    break :blk "abc";
+                };
+                want(c, c.len, "abc");
+                const d = comptime blk: {
+                    if (file.len == 9) break :blk "no";
+                    break :blk "abcd";
+                };
+                want(d, d.len, "abcd");
+                const e = comptime ("ab" ++ "c");
+                want(e, e.len, "abc");
+                const f = comptime std.fmt.comptimePrint("{d}", .{123});
+                want(f, f.len, "123");
+                const g = comptime "abc".*;
+                want(&g, g.len, "abc");
+                var h = comptime "abc";
+                h = "xyz";
+                want(h, h.len, "xyz");
+                want(comptime "abc", (comptime "abc").len, "abc");
+                that(size(comptime "abc") == 3 and size(comptime file) == 4 and size(comptime ("ab" ++ "c")) == 3);
+                that(size(comptime blk: {
+                    break :blk "abc";
+                }) == 3);
+                const i: [a.len]u8 = @splat(65);
+                want(&i, i.len, "AAA");
+                want(by_block, by_block.len, "abc");
+                want(by_choice, by_choice.len, "abcd");
+                want(C.text, C.text.len, "abc");
+                want(C.other, C.other.len, "abcd");
+                const j = keptText();
+                that(clobber(7) == 14);
+                want(j, j.len, "abcdefgh");
                 return verdict();
             }
             """, 200, ""),

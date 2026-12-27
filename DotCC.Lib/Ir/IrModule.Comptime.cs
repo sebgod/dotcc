@@ -593,7 +593,7 @@ internal sealed partial class IrModule
     }
 
     /// <summary>The string literal whose bytes (its NUL last) <paramref name="bytes"/> holds.</summary>
-    private static LitStr LiteralOf(CtArray bytes)
+    internal static LitStr LiteralOf(CtArray bytes)
     {
         var sb = new System.Text.StringBuilder("\"");
         foreach (var b in bytes.Elems.Take(bytes.Elems.Length - 1))

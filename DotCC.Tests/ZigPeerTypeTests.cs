@@ -11,7 +11,8 @@ namespace DotCC.Tests;
 /// <summary>
 /// Emit pins for the type of a zig value that is one of several (GH #513): strings and pointers to arrays of different
 /// lengths meet at a slice, wherever the choice is made, and each is stored at the type that the last one settles. And for
-/// the text of a <c>{s}</c>. That the emitted C# runs and agrees with zig is the job of <c>ZigPeerTypePrograms</c>.
+/// string literals as the pointers they are, behind <c>comptime</c> (GH #514), in a <c>var</c> and in a <c>{s}</c>. That
+/// the emitted C# runs and agrees with zig is the job of <c>ZigPeerTypePrograms</c>.
 /// </summary>
 [Collection("ZigFrontend")]
 public sealed class ZigPeerTypeTests
@@ -93,6 +94,34 @@ public sealed class ZigPeerTypeTests
     public void A_tuple_from_a_call_that_would_have_to_change_is_refused()
         => Should.Throw<IrUnsupportedException>(() => EmitZig("const t = if (k == 1) .{ \"vwxyz\", k } else f(); _ = t;", "fn f() struct { *const [3:0]u8, u8 } { return .{ \"abc\", 1 }; }"))
             .Message.ShouldContain("bind it to a `const` first");
+
+    [Theory]
+    [InlineData("comptime \"abc\"")]
+    [InlineData("comptime (\"ab\" ++ \"c\")")]
+    [InlineData("comptime blk: { break :blk \"abc\"; }")]
+    public void A_string_behind_comptime_is_the_literal(string text)
+    {
+        var cs = EmitZig($"const a = {text}; std.debug.print(\"{{d}}\", .{{a.len}});");
+        cs.ShouldMatch(@"byte\* a = Libc\.L\(""(abc|\\x61\\x62\\x63)\\0""u8\);");
+        cs.ShouldContain(".Arg(3UL)");
+        cs.ShouldNotContain("stackalloc");
+    }
+
+    [Theory]
+    [InlineData("var h = \"abc\"; h = \"xyz\";", """h = Libc.L("xyz\0"u8);""")]
+    [InlineData("var h = \"abc\"; h = if (k == 1) \"xyz\" else \"uvw\";", """h = (k == 1 ? Libc.L("xyz\0"u8) : Libc.L("uvw\0"u8));""")]
+    public void A_store_into_a_var_that_holds_a_literal_moves_the_pointer(string main, string expected)
+    {
+        var cs = EmitZig(main + " _ = &h;");
+        cs.ShouldContain(expected);
+        cs.ShouldNotContain("CopyForwards");
+    }
+
+    [Theory]
+    [InlineData("var h = \"abc\"; h = \"vwxyz\";", "unsigned char[5:0]*")]
+    [InlineData("var h = \"abc\"; const s: []const u8 = \"xyz\"; h = s;", "[]const unsigned char")]
+    public void A_var_that_holds_a_literal_takes_none_of_another_length_and_no_slice(string main, string found)
+        => Should.Throw<CompileException>(() => EmitZig(main + " _ = &h;")).Message.ShouldContain($"expected type 'unsigned char[3:0]*', found '{found}'");
 
     [Theory]
     [InlineData("if (k == 1) \"abc\" else \"vwxyz\"", """.Arg((k == 1 ? Libc.L("abc\0"u8) : Libc.L("vwxyz\0"u8)))""")]
