@@ -2,7 +2,6 @@
 // C# sees a label that stands directly in a case section from anywhere in that
 // switch, but not one inside the braces of a case body.
 #include <stdio.h>
-#include <setjmp.h>
 
 /* The program of #390: the goto is in a switch nested in another case. */
 static int from_nested(int a, int b) {
@@ -128,16 +127,12 @@ static int tail_jumps_back(int a) {
     return r;
 }
 
-/* The goto stands in the `if (setjmp(env))` of a case. */
-static jmp_buf env;
-
-static int from_setjmp(int a) {
+/* The second of two labels on one statement. */
+static int stacked_labels(int a, int b) {
     int r = 0;
     switch (a) {
-    case 1:
-        if (setjmp(env)) goto hit;
-        else { r += 1; longjmp(env, 1); }
-    case 2: { r += 2; hit: r += 10; break; }
+    case 1: goto hit;
+    case 2: { r = 2; x: hit: r += 10; if (b-- == 5) goto x; break; }
     }
     return r;
 }
@@ -186,7 +181,7 @@ int main(void) {
     printf("%d %d\n", tail_reads_bare_head(1), tail_reads_bare_head(2));
     printf("%d %d\n", tail_reads_array(1), tail_reads_array(2));
     printf("%d %d %d\n", tail_jumps_back(1), tail_jumps_back(2), tail_jumps_back(3));
-    printf("%d %d\n", from_setjmp(1), from_setjmp(2));
+    printf("%d %d %d\n", stacked_labels(1, 0), stacked_labels(2, 0), stacked_labels(1, 5));
     printf("%d %d %d\n", target_falls(1, 7), target_falls(2, 0), target_falls(3, 0));
     printf("%d\n", three_deep(7));
     return 0;

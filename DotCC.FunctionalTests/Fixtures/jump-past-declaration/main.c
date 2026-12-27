@@ -78,6 +78,107 @@ done:
     return r;
 }
 
+/* A jump back to a section's first label, from another section. */
+static int back_to_section_start(int n)
+{
+    int r = 0, pass = 0;
+    switch (n) {
+    case 1:
+    L:;
+        if (pass++) goto done;
+        int x = 7;
+        r += 1;
+    done:
+        r += x;
+        /* fall through */
+    case 2:
+        if (pass < 2) goto L;
+        return r;
+    }
+    return -1;
+}
+
+/* A jump from a later section into the middle of an earlier one. */
+static int back_into_section(int a)
+{
+    int r = 0, pass = 0;
+    switch (a) {
+    case 1:
+        goto hit;
+    case 2:
+        r += 2;
+    hit:;
+        if (pass++) goto done;
+        int x = 7;
+        r += 1;
+    done:
+        r += x;
+        /* fall through */
+    case 3:
+        r += 100;
+        if (pass == 1) goto hit;
+        break;
+    }
+    return r;
+}
+
+/* A goto from a nested switch, past a declaration, to a bare label in another case. */
+static int nested_past_array(int a, int b)
+{
+    int r = 0;
+    switch (a) {
+    case 1:
+        switch (b) { case 7: goto two; default: r = 1; }
+        break;
+    case 2:;
+        int v[2];
+        v[0] = 3;
+        r = v[0];
+    two:
+        v[1] = 4;
+        r += v[1];
+        break;
+    }
+    return r;
+}
+
+static int nested_past_scalar(int a, int b)
+{
+    int r = 0;
+    switch (a) {
+    case 1:
+        switch (b) { case 7: goto two; default: r = 1; }
+        break;
+    case 2:;
+        int x = 3;
+        r = x;
+    two:
+        if (b == 7) x = 1;
+        r += x;
+        break;
+    }
+    return r;
+}
+
+/* The goto stands in a nested switch of a later case. */
+static int nested_back(int a)
+{
+    int r = 0;
+    switch (a) {
+    case 1:;
+        int v[2] = { 1, 2 };
+    back:
+        v[0] = 9;
+        v[1] = a;
+        r += v[0] + v[1];
+        break;
+    case 2:
+        switch (a) { case 2: goto back; }
+        break;
+    }
+    return r;
+}
+
 static int case_array(int n)
 {
     switch (n) {
@@ -135,18 +236,6 @@ static int case_struct(int n)
     return -1;
 }
 
-static int case_constexpr(int n)
-{
-    switch (n) {
-    case 1:;
-        constexpr int k = 5;
-        return k;
-    case 2:
-        return k + 1;
-    }
-    return -1;
-}
-
 static jmp_buf env;
 
 /* The second run of the capture must find x as the first one left it. */
@@ -171,7 +260,10 @@ int main(void)
     printf("%d %d\n", case_scalar(1), case_scalar(2));
     printf("%d %d\n", case_struct_array(1), case_struct_array(2));
     printf("%d %d\n", case_struct(1), case_struct(2));
-    printf("%d %d\n", case_constexpr(1), case_constexpr(2));
     printf("%d\n", case_setjmp());
+    printf("%d %d %d\n", back_to_section_start(1), back_into_section(1), back_into_section(2));
+    printf("%d %d %d\n", nested_past_array(1, 7), nested_past_array(1, 0), nested_past_array(2, 0));
+    printf("%d %d %d\n", nested_past_scalar(1, 7), nested_past_scalar(1, 0), nested_past_scalar(2, 0));
+    printf("%d %d\n", nested_back(1), nested_back(2));
     return 0;
 }

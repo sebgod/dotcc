@@ -97,6 +97,74 @@ public sealed class JumpPastDeclarationTests
         At(method, storage).ShouldBeLessThan(At(method, "switch ("));
     }
 
+    [Theory]
+    // Another section jumps back to the label that starts this one.
+    [InlineData("case 1: L:; if (p++) goto done; int x = 7; done: p += x; case 2: if (p < 9) goto L; return p;")]
+    // A later section jumps into the middle of this one.
+    [InlineData("case 1: goto hit; case 2: p += 2; hit:; if (p++) goto done; int x = 7; done: p += x; case 3: if (p < 9) goto hit; return p;")]
+    public void A_variable_of_a_section_part_that_is_entered_again_is_declared_ahead_of_the_switch(string body)
+    {
+        var method = Emitted($$"""
+            static int f(int n) {
+                int p = 0;
+                switch (n) {
+                {{body}}
+                }
+                return -1;
+            }
+            """);
+        At(method, "int x = default;").ShouldBeLessThan(At(method, "switch ("));
+    }
+
+    [Fact]
+    public void A_label_taken_out_of_a_setjmp_switch_declares_ahead_of_the_capture()
+    {
+        var method = Emitted("""
+            static jmp_buf env;
+            static int f(int n) {
+                int r = 0;
+                switch (setjmp(env)) {
+                case 0:; volatile int x = 5; switch (n) { case 7: longjmp(env, 1); default: goto hit; }
+                case 1: { r += x; hit: r += 10; break; }
+                }
+                return r;
+            }
+            """, "#include <setjmp.h>\n");
+        At(method, "x__h").ShouldBeLessThan(At(method, "try"));
+    }
+
+    [Fact]
+    public void A_goto_passes_a_declaration_behind_two_labels()
+    {
+        var method = Emitted("""
+            static int f(int n) {
+                if (n) goto done;
+            L1: L2: int x[2];
+                x[0] = 1;
+            done:
+                x[1] = 2;
+                return x[1];
+            }
+            """);
+        At(method, "stackalloc int[2]").ShouldBeLessThan(At(method, "goto done;"));
+    }
+
+    [Fact]
+    public void A_constexpr_takes_along_the_constexpr_its_value_names()
+    {
+        var method = Emitted("""
+            static int f(int n) {
+                switch (n) {
+                case 1:; constexpr int k1 = 3; constexpr int k2 = k1 + 1; return k2;
+                case 2: return k2 + 10;
+                }
+                return -1;
+            }
+            """);
+        At(method, "int k1 = 3;").ShouldBeLessThan(At(method, "switch ("));
+        At(method, "int k2 = ").ShouldBeLessThan(At(method, "switch ("));
+    }
+
     [Fact]
     public void A_variable_no_later_case_names_stays_in_its_case()
     {

@@ -138,6 +138,7 @@ goto-cleanup
 goto-into-block-decl
 goto-into-loop
 goto-into-switch
+goto-nested-switch
 goto-switch-handler
 hello
 hex-float-literals
@@ -147,6 +148,7 @@ int-types
 inttypes-format
 iso646-operators
 json-pretty
+jump-past-c23
 jump-past-declaration
 keyword-true-false-ident
 layout-enum-members

@@ -1359,10 +1359,11 @@ internal sealed partial class CSharpBackend
         for (var si = 0; si < sw.Sections.Count; si++)
         {
             var eff = Eff(sw.Sections[si]);
-            if (eff.Count > 0 && eff[0] is Labeled lb0)
+            if (eff.Count == 0) { continue; }
+            var first = sw.Sections[si].Labels[0];
+            foreach (var name in GotoScopeNormalizer.StackedLabels(eff[0]))
             {
-                var first = sw.Sections[si].Labels[0];
-                startLabel[lb0.Name] = first.CaseExpr is { } ce ? $"goto case {CaseValue(ce, sw.Subject.Type)};" : "goto default;";
+                startLabel[name] = first.CaseExpr is { } ce ? $"goto case {CaseValue(ce, sw.Subject.Type)};" : "goto default;";
             }
         }
 

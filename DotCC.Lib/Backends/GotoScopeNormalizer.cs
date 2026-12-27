@@ -160,6 +160,18 @@ internal static class GotoScopeNormalizer
     /// (<c>case X: { … }</c>).</summary>
     internal static IReadOnlyList<CStmt> Effective(SwitchSection s) => s.Body is [Block b] ? b.Stmts : s.Body;
 
+    /// <summary>The labels stacked on <paramref name="s"/> (<c>x: hit: r += 10;</c>), the outermost first.</summary>
+    internal static IEnumerable<string> StackedLabels(CStmt s)
+    {
+        for (; s is Labeled l; s = l.Body) { yield return l.Name; }
+    }
+
+    /// <summary>The statement under the labels stacked on <paramref name="s"/>.</summary>
+    private static CStmt UnderLabels(CStmt s) => s is Labeled l ? UnderLabels(l.Body) : s;
+
+    /// <summary>Whether one of the labels stacked on <paramref name="s"/> is <paramref name="label"/>.</summary>
+    private static bool Declares(CStmt s, string label) => StackedLabels(s).Contains(label);
+
     /// <summary>What <c>RenderSwitch</c> moves out of a switch: <paramref name="Cuts"/> maps a section to the
     /// position of the label its tail is moved from, and <paramref name="Whole"/> are the sections moved
     /// entirely (their cut, if any, is not used).</summary>
@@ -178,9 +190,9 @@ internal static class GotoScopeNormalizer
             var eff = Effective(sw.Sections[si]);
             foreach (var st in eff)
             {
-                if (st is Labeled l) { labelSection[l.Name] = si; }
+                foreach (var name in StackedLabels(st)) { labelSection[name] = si; }
             }
-            if (eff is [Labeled first, ..]) { starts.Add(first.Name); }
+            if (eff is [var first, ..]) { starts.UnionWith(StackedLabels(first)); }
         }
 
         var shared = new HashSet<string>(StringComparer.Ordinal);
@@ -199,7 +211,7 @@ internal static class GotoScopeNormalizer
         {
             var eff = Effective(sw.Sections[si]);
             var cut = 0;
-            while (cut < eff.Count && !(eff[cut] is Labeled l && shared.Contains(l.Name))) { cut++; }
+            while (cut < eff.Count && !StackedLabels(eff[cut]).Any(shared.Contains)) { cut++; }
             if (cut == eff.Count) { continue; }
             moves.Cuts[si] = cut;
             if (CSharpBackend.Terminates(eff[^1])) { continue; }
@@ -318,6 +330,14 @@ internal static class GotoScopeNormalizer
         /// which go before the split statement in the enclosing list.</summary>
         private readonly List<CStmt> _hoisted = new();
 
+        /// <summary>How many setjmp captures are around the statement being rewritten. A capture's body runs again after a
+        /// <c>longjmp</c>, so what a split inside one moves out goes ahead of the capture.</summary>
+        private int _captures;
+
+        /// <summary>The statements a split puts before the split statement: the moved declarations, unless they go ahead of a
+        /// capture around it (<see cref="RewriteCapture"/>).</summary>
+        private List<CStmt> Ahead() => _captures > 0 ? new List<CStmt>() : new List<CStmt>(_hoisted);
+
         public Hoister(string label, int step, HashSet<string> skips, HashSet<Symbol> renamed)
         {
             _label = label;
@@ -357,10 +377,10 @@ internal static class GotoScopeNormalizer
                 // in place, so its body becomes a plain nested block of this one.
                 // A labeled loop (`retry: for (…) …`) keeps its label on the loop's
                 // first statement, the top of its first iteration.
-                var loop = stmts[i] is Labeled { Body: var inner } ? inner : stmts[i];
+                var loop = UnderLabels(stmts[i]);
                 if (DeclaresAtTop(LoopBody(loop)) && FlattenLoop(loop, _step) is { } flat)
                 {
-                    if (stmts[i] is Labeled own) { flat.Insert(0, new Labeled(own.Name, new Block(Array.Empty<CStmt>()))); }
+                    flat.InsertRange(0, StackedLabels(stmts[i]).Select(Mark));
                     stmts.RemoveAt(i);
                     stmts.InsertRange(i, flat);
                     Done = true;
@@ -370,7 +390,8 @@ internal static class GotoScopeNormalizer
                 {
                     var skip = _skips.Add($"__skip_{_label}") ? $"__skip_{_label}" : $"__skip{_step}_{_label}";
                     _skips.Add(skip);
-                    var insert = new List<CStmt>(_hoisted) { replaced, new Goto(skip) };
+                    var insert = Ahead();
+                    insert.AddRange([replaced, new Goto(skip)]);
                     insert.AddRange(tail);
                     insert.Add(new Labeled(skip, new Block(Array.Empty<CStmt>())));
                     stmts.RemoveAt(i);
@@ -380,7 +401,8 @@ internal static class GotoScopeNormalizer
                 }
                 if (stmts[i] is Switch sw && SplitSwitch(sw, out var head, out var switchTail, out var past))
                 {
-                    var insert = new List<CStmt>(_hoisted) { head, new Goto(past) };
+                    var insert = Ahead();
+                    insert.AddRange([head, new Goto(past)]);
                     insert.AddRange(switchTail);
                     insert.Add(new Labeled(past, new Block(Array.Empty<CStmt>())));
                     stmts.RemoveAt(i);
@@ -416,7 +438,7 @@ internal static class GotoScopeNormalizer
                 var at = -1;
                 for (var k = 0; k < eff.Count; k++)
                 {
-                    if (eff[k] is Labeled l && l.Name == _label) { at = k; break; }
+                    if (Declares(eff[k], _label)) { at = k; break; }
                 }
                 if (at < 0) { continue; }
                 var leave = _skips.Add($"__sw_leave_{_label}") ? $"__sw_leave_{_label}" : $"__sw_leave{_step}_{_label}";
@@ -476,6 +498,10 @@ internal static class GotoScopeNormalizer
                 case Labeled lb when lb.Body is Block lbody && SplitArm(lbody, out var lhead, out tail!):
                     replaced = lb with { Body = lhead };
                     return true;
+                // Under stacked labels.
+                case Labeled { Body: Labeled stacked } outer when TryExtract(stacked, out var newStacked, out tail!):
+                    replaced = outer with { Body = newStacked };
+                    return true;
             }
             replaced = s;
             tail = new List<CStmt>();
@@ -490,7 +516,7 @@ internal static class GotoScopeNormalizer
             {
                 for (var k = 0; k < ab.Stmts.Count; k++)
                 {
-                    if (ab.Stmts[k] is Labeled l && l.Name == _label)
+                    if (Declares(ab.Stmts[k], _label))
                     {
                         tail = ab.Stmts.Skip(k).ToList();
                         var headStmts = HoistDecls(ab.Stmts.Take(k));
@@ -509,8 +535,8 @@ internal static class GotoScopeNormalizer
         /// top-level statements (or is that labeled statement).</summary>
         private bool DeclaresAtTop(CStmt? body) => body switch
         {
-            Labeled l => l.Name == _label,
-            Block b => b.Stmts.Any(x => x is Labeled l && l.Name == _label),
+            Labeled l => Declares(l, _label),
+            Block b => b.Stmts.Any(x => Declares(x, _label)),
             _ => false,
         };
 
@@ -538,7 +564,7 @@ internal static class GotoScopeNormalizer
                 TryBody = sj.TryBody is { } tb ? RewriteBody(tb) : null,
                 CatchBody = sj.CatchBody is { } cb ? RewriteBody(cb) : null,
             },
-            SetjmpCapture sc => sc with { Body = RewriteBody(sc.Body) },
+            SetjmpCapture sc => RewriteCapture(sc),
             CaseLabelStmt cl => cl with { Body = RewriteBody(cl.Body) },
             Switch sw => sw with
             {
@@ -546,6 +572,16 @@ internal static class GotoScopeNormalizer
             },
             _ => s,
         };
+
+        /// <summary>A setjmp capture. What a split inside it moves out goes ahead of the outermost capture, in a block with
+        /// it: left in the body, its storage would be reset when the body runs again.</summary>
+        private CStmt RewriteCapture(SetjmpCapture sc)
+        {
+            _captures++;
+            var rewritten = sc with { Body = RewriteBody(sc.Body) };
+            _captures--;
+            return _captures == 0 && _hoisted.Count > 0 ? new Block([.. _hoisted, rewritten]) { Pos = sc.Pos } : rewritten;
+        }
 
         /// <summary>A case section's body gets the statement-list treatment, so a label nested
         /// in it is hoisted to the section's top level.</summary>
@@ -575,8 +611,10 @@ internal static class GotoScopeNormalizer
     /// <paramref name="storageFor"/> names a list gets its storage there (defaulted), and its initializer stays in
     /// <paramref name="kept"/> as an assignment (<see cref="ArrayStore"/> for an array's). A <c>constexpr</c> variable is
     /// its value and keeps it with the storage. A variable-length array stays where it is, since C forbids a jump into
-    /// its scope (C11 6.8.6.1). Every other statement goes to <paramref name="kept"/> unchanged.</summary>
-    private static void SplitDecl(CStmt st, Func<Symbol, List<CStmt>?> storageFor, List<CStmt> kept, Action<Symbol>? rename = null)
+    /// its scope (C11 6.8.6.1). Every other statement goes to <paramref name="kept"/>, through <paramref name="other"/> when
+    /// given.</summary>
+    private static void SplitDecl(CStmt st, Func<Symbol, List<CStmt>?> storageFor, List<CStmt> kept, Action<Symbol>? rename = null,
+        Func<CStmt, CStmt>? other = null)
     {
         switch (st)
         {
@@ -607,10 +645,10 @@ internal static class GotoScopeNormalizer
                 }
                 break;
             case Seq q:
-                foreach (var x in q.Stmts) { SplitDecl(x, storageFor, kept, rename); }
+                foreach (var x in q.Stmts) { SplitDecl(x, storageFor, kept, rename, other); }
                 break;
             default:
-                kept.Add(st);
+                kept.Add(other is null ? st : other(st));
                 break;
         }
     }
@@ -653,6 +691,7 @@ internal static class GotoScopeNormalizer
         var storage = new List<CStmt>();
         var afterGoto = false;
         var stmts = DeclareList(b.Stmts, storage, ref afterGoto);
+        TakeAlong(storage, stmts);
         return b with { Stmts = [.. storage, .. stmts] };
     }
 
@@ -665,7 +704,9 @@ internal static class GotoScopeNormalizer
         {
             case Block b:
                 var afterGoto = false;
-                return sc with { Body = b with { Stmts = DeclareList(b.Stmts, storage, ref afterGoto) } };
+                var stmts = DeclareList(b.Stmts, storage, ref afterGoto);
+                TakeAlong(storage, stmts);
+                return sc with { Body = b with { Stmts = stmts } };
             case Switch sw:
                 return sc with { Body = DeclareSwitch(sw, storage) };
             default:
@@ -684,15 +725,16 @@ internal static class GotoScopeNormalizer
         {
             var jumped = afterGoto;
             var next = st;
-            // `L: int x = 1;` (C23): the label stays, the declaration is split like any other.
-            while (next is Labeled { Body: DeclStmt or ArrayDecl or Seq } l)
+            // `L: int x = 1;` (C23): the labels stay, the declaration is split like any other.
+            if (UnderLabels(st) is DeclStmt or ArrayDecl or Seq)
             {
-                result.Add(Mark(l.Name));
-                next = l.Body;
+                result.AddRange(StackedLabels(st).Select(Mark));
+                next = UnderLabels(st);
             }
             if (next is DeclStmt or ArrayDecl or Seq)
             {
-                SplitDecl(next, sym => alsoAhead?.Invoke(sym) ?? (jumped ? storage : null), result);
+                SplitDecl(next, sym => alsoAhead?.Invoke(sym) ?? (jumped ? storage : null), result,
+                    other: x => Declare(x, storage));
             }
             else
             {
@@ -703,22 +745,51 @@ internal static class GotoScopeNormalizer
         return result;
     }
 
+    /// <summary>A <c>constexpr</c> variable keeps its value with its storage, and that value may name another
+    /// <c>constexpr</c> variable which stayed in <paramref name="from"/>: it moves along, to just before the one that
+    /// names it.</summary>
+    private static void TakeAlong(List<CStmt> moved, List<CStmt> from)
+    {
+        for (var i = 0; i < moved.Count; i++)
+        {
+            if (moved[i] is not DeclStmt { Decls: [{ Init: { } init }] }) { continue; }
+            var named = new HashSet<Symbol>(ReferenceEqualityComparer.Instance);
+            StmtTree.VisitExpr(init, e => { if (e is VarRef { Sym.IsConstexpr: true } v) { named.Add(v.Sym); } });
+            var at = from.FindIndex(x => x is DeclStmt d && d.Decls.Any(v => named.Contains(v.Sym)));
+            if (at < 0) { continue; }
+            moved.Insert(i, from[at]);
+            from.RemoveAt(at);
+            i--; // The one just moved is looked at next: what it names moves too.
+        }
+    }
+
     /// <summary>A switch's case sections. A variable declared directly in a section and named in a later one (C# sees the
     /// name, but not that it is assigned) puts its storage ahead of the switch. So does nothing else unless a section
     /// needs it, since a dispatch switch runs often. Storage for a jump inside a section stays in the part that holds
     /// the declaration, after the label it starts with: <c>RenderSwitch</c> may move a labelled tail out of the switch
-    /// (ceval's <c>PREDICTED(op)</c>), and the tail keeps its locals. <paramref name="around"/> takes the storage that
+    /// (ceval's <c>PREDICTED(op)</c>), and the tail keeps its locals. A part another one jumps into the middle of, or
+    /// whose start runs again, puts its storage ahead of the switch too. <paramref name="around"/> takes the storage that
     /// goes ahead of the switch; when null, the switch gets a block of its own for it.</summary>
     private static CStmt DeclareSwitch(Switch sw, List<CStmt>? around)
     {
         var ahead = new List<CStmt>();
         var moves = MovesOutOfSwitch(sw);
+        // Two parts for each section: what stays, and the tail that leaves the switch (all of it, or nothing).
+        var parts = new List<List<CStmt>>();
+        for (var si = 0; si < sw.Sections.Count; si++)
+        {
+            var eff = Effective(sw.Sections[si]);
+            var cut = moves.Whole.Contains(si) ? 0 : moves.Cuts.GetValueOrDefault(si, 0);
+            parts.Add(eff.Take(cut).ToList());
+            parts.Add(eff.Skip(cut).ToList());
+        }
+        var flow = new PartFlow(parts);
+
         var sections = new List<SwitchSection>(sw.Sections.Count);
         for (var si = 0; si < sw.Sections.Count; si++)
         {
             var sec = sw.Sections[si];
             var wrapped = sec.Body is [Block only] ? only : null;
-            var eff = Effective(sec);
             // Only a bare section's declarations are visible to the sections after it.
             var later = wrapped is null ? sw.Sections.Skip(si + 1).SelectMany(x => x.Body).ToList() : [];
             List<CStmt>? NamedLater(Symbol sym)
@@ -726,11 +797,17 @@ internal static class GotoScopeNormalizer
                 var one = new HashSet<Symbol>(ReferenceEqualityComparer.Instance) { sym };
                 return later.Any(x => MayName(x, one)) ? ahead : null;
             }
-            var cut = moves.Whole.Contains(si) ? 0 : moves.Cuts.GetValueOrDefault(si, 0);
             var afterGoto = false;
-            var body = DeclarePart(eff.Take(cut).ToList(), ahead, ref afterGoto, NamedLater);
-            body.AddRange(DeclarePart(eff.Skip(cut).ToList(), ahead, ref afterGoto, NamedLater));
+            var body = new List<CStmt>();
+            for (var p = 2 * si; p < 2 * si + 2; p++)
+            {
+                body.AddRange(DeclarePart(parts[p], ahead, ref afterGoto, NamedLater, flow.RunsAgain(p), flow.EnteredAt(p)));
+            }
             sections.Add(sec with { Body = wrapped is null ? body : new List<CStmt> { wrapped with { Stmts = body } } });
+        }
+        for (var si = 0; si < sections.Count; si++)
+        {
+            TakeAlong(ahead, sections[si].Body is [Block inner] ? (List<CStmt>)inner.Stmts : (List<CStmt>)sections[si].Body);
         }
         var result = sw with { Sections = sections };
         if (around is not null)
@@ -742,26 +819,113 @@ internal static class GotoScopeNormalizer
     }
 
     /// <summary>One part of a case section (all of it, or what stays or moves when its tail leaves the switch). Its storage
-    /// goes to its start, after the label it starts with. When the part jumps back to that label, the storage would run
-    /// again, so it goes ahead of the switch.</summary>
+    /// goes to its start, after the labels it starts with. That is not enough, and the storage goes ahead of the switch,
+    /// when the part's start <paramref name="runsAgain"/> while its variables live, or when another part jumps into the
+    /// middle of it, past its start (<paramref name="enteredAt"/>, the index of the last statement so reached, or -1): the
+    /// variables declared up to there need it even with no <c>goto</c> before them.</summary>
     private static List<CStmt> DeclarePart(List<CStmt> part, List<CStmt> ahead, ref bool afterGoto,
-        Func<Symbol, List<CStmt>?> namedLater)
+        Func<Symbol, List<CStmt>?> namedLater, bool runsAgain, int enteredAt)
     {
         if (part.Count == 0) { return part; }
-        var label = part[0] is Labeled first ? first.Name : null;
-        var jumpsBack = label is not null && part.Any(x => JumpsTo(x, label));
+        var labels = StackedLabels(part[0]).ToList();
+        var first = UnderLabels(part[0]);
         var storage = new List<CStmt>();
-        var inner = part;
-        if (part[0] is Labeled lead) { inner = [lead.Body, .. part.Skip(1)]; }
-        var result = DeclareList(inner, jumpsBack ? ahead : storage, ref afterGoto, namedLater);
-        if (label is null) { return [.. storage, .. result]; }
+        var passed = new HashSet<Symbol>(ReferenceEqualityComparer.Instance);
+        foreach (var st in part.Take(enteredAt + 1)) { CollectDeclared(UnderLabels(st), passed); }
+        var result = DeclareList([first, .. part.Skip(1)], runsAgain || enteredAt >= 0 ? ahead : storage, ref afterGoto,
+            sym => namedLater(sym) ?? (passed.Contains(sym) ? ahead : null));
+        TakeAlong(storage, result);
+        if (labels.Count == 0) { return [.. storage, .. result]; }
         // The label's statement stays under it when nothing has to come between them.
-        if (storage.Count == 0 && part[0] is Labeled { Body: not (DeclStmt or ArrayDecl or Seq) } && result.Count > 0)
+        if (storage.Count == 0 && first is not (DeclStmt or ArrayDecl or Seq) && result.Count > 0)
         {
-            result[0] = new Labeled(label, result[0]) { Pos = part[0].Pos };
+            for (var i = labels.Count - 1; i >= 0; i--) { result[0] = new Labeled(labels[i], result[0]) { Pos = part[0].Pos }; }
             return result;
         }
-        return [Mark(label), .. storage, .. result];
+        return [.. labels.Select(Mark), .. storage, .. result];
+    }
+
+    /// <summary>The variables <paramref name="s"/> declares in the block it stands in.</summary>
+    private static void CollectDeclared(CStmt s, HashSet<Symbol> into)
+    {
+        switch (s)
+        {
+            case DeclStmt d: foreach (var ld in d.Decls) { into.Add(ld.Sym); } break;
+            case ArrayDecl a: into.Add(a.Sym); break;
+            case Seq q: foreach (var x in q.Stmts) { CollectDeclared(x, into); } break;
+        }
+    }
+
+    /// <summary>How control gets from one part of a switch to another: by falling into the next, or by a <c>goto</c>.</summary>
+    private sealed class PartFlow
+    {
+        private readonly IReadOnlyList<List<CStmt>> _parts;
+        private readonly List<HashSet<string>> _labels = new();
+        private readonly List<List<string>> _gotos = new();
+
+        public PartFlow(IReadOnlyList<List<CStmt>> parts)
+        {
+            _parts = parts;
+            foreach (var part in parts)
+            {
+                var labels = new HashSet<string>(StringComparer.Ordinal);
+                var gotos = new List<string>();
+                foreach (var st in part)
+                {
+                    CollectLabels(st, labels);
+                    CollectGotos(st, gotos, nestedSwitches: true);
+                }
+                _labels.Add(labels);
+                _gotos.Add(gotos);
+            }
+        }
+
+        /// <summary>Whether control, having run part <paramref name="p"/>, can get to its start again without leaving the
+        /// switch: by a <c>goto</c> to a label it starts with, or by falling in from a part it reaches.</summary>
+        public bool RunsAgain(int p)
+        {
+            var seen = new HashSet<int>();
+            var todo = new Stack<int>([p]);
+            while (todo.TryPop(out var from))
+            {
+                foreach (var (to, atStart) in Next(from))
+                {
+                    if (to == p && atStart) { return true; }
+                    if (seen.Add(to)) { todo.Push(to); }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>The index of the last statement of part <paramref name="p"/> that another part jumps to past the part's
+        /// start, or -1.</summary>
+        public int EnteredAt(int p)
+        {
+            var part = _parts[p];
+            if (part.Count == 0) { return -1; }
+            var targets = new HashSet<string>(_gotos.Where((_, q) => q != p).SelectMany(g => g), StringComparer.Ordinal);
+            targets.ExceptWith(StackedLabels(part[0]));
+            return part.FindLastIndex(st => StackedLabels(st).Any(targets.Contains));
+        }
+
+        private IEnumerable<(int Part, bool AtStart)> Next(int p)
+        {
+            var part = _parts[p];
+            if (p + 1 < _parts.Count && !(part.Count > 0 && EndsFlow(part[^1]))) { yield return (p + 1, true); }
+            foreach (var label in _gotos[p])
+            {
+                for (var q = 0; q < _parts.Count; q++)
+                {
+                    if (_labels[q].Contains(label)) { yield return (q, Declares(_parts[q][0], label)); }
+                }
+            }
+        }
+
+        private static void CollectLabels(CStmt s, HashSet<string> into)
+        {
+            if (s is Labeled l) { into.Add(l.Name); }
+            foreach (var sub in s.SubStatements()) { CollectLabels(sub, into); }
+        }
     }
 
     /// <summary>A label on an empty statement.</summary>
