@@ -3917,24 +3917,27 @@ internal sealed partial class IrBuilder
             magOk = ulong.TryParse(digits, System.Globalization.NumberStyles.None, inv, out mag);
             if (long.TryParse(digits, inv, out var dv)) { val = dv; }
         }
-        var ct = SelectIntType(isDecimal, hasU, ls > 0, mag, magOk);
+        var ct = SelectIntType(isDecimal, hasU, ls, mag, magOk);
         return new LitInt(text, val) { Type = ct };
     }
 
-    /// <summary>The type of an integer constant per C99 6.4.4.1: the first type in
+    /// <summary>The type of an integer constant per C11 6.4.4.1: the first type in
     /// the constant's candidate list that can represent its <paramref name="mag"/>.
-    /// dotcc's model has only <c>int</c>/<c>unsigned</c> (32-bit) and
-    /// <c>long</c>/<c>unsigned long</c> (64-bit, also covering <c>long long</c>), so
-    /// the standard's lists collapse to those four. The key subtlety the
-    /// suffix-only choice missed: a value too big for <c>int</c> climbs to a wider
-    /// type — and a <em>hex/octal</em> constant may pick an unsigned type even with
-    /// no <c>u</c> suffix (a decimal one may not). If the magnitude couldn't be
-    /// parsed (overflow past 64 bits), fall back to the suffix-only choice.</summary>
-    private static CType SelectIntType(bool decimalBase, bool hasU, bool hasL, ulong mag, bool magOk)
+    /// <paramref name="longs"/> counts the <c>l</c>s of its suffix. <c>int</c> and
+    /// <c>unsigned</c> are 32 bits; <c>long</c> and <c>long long</c> are both 64 but
+    /// two types, so an <c>LL</c> constant takes <c>long long</c> or
+    /// <c>unsigned long long</c> and any other 64-bit one <c>long</c> or
+    /// <c>unsigned long</c>. A value too big for <c>int</c> climbs to a wider type,
+    /// and a <em>hex, octal or binary</em> constant may pick an unsigned type with no
+    /// <c>u</c> suffix (a decimal one may not). If the magnitude couldn't be parsed
+    /// (overflow past 64 bits), fall back to the suffix-only choice.</summary>
+    private static CType SelectIntType(bool decimalBase, bool hasU, int longs, ulong mag, bool magOk)
     {
+        var (wide, uwide) = longs >= 2 ? (CType.LongLong, CType.ULongLong) : (CType.Long, CType.ULong);
+        var hasL = longs > 0;
         if (!magOk)
         {
-            return hasL ? (hasU ? CType.ULong : CType.Long) : (hasU ? CType.UInt : CType.Int);
+            return hasL ? (hasU ? uwide : wide) : (hasU ? CType.UInt : CType.Int);
         }
         var fitsInt = mag <= int.MaxValue;
         var fitsUInt = mag <= uint.MaxValue;
@@ -3942,13 +3945,13 @@ internal sealed partial class IrBuilder
 
         if (hasU)
         {
-            return !hasL && fitsUInt ? CType.UInt : CType.ULong;
+            return !hasL && fitsUInt ? CType.UInt : uwide;
         }
         if (hasL)
         {
-            // Candidates: long, [unsigned long for hex/octal]. A signed-long value
-            // stays long; anything larger needs the unsigned 64-bit type.
-            return fitsLong ? CType.Long : CType.ULong;
+            // Candidates: the signed type, [its unsigned twin for hex/octal/binary]. A value past
+            // the signed range needs the twin (a decimal one has no valid type; be lenient).
+            return fitsLong ? wide : uwide;
         }
         if (decimalBase)
         {

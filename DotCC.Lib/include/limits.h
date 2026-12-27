@@ -6,7 +6,8 @@
    usable in `static_assert`, switch cases, array dimensions, etc.
 
    dotcc maps `long` unconditionally to 64-bit C# `long` (LP64 model),
-   so LONG_MIN/MAX = LLONG_MIN/MAX. That's the same shape as Linux
+   so LONG_MIN/MAX have the width of LLONG_MIN/MAX. That's the same
+   shape as Linux
    glibc; MSVC-Windows's `long` is 32-bit, so user code that depends
    on `LONG_MAX == 2147483647` will behave differently on dotcc. This
    is a documented choice — see CLAUDE.md "long" notes. */
@@ -43,10 +44,11 @@
 #define LONG_MAX   9223372036854775807L
 #define ULONG_MAX  18446744073709551615uL
 
-/* `long long` / `unsigned long long` — same as `long` on dotcc. */
-#define LLONG_MIN  LONG_MIN
-#define LLONG_MAX  LONG_MAX
-#define ULLONG_MAX ULONG_MAX
+/* `long long` / `unsigned long long`: the width of `long` on dotcc, but their
+   own types (C11 5.2.4.2.1), so the constants are spelled with LL. */
+#define LLONG_MIN  (-9223372036854775807LL - 1)
+#define LLONG_MAX  9223372036854775807LL
+#define ULLONG_MAX 18446744073709551615uLL
 
 /* POSIX (<limits.h>, XBD): the largest ssize_t, which dotcc's <sys/types.h>
    defines as `long` (LP64). CPython's pyport.h reads it for PY_SSIZE_T_MAX. */
