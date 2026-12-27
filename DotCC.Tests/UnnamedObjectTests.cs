@@ -123,10 +123,28 @@ public sealed class UnnamedObjectTests
         error.Message.ShouldContain("initializer element is not constant");
     }
 
+    /// <summary>A literal may be a static's initializer by itself, but what is computed from its value is no constant, at
+    /// either scope (gcc's error).</summary>
+    [Theory]
+    [InlineData("static int x = (int){ 5 } + 1;")]
+    [InlineData("static int x = -(int){ 5 };")]
+    [InlineData("static long x = (long)(int){ 5 };")]
+    [InlineData("static int x = ((int){ 5 }) * 2;")]
+    [InlineData("static int x[1] = { (int){ 5 } + 1 };")]
+    [InlineData("static struct s x = { (int){ 5 } + 1 };")]
+    public void A_static_may_not_compute_with_a_literals_value(string declaration)
+    {
+        foreach (var emit in new Func<string>[] { () => Emit(declaration), () => Emit("", declaration) })
+        {
+            Should.Throw<CompileException>(() => emit()).Message.ShouldContain("initializer element is not constant");
+        }
+    }
+
     [Theory]
     [InlineData("static struct s x = (struct s){ 6 };")]
     [InlineData("static int x = (int){ 5 };")]
-    [InlineData("static int x = (int){ 5 } + 1;")]
+    [InlineData("static int x = ((int){ 5 });")]
+    [InlineData("static int x = 0 ? (int){ 5 } : 2;")]
     [InlineData("static struct s t[2] = { (struct s){ 1 }, (struct s){ 2 } };")]
     [InlineData("static int x = sizeof (struct s){ 6 } + sizeof (int[]){ 1, 2 };")]
     [InlineData("static struct s *x = 0 ? &(struct s){ 6 } : 0;")]

@@ -509,6 +509,7 @@ internal sealed partial class IrBuilder
         if (d.Init is { } ii)
         {
             gInit = Owned(sym, () => BuildInitValue(sym.Type, ii));
+            if (ComputesWithLiteral(gInit)) { NotConstant(SrcPos.From(ii)); }
             CheckQualifierDiscard(gInit, sym.Type, SrcPos.From(ii), "initialization");
             (gInit, flexible) = SplitFlexibleInit(gInit, SrcPos.From(ii));
             if (flexible is not null && sym.IsThreadLocal)
@@ -2580,14 +2581,46 @@ internal sealed partial class IrBuilder
 
     /// <summary>A block-scope static's initializer is constant (C11 6.7.9p4), and a compound literal inside a function
     /// has automatic storage (6.5.2.5p5): a value that uses that storage is refused with gcc's error (GH #475). At file
-    /// scope the literal's storage is static, so nothing is checked there.</summary>
+    /// scope the literal's storage is static, so only <see cref="ComputesWithLiteral"/> is checked there.</summary>
     private void CheckConstantStorage(CExpr value, SrcPos pos)
     {
-        if (UsesLiteralStorage(value))
-        {
-            Diagnostics.Add(new Diagnostic(Severity.Error, "initializer element is not constant", pos, _file));
-        }
+        if (UsesLiteralStorage(value) || ComputesWithLiteral(value)) { NotConstant(pos); }
     }
+
+    /// <summary>gcc's error for a static's initializer that is not a constant.</summary>
+    private void NotConstant(SrcPos pos)
+        => Diagnostics.Add(new Diagnostic(Severity.Error, "initializer element is not constant", pos, _file));
+
+    /// <summary>Whether <paramref name="e"/> applies an operator or a cast to a compound literal's value, as
+    /// <c>(int){ 5 } + 1</c> does. A literal may stand by itself in a static's initializer (gcc's extension), but what is
+    /// computed from it is no constant, at either scope. An address is left to <see cref="UsesLiteralStorage"/>.</summary>
+    private bool ComputesWithLiteral(CExpr e) => e switch
+    {
+        Paren p => ComputesWithLiteral(p.Inner),
+        Cast { FromLiteral: true } c => ComputesWithLiteral(c.Operand),
+        Cast c => IsLiteralValue(c.Operand) || ComputesWithLiteral(c.Operand),
+        Unary { Op: UnOp.AddrOf } => false,
+        Unary u => IsLiteralValue(u.Operand) || ComputesWithLiteral(u.Operand),
+        Binary { Op: BinOp.LogAnd } b when ConstEval(b.Left) == 0 => false,
+        Binary { Op: BinOp.LogOr } b when ConstEval(b.Left) is { } left && left != 0 => false,
+        Binary b => IsLiteralValue(b.Left) || IsLiteralValue(b.Right)
+            || ComputesWithLiteral(b.Left) || ComputesWithLiteral(b.Right),
+        CondExpr c when ConstEval(c.Cond) is { } chosen => ComputesWithLiteral(chosen != 0 ? c.Then : c.Else),
+        CondExpr c => ComputesWithLiteral(c.Then) || ComputesWithLiteral(c.Else),
+        StructInit s => s.Members.Any(m => ComputesWithLiteral(m.Value)),
+        ArrayValue a => a.Elems.Any(ComputesWithLiteral),
+        _ => false,
+    };
+
+    /// <summary>Whether <paramref name="e"/> is a scalar compound literal's value, also in parentheses or as the chosen arm
+    /// of a constant condition.</summary>
+    private bool IsLiteralValue(CExpr e) => e switch
+    {
+        Paren p => IsLiteralValue(p.Inner),
+        Cast c => c.FromLiteral,
+        CondExpr c when ConstEval(c.Cond) is { } chosen => IsLiteralValue(chosen != 0 ? c.Then : c.Else),
+        _ => false,
+    };
 
     /// <summary>Whether the value <paramref name="e"/> depends on a compound literal's storage: the literal's address, an
     /// array literal used as a pointer, or something read from a literal. A struct or scalar literal that is the value

@@ -535,9 +535,10 @@ internal sealed partial class IrBuilder
         var sym = DeclareGlobalArray(d.Name, arr, csName, tuLocal);
         var a = Owned(sym, () => ResolveArrayObject(d, arr));
         sym.Type = a.Type;
-        if (csName is not null && d.Init is { } written && a.Elems is { } values && values.Any(UsesLiteralStorage))
+        if (d.Init is { } written && a.Elems is { } values
+            && (values.Any(ComputesWithLiteral) || (csName is not null && values.Any(UsesLiteralStorage))))
         {
-            Diagnostics.Add(new Diagnostic(Severity.Error, "initializer element is not constant", SrcPos.From(written), _file));
+            NotConstant(SrcPos.From(written));
         }
         // Static storage starts as zeros, so only elements that are given are stored (C11 6.7.9p10).
         var given = a.Elems is { Count: > 0 } ? a.Elems : null;
