@@ -869,6 +869,17 @@ internal sealed partial class WatBackend
         foreach (var s in fn.Body.Stmts) { ReserveArrayBuffers(s, ref cursor); }
         // Each call that passes or returns a struct by value gets slots of its own: a copy of
         // each aggregate argument (the callee may change its parameter) and the result's.
+        // The braced elements of an array literal are stored straight into its slot (StoreInitValue).
+        var inline = new HashSet<CExpr>(ReferenceEqualityComparer.Instance);
+        void StoredInPlace(CExpr value)
+        {
+            switch (value)
+            {
+                case StructInit si: inline.Add(si); foreach (var m in si.Members) { StoredInPlace(m.Value); } break;
+                case ArrayValue av: foreach (var x in av.Elems) { StoredInPlace(x); } break;
+                case DefaultLit: inline.Add(value); break;
+            }
+        }
         foreach (var s in fn.Body.Stmts)
         {
             StmtTree.ForEachExpr(s, e =>
@@ -880,11 +891,20 @@ internal sealed partial class WatBackend
                     cursor += Math.Max(1, WasmSizeOf(t));
                     return at;
                 }
-                if (e is StructInit or DefaultLit && IsAggregate(e.Type)) { _literalSlots[e] = PlaceTemp(e.Type); return; }
-                if (e is StackArray sa) { _literalSlots[e] = PlaceTemp(new CType.Array(sa.Element, sa.Elems.Count)); return; }
+                if (e is StructInit or DefaultLit && IsAggregate(e.Type))
+                {
+                    if (!inline.Contains(e)) { _literalSlots[e] = PlaceTemp(e.Type); }
+                    return;
+                }
+                if (e is StackArray sa)
+                {
+                    foreach (var x in sa.Elems) { StoredInPlace(x); }
+                    _literalSlots[e] = PlaceTemp(new CType.Array(sa.Element, sa.Elems.Count));
+                    return;
+                }
                 // A scalar compound literal whose address is taken ((char){c}, which the IR has
                 // as the cast it converts like) is an object: it gets a slot its value goes to.
-                if (e is Unary { Op: UnOp.AddrOf, Operand: Cast scalar } && !IsAggregate(scalar.Type))
+                if (e is Unary { Op: UnOp.AddrOf } addr && Unparenthesized(addr.Operand) is Cast scalar && !IsAggregate(scalar.Type))
                 {
                     _literalSlots[scalar] = PlaceTemp(scalar.Type);
                     return;
@@ -969,6 +989,13 @@ internal sealed partial class WatBackend
 
         _indent--;
         Line(")");
+    }
+
+    /// <summary><paramref name="e"/> without the parentheses around it.</summary>
+    private static CExpr Unparenthesized(CExpr e)
+    {
+        while (e is Paren p) { e = p.Inner; }
+        return e;
     }
 
     /// <summary>The function's fall-off terminator: restore SP, then leave a result.

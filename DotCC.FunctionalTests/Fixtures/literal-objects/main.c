@@ -1,6 +1,7 @@
 /* A compound literal is an object of its own (C11 6.5.2.5), and so is a returned struct whose array member is used
    (6.2.4p8), wherever the expression stands: also in a comma statement, a loop's condition or one arm of a conditional,
    where no statement can go before it (GH #465). */
+#include <stdarg.h>
 #include <stdio.h>
 struct s { int i; };
 struct list { int v; struct list *next; };
@@ -68,4 +69,17 @@ static void elements(void) {
     printf("%d %d %d\n", in[0]->v, in[1]->next->v, in[2] == 0);
 }
 
-int main(void) { printf("%d\n", example()); comma_statements(); in_order(); arms(1); arms(0); loops(); elements(); return 0; }
+/* A scalar literal is an object behind any parentheses, and an array literal's elements may hold literals and calls
+   (GH #466). */
+static int first(int n, ...) { va_list ap; va_start(ap, n); int v = va_arg(ap, int); va_end(ap); return v; }
+static void nested(int k) {
+    int *p = &((int){ 5 }); double *d = &(((double){ 2.5 }));
+    struct s **q = (struct s *[]){ &(struct s){ k }, &((struct s){ k + 1 }) };
+    int *v = (int[]){ first(1, k + 2), first(2, k + 3, 0) };
+    struct arr *m = (struct arr[]){ make(k), make(k + 4) };
+    int **r = (int *[]){ &((int){ k + 5 }) };
+    *p += 1;
+    printf("%d %g %d %d %d %d %d %d %d\n", *p, *d, q[0]->i, q[1]->i, v[0], v[1], m[0].a[2], m[1].n, *r[0]);
+}
+
+int main(void) { printf("%d\n", example()); comma_statements(); in_order(); arms(1); arms(0); loops(); elements(); nested(1); return 0; }
