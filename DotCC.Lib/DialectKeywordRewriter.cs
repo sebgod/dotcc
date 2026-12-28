@@ -135,6 +135,7 @@ internal sealed class DialectKeywordRewriter : RewritingTokenStream
             // accept it under any -std). Promoting after macro expansion keeps a portable
             // header's `#ifndef __GNUC__ / #define __attribute__(x)` in charge.
             ["__attribute__"] = (1990, map["__attribute__"], "__attribute__"),
+            ["__attribute"] = (1990, map["__attribute__"], "__attribute__"),
 
             // GNU `__thread`, the thread storage class gcc, clang and tcc had before C11's
             // `_Thread_local`, onto that terminal. A reserved spelling, so from C90 on too.
@@ -144,6 +145,14 @@ internal sealed class DialectKeywordRewriter : RewritingTokenStream
 
     protected override void ProcessToken(Item token)
     {
+        // GNU `__extension__` before a declaration or an expression only silences
+        // gcc's -pedantic warnings, so it is dropped. After macro expansion, so a
+        // header's `#define __extension__` still wins.
+        if (token.ID == _idSymbol && token.Content is "__extension__")
+        {
+            return;
+        }
+
         if (token.ID == _idSymbol
             && token.Content is string name
             && _promotions.TryGetValue(name, out var p)

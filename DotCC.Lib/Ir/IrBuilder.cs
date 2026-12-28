@@ -285,12 +285,13 @@ internal sealed partial class IrBuilder
     /// whole program numbers them. An object names one by its members' parse fingerprint: a
     /// header struct's anonymous member is then the same type, behind the same hidden field,
     /// in every unit that includes it, as the linker's one copy of the struct requires. The
-    /// <c>#pragma pack</c> cap <paramref name="pack"/> is part of that name, since the same
+    /// <c>#pragma pack</c> cap <paramref name="pack"/> and the <c>packed</c> / <c>aligned</c> of
+    /// <paramref name="layout"/> are part of that name, since the same
     /// members under another cap are another layout.
     /// </summary>
-    private string AnonAggregateName(Item memberList, bool isUnion, int pack) => ObjectKey is null
+    private string AnonAggregateName(Item memberList, bool isUnion, int pack, GnuLayout layout) => ObjectKey is null
         ? $"__Anon{_anonAggrSeq++}"
-        : $"__Anon{(isUnion ? 'U' : 'S')}{(pack > 0 ? $"P{pack}" : "")}_{Fingerprints.Of(memberList).A:x16}";
+        : $"__Anon{(isUnion ? 'U' : 'S')}{(pack > 0 ? $"P{pack}" : "")}{(layout.Packed ? "K" : "")}{(layout.Align > 0 ? $"A{layout.Align}" : "")}_{Fingerprints.Of(memberList).A:x16}";
 
     // ---- top level -------------------------------------------------------
 
@@ -321,19 +322,20 @@ internal sealed partial class IrBuilder
         switch (fn.Content)
         {
             // C23 `[[attr]]` prepending a file-scope declaration — gate C23,
-            // collect the attrs dotcc lowers (`noreturn` → [DoesNotReturn],
-            // `deprecated` → [Obsolete]; every other attr is ACCEPTED + IGNORED),
+            // collect the attrs dotcc lowers (CollectAttrs),
             // then unwrap to the inner declaration, which applies them if it
             // declares a function (ApplyFnMarkers). Chained specs recurse and
             // accumulate; a non-function declaration ignores them (the clear).
             case C.AttrFn a:
                 Gate(2023, "[[attributes]]", fn);
-                CollectDeclAttrs(a.Arg1);
+                _pendingAttrs = _pendingAttrs.Merge(CollectAttrs(a.Arg1, gnuSyntax: false));
+                var outerLayout = _pendingLayout;
+                var listLayout = SpecifierListLayout(a.Arg1, fn);
+                // A function's body has declarations of its own, which these do not reach.
+                _pendingLayout = a.Arg4.Content is C.FuncDef ? default : Merge(outerLayout, listLayout);
                 BuildTopLevel(a.Arg4);
-                _pendingAttrNoreturn = false;
-                _pendingAttrDeprecated = null;
-                _pendingAttrNodiscard = null;
-                _pendingAttrConstructor = null;
+                _pendingAttrs = default;
+                _pendingLayout = outerLayout;
                 break;
             case C.FuncDef d: BuildFuncDef(d.Arg0, d.Arg1, Fingerprints.Of(fn)); break;
             // A header-defined file-scope variable (chibi sexp.h's `static const
@@ -408,8 +410,7 @@ internal sealed partial class IrBuilder
     {
         _sawThreadLocalSpec = false; // consumed below: set by THIS declaration's spec resolution
         _sawConstexprSpec = false;   // same discipline
-        _sawNoreturnSpec = false;    // a function declarator's `_Noreturn` / `inline`
-        _sawInlineSpec = false;
+        _specAttrs = default;        // a function declarator's `_Noreturn` / `inline` / attributes
         var isRegister = DeclaresRegister(typeItem);
         WalkDeclList(typeItem, listItem, d =>
         {
@@ -529,15 +530,15 @@ internal sealed partial class IrBuilder
     }
 
     // ---- function markers (inline / noreturn / deprecated) ----------------
-    // _sawNoreturnSpec/_sawInlineSpec: the signature's spec resolution saw the
-    // `_Noreturn` (C11; the C23 lowercase `noreturn` arrives pre-promoted onto the
-    // same terminal) / `inline` (C99) function specifier — reset by BuildFuncDef
-    // immediately before ExtractFnSig, and at the start of every declaration that
-    // may hold a function declarator, so only THIS declaration's specifiers count. _pendingAttrNoreturn/_pendingAttrDeprecated:
-    // the recognized attrs of an enclosing C23 `[[…]]` specifier (BuildTopLevel's
-    // AttrFn case), consumed by the wrapped function declaration and cleared on unwind.
-    private bool _sawNoreturnSpec;
-    private bool _sawInlineSpec;
+    // _specAttrs: what the declaration specifiers ask for, seen as the signature's
+    // type resolves: `_Noreturn` (C11; the C23 lowercase `noreturn` arrives
+    // pre-promoted onto the same terminal), `inline` (C99) and GNU attribute runs.
+    // Reset at the start of every declaration that may hold a function declarator,
+    // so only THIS declaration's specifiers count. _pendingAttrs: the attributes of
+    // an enclosing C23 `[[…]]` specifier, consumed by the wrapped declaration and
+    // cleared on unwind.
+    private AttrFacts _specAttrs;
+    private AttrFacts _pendingAttrs;
     // `_Thread_local` (C11) seen by a FILE-SCOPE declaration's spec resolution —
     // reset + consumed by BuildGlobalDecls (block scope rejects immediately in
     // RecordDeclSpecs instead, so the flag never carries block-scope state).
@@ -546,15 +547,6 @@ internal sealed partial class IrBuilder
     // by BuildGlobalDecls (file scope) and BuildDeclList (block scope; C23 allows
     // both). The declared symbol binds its ConstEval'd value.
     private bool _sawConstexprSpec;
-    private bool _pendingAttrNoreturn;
-    private string? _pendingAttrDeprecated;
-    // The recognized C23 `[[nodiscard]]` / `[[nodiscard("reason")]]` of an enclosing
-    // `[[…]]` specifier (null = absent, "" = message-less), consumed by the wrapped
-    // function declaration (ApplyFnMarkers → Symbol.Nodiscard) and cleared on unwind.
-    private string? _pendingAttrNodiscard;
-    // The priority of an enclosing `[[gnu::constructor]]` (GCC's attribute in C23's namespaced
-    // spelling): null = absent, IrModule.DefaultConstructorPriority = no priority given.
-    private int? _pendingAttrConstructor;
 
     /// <summary>Record one function/storage specifier prefix of the declaration
     /// being built — `_Noreturn` (gated C11) and `inline` for the enclosing function
@@ -568,8 +560,8 @@ internal sealed partial class IrBuilder
     {
         switch (spec)
         {
-            case "_Noreturn": Gate(2011, "_Noreturn", pos); _sawNoreturnSpec = true; break;
-            case "inline": _sawInlineSpec = true; break; // no gate — pre-C99 rejection is structural (rule 2)
+            case "_Noreturn": Gate(2011, "_Noreturn", pos); _specAttrs = _specAttrs with { NoReturn = true }; break;
+            case "inline": _specAttrs = _specAttrs with { Inline = true }; break; // no gate — pre-C99 rejection is structural (rule 2)
             case "_Thread_local":
                 Gate(2011, "_Thread_local", pos);
                 if (_sawConstexprSpec) { ConstexprWithThreadLocal(pos); }
@@ -639,77 +631,6 @@ internal sealed partial class IrBuilder
     private static bool ConstexprRepresentable(long v, CType t) =>
         t.Unqualified is not CType.Prim p || p.Bits >= 64 || p.Holds(v);
 
-    /// <summary>Walk a DECLARATION's <c>AttrList</c> collecting the attributes that
-    /// stick to the declared function symbol: `noreturn` (a bare ID pre-C23; the
-    /// promoted `_Noreturn` keyword under c23) → [DoesNotReturn], `deprecated` (bare
-    /// or with a string-literal message) → [Obsolete], and `nodiscard` (bare or with
-    /// a reason) → the -Wunused-result discard warning. The remaining C23 standard
-    /// attributes carry nothing HERE: `maybe_unused` has teeth only on a block-scope
-    /// declaration (handled on the built DeclStmt — see the `C.AttrStmt` case, not
-    /// this decl path; on a function/global C# never warns, so it's a true no-op),
-    /// `fallthrough` attaches to a statement (<see cref="AttrListHasFallthrough"/>),
-    /// and `unsequenced` / `reproducible` are purity hints with no teeth-bearing .NET
-    /// counterpart — mapping them to the vestigial [Pure] (the JIT ignores it) would
-    /// be cosmetic, so they are recognized-standard-but-DELIBERATELY-inert. Vendor
-    /// namespaced attrs (`gnu::aligned(N)`, …) are likewise accepted + ignored.</summary>
-    private void CollectDeclAttrs(Item it)
-    {
-        switch (it.Content)
-        {
-            case C.AttrListCons c: CollectDeclAttrs(c.Arg0); CollectDeclAttrs(c.Arg2); break;
-            case C.AttrNoreturn: _pendingAttrNoreturn = true; break;
-            case C.Attr a when IsBareAttr(a, "noreturn"): _pendingAttrNoreturn = true; break;
-            // `deprecated` and `nodiscard`, bare, with empty parens or with a reason:
-            // a null argument (no clause, or `()`) gives the empty message.
-            case C.Attr a when AttrNameOf(a) is (null, "deprecated"):
-                _pendingAttrDeprecated ??= TryStringLiteral(AttrArgOf(a)) ?? "";
-                break;
-            case C.Attr a when AttrNameOf(a) is (null, "nodiscard"):
-                _pendingAttrNodiscard ??= TryStringLiteral(AttrArgOf(a)) ?? "";
-                break;
-            // GCC's constructor attribute, `[[gnu::constructor]]` or with a priority,
-            // `[[gnu::constructor(101)]]`: the function runs before main. A bare or
-            // empty `[[gnu::constructor()]]` (a null argument) takes the default priority.
-            case C.Attr a when AttrNameOf(a) is ("gnu" or "__gnu__", "constructor" or "__constructor__"):
-                _pendingAttrConstructor ??= AttrArgOf(a) is { } prio
-                    ? (int)(ConstEval(BuildExpr(prio))
-                        ?? throw new IrUnsupportedException("a constructor priority that is not an integer constant expression"))
-                    : IrModule.DefaultConstructorPriority;
-                break;
-            default: break; // all other attribute shapes: accepted + ignored
-        }
-    }
-
-    /// <summary>Walk the list of a GNU <c>__attribute__((...))</c> specifier and record
-    /// the attributes with a lowering of their own for the declaration being built:
-    /// <c>noreturn</c> marks the function as the <c>_Noreturn</c> specifier does, and
-    /// <c>always_inline</c> as <c>inline</c> does. GCC spells every attribute either
-    /// bare or wrapped in double underscores (<c>__noreturn__</c>), which name the same
-    /// attribute. The rest (<c>noinline</c>, <c>aligned</c>, <c>format</c>, ...) are
-    /// accepted and ignored, as clang ignores an attribute it does not know.</summary>
-    private void CollectGnuAttrs(Item it)
-    {
-        switch (it.Content)
-        {
-            case C.AttrListCons c: CollectGnuAttrs(c.Arg0); CollectGnuAttrs(c.Arg2); break;
-            case C.Attr { Arg0.Content: C.AttrStdName n }:
-                switch (GnuAttrName(Tok(n.Arg0)))
-                {
-                    case "noreturn": _sawNoreturnSpec = true; break;
-                    case "always_inline": _sawInlineSpec = true; break;
-                }
-                break;
-            default: break;
-        }
-    }
-
-    /// <summary>A GNU attribute's name without the double underscores it may be
-    /// wrapped in (<c>__noreturn__</c> is <c>noreturn</c>).</summary>
-    private static string GnuAttrName(string name) =>
-        name.Length > 4 && name.StartsWith("__", StringComparison.Ordinal) && name.EndsWith("__", StringComparison.Ordinal)
-            ? name[2..^2]
-            : name;
-
     /// <summary>An attribute's namespace and name (C23 6.7.12.1's attribute-token):
     /// <c>(null, "deprecated")</c> for a standard attribute, <c>("gnu", "aligned")</c>
     /// for a prefixed one.</summary>
@@ -730,35 +651,6 @@ internal sealed partial class IrBuilder
         _ => null,
     };
 
-    /// <summary>True when <paramref name="a"/> is the standard attribute
-    /// <paramref name="name"/> with no namespace and no argument clause.</summary>
-    private static bool IsBareAttr(C.Attr a, string name) =>
-        a.Arg1 is null && AttrNameOf(a) is (null, var n) && n == name;
-
-    /// <summary>True when an <c>AttrList</c> contains the C23 <c>[[fallthrough]]</c>
-    /// attribute (a bare identifier). Recognized structurally — like the attributes in
-    /// <see cref="CollectDeclAttrs"/> — but kept separate: fallthrough attaches to a
-    /// statement (a switch fall-through point), not to a declared symbol, so it drives
-    /// <see cref="CheckImplicitFallthrough"/> rather than a <c>_pendingAttr*</c> flag.</summary>
-    private bool AttrListHasFallthrough(Item it) => it.Content switch
-    {
-        C.AttrListCons c => AttrListHasFallthrough(c.Arg0) || AttrListHasFallthrough(c.Arg2),
-        C.Attr a => IsBareAttr(a, "fallthrough"),
-        _ => false,
-    };
-
-    /// <summary>True when an <c>AttrList</c> contains the C23 <c>[[maybe_unused]]</c>
-    /// attribute (a bare identifier). Kept separate from <see cref="CollectDeclAttrs"/>
-    /// for the same reason as fallthrough: it attaches to the STATEMENT (a block-scope
-    /// declaration whose local(s) might go unread), not to a declared function symbol,
-    /// so it rides the built <see cref="DeclStmt"/> — see the <c>C.AttrStmt</c> case.</summary>
-    private bool AttrListHasMaybeUnused(Item it) => it.Content switch
-    {
-        C.AttrListCons c => AttrListHasMaybeUnused(c.Arg0) || AttrListHasMaybeUnused(c.Arg2),
-        C.Attr a => IsBareAttr(a, "maybe_unused"),
-        _ => false,
-    };
-
     /// <summary>The decoded UTF-8 text of a string-literal expression item, or null
     /// when the expression isn't a plain string literal or is absent (the empty
     /// argument of an attribute call, <c>deprecated()</c>). Structural (AST) recognition;
@@ -774,18 +666,9 @@ internal sealed partial class IrBuilder
     }
 
     /// <summary>Apply the collected function markers to a just-declared function
-    /// symbol: the `_Noreturn` specifier seen by this signature's spec resolution
-    /// and any recognized attribute from an enclosing `[[…]]` specifier. Additive —
-    /// a marker spelled on either the prototype or the definition sticks to the
-    /// shared symbol, so the emitted method carries it either way.</summary>
-    private void ApplyFnMarkers(Symbol sym)
-    {
-        if (_sawNoreturnSpec || _pendingAttrNoreturn) { sym.IsNoReturn = true; }
-        if (_sawInlineSpec) { sym.IsInline = true; }
-        if (_pendingAttrDeprecated is { } dep && sym.Deprecated is null) { sym.Deprecated = dep; }
-        if (_pendingAttrNodiscard is { } nd && sym.Nodiscard is null) { sym.Nodiscard = nd; }
-        if (_pendingAttrConstructor is { } prio) { sym.ConstructorPriority ??= prio; }
-    }
+    /// symbol: what this signature's specifiers and any enclosing `[[…]]`
+    /// specifier ask for.</summary>
+    private void ApplyFnMarkers(Symbol sym) => ApplyAttrFacts(sym, _specAttrs.Merge(_pendingAttrs));
 
     /// <summary>Warn (gcc <c>-Wunused-result</c>, on by default — the attribute's
     /// whole purpose is to diagnose the discard) when a call whose callee is declared
@@ -801,7 +684,9 @@ internal sealed partial class IrBuilder
         {
             var suffix = reason.Length > 0 ? $": \"{reason}\"" : "";
             Diagnostics.Add(new Diagnostic(Severity.Warning,
-                $"ignoring return value of '{sym.Name}', declared with attribute 'nodiscard'{suffix}",
+                sym.WarnUnusedResult
+                    ? $"ignoring return value of '{sym.Name}' declared with attribute 'warn_unused_result'"
+                    : $"ignoring return value of '{sym.Name}', declared with attribute 'nodiscard'{suffix}",
                 pos, _file));
         }
     }
@@ -848,8 +733,7 @@ internal sealed partial class IrBuilder
 
     private void BuildFuncDef(Item fnSig, Item block, Frontends.ParseFingerprints.Fp print)
     {
-        _sawNoreturnSpec = false;
-        _sawInlineSpec = false;
+        _specAttrs = default;
         // A function definition is `extern` or `static` (C11 6.9.1p4); gcc's wording,
         // an error for `register` and `typedef` and a warning for `auto`.
         if (CheckDeclSpecs(FnSigType(fnSig)) is { } storage and (SpecKw.Register or SpecKw.Typedef or SpecKw.Auto))
@@ -950,18 +834,15 @@ internal sealed partial class IrBuilder
         }
 
         ApplyFnMarkers(funcSym);
+        if (fnSig.Content is C.FnSig definition)
+        {
+            ApplyGnuAttrs(funcSym, ParenAttributes(definition.Arg1));
+            WarnPackedIgnored(Merge(SpecifierLayout(definition.Arg0),
+                Merge(LayoutOfRuns(ParenAttributes(definition.Arg1)), PointerLayout(definition.Arg1))), definition.Arg1);
+        }
         _unitFunctions.Add(funcSym);
         if (_libraryUnit && !sig.IsStatic) { Module.LibraryFunctions.Add(sig.Name); }
-        if (funcSym.ConstructorPriority is not null && !Module.Constructors.Contains(funcSym))
-        {
-            // The program calls a constructor with no arguments, before main.
-            if (sig.Params.Count > 0)
-            {
-                Diagnostics.Add(new Diagnostic(Severity.Error,
-                    $"constructor '{sig.Name}' must take no parameters", SrcPos.From(fnSig), _file));
-            }
-            else { Module.Constructors.Add(funcSym); }
-        }
+        RegisterConstructor(funcSym, sig.Params.Count, sig.Name, SrcPos.From(fnSig));
         _symbols.BeginFunction();
         _setjmpCalls.Clear(); // per-function stray-setjmp tracking (see the field)
         _undeclaredReported.Clear();
@@ -1110,6 +991,8 @@ internal sealed partial class IrBuilder
         if (paramList is null) { variadic = false; return acc; }
         var vararg = false;
         var unnamed = 0;
+        // A parameter's specifiers and attributes are its own, never the function's.
+        var markers = _specAttrs;
         void Walk(Item it)
         {
             switch (it.Content)
@@ -1128,23 +1011,31 @@ internal sealed partial class IrBuilder
                     var name = Tok(DeclaredName(p.Arg1) ?? throw new IrUnsupportedException(TypeName(p.Arg1.Content)));
                     CheckParamSpecs(p.Arg0, name);
                     var declared = DeclaratorType(ResolveType(p.Arg0), p.Arg1);
+                    WarnPackedIgnored(Merge(SpecifierLayout(p.Arg0), Merge(PointerLayout(p.Arg1),
+                        LayoutOfRuns([p.Arg2, .. ParenAttributes(p.Arg1)]))), p.Arg1);
                     acc.Add(new(DecayParam(declared.Type), name) { IsRegister = DeclaresRegister(p.Arg0) });
                     break;
                 }
                 // An unnamed parameter (`int f(int, char *, int (*)(void))`): a type
                 // name, adjusted the same way; C# requires a name, so it gets one.
-                case C.ParamAbstract p:
-                {
-                    CheckParamSpecs(p.Arg0, null);
-                    var type = ResolveType(p.Arg0);
-                    if (p.Arg1 is { } declarator) { type = DeclaratorType(type, declarator).Type; }
-                    acc.Add(new(DecayParam(type), "_p" + unnamed++));
+                case C.ParamAbstract p: Unnamed(p.Arg0, p.Arg1); break;
+                case C.ParamAbstractAttr p:
+                    Unnamed(p.Arg0, p.Arg1);
+                    WarnPackedIgnored(LayoutOfRun(p.Arg2), p.Arg2);
                     break;
-                }
                 default: throw new IrUnsupportedException(TypeName(it.Content));
             }
         }
+        void Unnamed(Item typeItem, Item? declarator)
+        {
+            CheckParamSpecs(typeItem, null);
+            var type = ResolveType(typeItem);
+            if (declarator is not null) { type = DeclaratorType(type, declarator).Type; }
+            WarnPackedIgnored(Merge(SpecifierLayout(typeItem), PointerLayout(declarator)), typeItem);
+            acc.Add(new(DecayParam(type), "_p" + unnamed++));
+        }
         Walk(paramList);
+        _specAttrs = markers;
         variadic = vararg;
         // `(void)`: an unnamed parameter of type void as the only item means the
         // function has no parameters (C11 6.7.6.3p10).
@@ -1177,7 +1068,7 @@ internal sealed partial class IrBuilder
     /// <c>enum : T { … }</c>. Returns the enum's <see cref="CType"/> (the
     /// <see cref="CType.Enum"/>, or that underlying type for the anonymous form), so
     /// a typedef caller can alias the name to it.</summary>
-    private CType RegisterEnum(string? tag, Item? baseType, Item enumList, string? typedefName = null)
+    private CType RegisterEnum(string? tag, Item? baseType, Item enumList, string? typedefName = null, bool packed = false)
     {
         var underlying = baseType is { } bt ? ResolveType(bt) : CType.Int;
         if (baseType is { } baseItem) { Gate(2023, "enum with a fixed underlying type", baseItem); }
@@ -1186,6 +1077,8 @@ internal sealed partial class IrBuilder
         var enumName = tag ?? typedefName;
         CType.Enum? enumType = enumName is null ? null : new CType.Enum(enumName, underlying);
         var members = new List<EnumMember>();
+        var declared = new List<Symbol>();
+        var values = new List<long>();
         long next = 0;
         void Walk(Item it)
         {
@@ -1194,8 +1087,8 @@ internal sealed partial class IrBuilder
                 case C.EnumListCons c: Walk(c.Arg0); Walk(c.Arg2); break;
                 case C.EnumListOne o: Walk(o.Arg0); break;
                 case C.EnumListTrail t: Walk(t.Arg0); break;  // trailing `,` — no member
-                case C.EnumItem e: Add(Tok(e.Arg0), null); break;
-                case C.EnumItemInit e: Add(Tok(e.Arg0), e.Arg2); break;
+                case C.EnumItem e: WarnPackedIgnored(LayoutOfRuns([e.Arg1]), e.Arg0); Add(Tok(e.Arg0), null); break;
+                case C.EnumItemInit e: WarnPackedIgnored(LayoutOfRuns([e.Arg1]), e.Arg0); Add(Tok(e.Arg0), e.Arg3); break;
                 default: throw new IrUnsupportedException(TypeName(it.Content));
             }
         }
@@ -1206,15 +1099,28 @@ internal sealed partial class IrBuilder
                 next = ConstEval(BuildExpr(vi))
                     ?? throw new IrUnsupportedException("non-constant enum initializer for " + name);
             }
-            _symbols.Declare(new Symbol
+            declared.Add(_symbols.Declare(new Symbol
             {
                 Name = name, Kind = SymKind.EnumConst,
                 Type = (CType?)enumType ?? underlying, ConstValue = next, IsGlobal = true,
-            });
+            }));
+            values.Add(next);
             if (enumType is not null) { members.Add(new EnumMember(name, next)); }
             next++;
         }
         Walk(enumList);
+        // GNU `packed`: the smallest integer type that holds every enumerator (a fixed
+        // underlying type stands). An untagged enum's constants stay `int`.
+        if (packed && baseType is null)
+        {
+            underlying = SmallestIntegerFor(values);
+            if (enumType is not null)
+            {
+                enumType = new CType.Enum(enumType.Name, underlying);
+                _packedEnums.Add(enumType.Name);
+                foreach (var sym in declared) { sym.Type = enumType; }
+            }
+        }
         if (enumType is not null)
         {
             if (tag is not null) { _enumTypes[tag] = enumType; }
@@ -1223,6 +1129,25 @@ internal sealed partial class IrBuilder
         return (CType?)enumType ?? underlying;
     }
 
+
+    /// <summary>The smallest integer type that holds every one of an enum's values, unsigned
+    /// when none is negative (gcc's choice for a <c>packed</c> enum).</summary>
+    private static CType SmallestIntegerFor(IReadOnlyList<long> values)
+    {
+        long min = 0, max = 0;
+        foreach (var v in values)
+        {
+            min = Math.Min(min, v);
+            max = Math.Max(max, v);
+        }
+        if (min >= 0)
+        {
+            return max <= byte.MaxValue ? CType.UChar : max <= ushort.MaxValue ? CType.UShort : max <= uint.MaxValue ? CType.UInt : CType.ULong;
+        }
+        return min >= sbyte.MinValue && max <= sbyte.MaxValue ? CType.SChar
+            : min >= short.MinValue && max <= short.MaxValue ? CType.Short
+            : min >= int.MinValue && max <= int.MaxValue ? CType.Int : CType.Long;
+    }
 
     // ---- structs / unions ------------------------------------------------
 
@@ -1234,7 +1159,7 @@ internal sealed partial class IrBuilder
     /// <see cref="RuntimeTypeNames.IsRuntimeOwnedAggregate"/>) is registered the same way, marked
     /// <see cref="StructTypeDef.IsRuntimeOwned"/> so the backend emits no second type for it.
     /// <paramref name="pack"/> is the <c>#pragma pack</c> cap it was written under (0: none).</summary>
-    private void BuildStructDef(string? tag, Item memberList, string? alias, bool isUnion, bool synthetic, int pack)
+    private void BuildStructDef(string? tag, Item memberList, string? alias, bool isUnion, bool synthetic, int pack, GnuLayout layout)
     {
         var canonical = tag ?? alias ?? throw new IrUnsupportedException("struct with neither tag nor typedef name");
         RejectReservedTypeName(canonical, isUnion ? "union" : "struct");
@@ -1245,6 +1170,7 @@ internal sealed partial class IrBuilder
             _structFields[canonical] = fields;
             _structIsUnion[canonical] = isUnion;
             RecordPack(canonical, pack);
+            ApplyGnuLayout(canonical, fields, isUnion, layout, memberList);
             var runtimeOwned = synthetic && RuntimeTypeNames.IsRuntimeOwnedAggregate(canonical);
             Types.Add(new StructTypeDef(canonical, fields, isUnion, IsRuntimeOwned: runtimeOwned, Pack: pack));
         }
@@ -1275,6 +1201,9 @@ internal sealed partial class IrBuilder
     private List<StructField> BuildStructFields(Item memberList, string owner)
     {
         var fields = new List<StructField>();
+        // A member's specifiers and attributes are its own, never the enclosing
+        // declaration's.
+        var markers = _specAttrs;
         void Member(Item m)
         {
             switch (m.Content)
@@ -1291,9 +1220,25 @@ internal sealed partial class IrBuilder
                 // is no accessible member and positional initializers skip it.
                 case C.StructMemberList sm:
                     CheckMemberSpecs(sm.Arg0);
+                    // What the specifiers say applies to every declarator of the member.
+                    var shared = default(GnuLayout?);
+                    GnuLayout MemberLayout(IReadOnlyList<Item>? attrs, GnuLayout pointer)
+                    {
+                        shared ??= SpecifierLayout(sm.Arg0);
+                        return Merge(shared.Value, Merge(LayoutOfRuns(attrs), pointer));
+                    }
                     WalkDeclList(sm.Arg0, sm.Arg1,
-                        d => fields.Add(new StructField(d.Name, MemberDeclaratorType(d, m))),
-                        (name, type, width) => fields.Add(new StructField(name, type, BitFieldWidth(width))));
+                        d =>
+                        {
+                            var type = MemberDeclaratorType(d, m);
+                            var layout = MemberLayout(d.Attrs, d.PointerLayout);
+                            fields.Add(new StructField(d.Name, type, Packed: layout.Packed, Align: layout.Align));
+                        },
+                        (name, type, width, attrs) =>
+                        {
+                            var layout = MemberLayout(attrs, default);
+                            fields.Add(new StructField(name, type, BitFieldWidth(width), layout.Packed, layout.Align));
+                        });
                     break;
                 // A member declaration with no declarators: a C11 anonymous
                 // struct/union member (its fields promoted into the parent, held in a
@@ -1306,6 +1251,7 @@ internal sealed partial class IrBuilder
             }
         }
         Member(memberList);
+        _specAttrs = markers;
         return fields;
     }
 
@@ -1317,21 +1263,23 @@ internal sealed partial class IrBuilder
     /// nested aggregate type, add a hidden container field to the parent, and record
     /// each inner field as promoted (so <c>parent.inner</c> rewrites to
     /// <c>parent.hidden.inner</c> at access time, keeping the union's overlap /
-    /// the struct's sequential layout).</summary>
-    private void AddAnonMember(Item innerMemberList, string owner, List<StructField> parentFields, bool isUnion, int pack)
+    /// the struct's sequential layout). <paramref name="quals"/> qualify every inner field.</summary>
+    private void AddAnonMember(Item innerMemberList, string owner, List<StructField> parentFields, bool isUnion, int pack,
+        GnuLayout layout, GnuLayout member, TypeQual quals)
     {
-        var nested = AnonAggregateName(innerMemberList, isUnion, pack);
+        var nested = AnonAggregateName(innerMemberList, isUnion, pack, layout);
         if (!_structFields.TryGetValue(nested, out var innerFields))
         {
             innerFields = BuildStructFields(innerMemberList, nested);
             _structFields[nested] = innerFields;
             _structIsUnion[nested] = isUnion;
             RecordPack(nested, pack);
+            ApplyGnuLayout(nested, innerFields, isUnion, layout, innerMemberList);
             Types.Add(new StructTypeDef(nested, innerFields, isUnion, Pack: pack));
         }
 
         var hidden = "__anon_" + nested;
-        parentFields.Add(new StructField(hidden, new CType.Named(nested)));
+        parentFields.Add(new StructField(hidden, new CType.Named(nested).WithQuals(quals), Packed: member.Packed, Align: member.Align));
 
         if (!_promoted.TryGetValue(owner, out var pm)) { _promoted[owner] = pm = new(StringComparer.Ordinal); }
         foreach (var f in innerFields) { pm[f.Name] = (hidden, nested); }
@@ -1398,19 +1346,19 @@ internal sealed partial class IrBuilder
         C.TypeName t => ResolveTypeName(Tok(t.Arg0)),
         // `enum Tag` as a type — the registered real C# enum, or plain int if the
         // tag is unknown (forward/opaque) or names an anonymous int-constant enum.
-        C.TypeEnum te => _enumTypes.TryGetValue(Tok(te.Arg1), out var et) ? et : CType.Int,
+        C.TypeEnum te => EnumReference(te, it),
         // `struct Tag` / `union Tag` as a type — the canonical C# struct name.
-        C.TypeStruct t => TagReference(t.Arg1),
-        C.TypeUnion t => TagReference(t.Arg1),
+        C.TypeStruct t => TaggedReference(t.Arg1, t.Arg2),
+        C.TypeUnion t => TaggedReference(t.Arg1, t.Arg2),
         // Tag definitions (C11 6.7.2.1 / 6.7.2.2): the type is defined once per
         // occurrence and the declaration goes on with it (`static const struct X
         // { … } t[] = …;`, `union { int i; float f; } u;`, `typedef enum { … } Mode;`).
         // An untagged definition has a null tag (Arg1, the optional ID).
-        C.TypeStructDef t => DefineAggregate(it, OptTok(t.Arg1), t.Arg3, isUnion: false),
-        C.TypeUnionDef t => DefineAggregate(it, OptTok(t.Arg1), t.Arg3, isUnion: true),
+        C.TypeStructDef t => DefineAggregate(it, OptTok(t.Arg2), t.Arg4, isUnion: false),
+        C.TypeUnionDef t => DefineAggregate(it, OptTok(t.Arg2), t.Arg4, isUnion: true),
         // An enum (C23 6.7.2.2) has a null tag (Arg1) when untagged and a null
         // EnumBase (Arg2) when it has no fixed underlying type.
-        C.EnumSpecifier t => DefineEnum(it, OptTok(t.Arg1), t.Arg2 is { Content: C.EnumBase b } ? b.Arg1 : null, t.Arg4),
+        C.EnumSpecifier t => DefineEnum(it, OptTok(t.Arg2), t.Arg3 is { Content: C.EnumBase b } ? b.Arg1 : null, t.Arg5),
         // Storage classes and function specifiers, a Type prefix or suffix (C11
         // 6.7.1, 6.7.4): dropped from the type. The declaration reads its storage
         // class structurally (DeclSpecsOf); the ones with a lowering of their own
@@ -1433,15 +1381,16 @@ internal sealed partial class IrBuilder
     /// keyed by the Type item), so the field that holds it and every member access
     /// agree on one struct. A source position is no key: two headers can hold
     /// anonymous definitions at the same line and column.</summary>
-    private CType ResolveAnonAggregate(Item memberListItem, bool isUnion, int pack)
+    private CType ResolveAnonAggregate(Item memberListItem, bool isUnion, int pack, GnuLayout layout)
     {
-        var name = AnonAggregateName(memberListItem, isUnion, pack);
+        var name = AnonAggregateName(memberListItem, isUnion, pack, layout);
         if (!_structFields.ContainsKey(name))
         {
             var fields = BuildStructFields(memberListItem, name);
             _structFields[name] = fields;
             _structIsUnion[name] = isUnion;
             RecordPack(name, pack);
+            ApplyGnuLayout(name, fields, isUnion, layout, memberListItem);
             Types.Add(new StructTypeDef(name, fields, isUnion, Pack: pack));
         }
         return new CType.Named(name);
@@ -1453,6 +1402,20 @@ internal sealed partial class IrBuilder
     private void RecordPack(string name, int pack)
     {
         if (pack > 0) { Module.StructPack[name] = pack; }
+    }
+
+    /// <summary><c>enum Tag</c> as a type: the registered enum, or plain int if the tag is
+    /// unknown (forward/opaque) or names an anonymous int-constant enum.</summary>
+    private CType EnumReference(C.TypeEnum te, Item it)
+    {
+        CheckTagReference(te.Arg1, it);
+        return _enumTypes.TryGetValue(Tok(te.Arg2), out var et) ? et : CType.Int;
+    }
+
+    private CType TaggedReference(Item? attrs, Item tag)
+    {
+        CheckTagReference(attrs, tag);
+        return TagReference(tag);
     }
 
     /// <summary>`struct Tag` / `union Tag` as a type: the canonical C# struct name. A tag the
@@ -1482,7 +1445,7 @@ internal sealed partial class IrBuilder
     {
         if (spec.Content is C.SpecGnuAttr g)
         {
-            if (g.Arg3 is { } attrs) { CollectGnuAttrs(attrs); }
+            _specAttrs = _specAttrs.Merge(CollectAttrs(g.Arg0, gnuSyntax: true));
             return ResolveType(inner);
         }
         var kw = SpecOf(spec);
@@ -1707,7 +1670,11 @@ internal sealed partial class IrBuilder
     /// declarator applied. A variably modified one (<c>int[n]</c>) is not supported.</summary>
     private CType AbstractType(C.TypeNameOf tn)
     {
+        // A type name's attributes are its own, never the enclosing declaration's.
+        var markers = _specAttrs;
         var t = ResolveType(tn.Arg0);
+        _specAttrs = markers;
+        WarnPackedIgnored(Merge(SpecifierLayout(tn.Arg0), PointerLayout(tn.Arg1)), tn.Arg0);
         if (tn.Arg1 is not { } declarator) { return t; }
         var parts = DeclaratorType(t, declarator);
         return parts.VlaDims is null
@@ -1819,7 +1786,7 @@ internal sealed partial class IrBuilder
         // Building the controlling expr may touch builder side-state (AddressTaken,
         // referenced-function tracking) even though the node is discarded —
         // semantically harmless (worst case a pessimized nint global).
-        var ctrl = LvalueConvert(BuildExpr(g.Arg2).Type);
+        var ctrl = LvalueConvert(OperandType(BuildExpr(g.Arg2)));
 
         // Collect associations in source order.
         var typed = new List<(CType Type, Item Expr, Item Assoc)>();
@@ -1904,7 +1871,9 @@ internal sealed partial class IrBuilder
     {
         Gate(2011, "_Alignas", it);
         var t = ResolveType(inner);
-        CheckAlignasStrictEnough(AlignOfConst(TypeNameType(operandType, TypeNameSite.SpecifierQualifierList)), t, it);
+        var align = AlignOfConst(TypeNameType(operandType, TypeNameSite.SpecifierQualifierList));
+        CheckAlignasStrictEnough(align, t, it);
+        _alignasValues[it] = align;
         return t;
     }
 
@@ -1930,6 +1899,7 @@ internal sealed partial class IrBuilder
             }
             else
             {
+                _alignasValues[it] = (int)Math.Min(align, 1 << 28);
                 CheckAlignasStrictEnough(align, t, it);
             }
         }
@@ -2097,23 +2067,31 @@ internal sealed partial class IrBuilder
             // emits nothing. The message-less arity gates C23.
             case C.StaticAssertDecl s: BuildStaticAssert(s, it, pos); return EmptyStmt(pos);
             // C23 `[[attr]]` prepending a statement / block-scope declaration —
-            // gate C23, then unwrap to the inner statement. Two recognized attrs
-            // carry meaning here; every other shape is accepted + ignored:
+            // gate C23, then unwrap to the inner statement:
             //   `[[fallthrough]];` arrives as a wrapped EMPTY statement and leaves a
             //     FallthroughMarker so BuildSwitch's -Wimplicit-fallthrough check
             //     sees the fall-through was intended.
             //   `[[maybe_unused]]` on a block-scope declaration rides the built
             //     DeclStmt (MaybeUnused=true) so the backend suppresses C#'s
             //     unused-local warning — the faithful lowering of "don't warn if
-            //     unused". Only a sole DeclStmt is flagged (the common `int x;` /
-            //     `int x = e;` case); a multi-kind split (Seq / ArrayDecl / Block)
-            //     leaves the attribute inert (a documented V1 limit).
+            //     unused".
+            // A block-scope prototype takes the rest, as a file-scope one does.
             case C.AttrStmt s:
+            {
                 Gate(2023, "[[attributes]]", it);
-                if (AttrListHasFallthrough(s.Arg1)) { return new FallthroughMarker { Pos = pos }; }
+                var facts = CollectAttrs(s.Arg1, gnuSyntax: false);
+                if (facts.Fallthrough) { return new FallthroughMarker { Pos = pos }; }
+                var outer = _pendingAttrs;
+                if (s.Arg4.Content is C.StmtDecl) { _pendingAttrs = outer.Merge(facts); }
+                var outerLayout = _pendingLayout;
+                var listLayout = SpecifierListLayout(s.Arg1, it);
+                _pendingLayout = s.Arg4.Content is C.StmtDecl or C.StmtTagDecl or C.AttrStmt
+                    ? Merge(outerLayout, listLayout) : default;
                 var inner = BuildStmt(s.Arg4);
-                if (inner is DeclStmt decl && AttrListHasMaybeUnused(s.Arg1)) { return decl with { MaybeUnused = true }; }
-                return inner;
+                _pendingAttrs = outer;
+                _pendingLayout = outerLayout;
+                return facts.Unused ? MarkUnused(inner) : inner;
+            }
             case C.StmtExpr e:
             {
                 var stmtExpr = BuildExpr(e.Arg0);
@@ -2121,6 +2099,12 @@ internal sealed partial class IrBuilder
                 return new ExprStmt(stmtExpr) { Pos = pos };
             }
             case C.StmtEmpty: return new Block(System.Array.Empty<CStmt>()) { Pos = pos };
+            // `__attribute__((fallthrough));` is gcc's spelling of `[[fallthrough]];`;
+            // any other attribute statement does nothing.
+            case C.StmtGnuAttr s:
+                return CollectAttrs(s.Arg0, gnuSyntax: true).Fallthrough
+                    ? new FallthroughMarker { Pos = pos }
+                    : new Block(System.Array.Empty<CStmt>()) { Pos = pos };
             case C.StmtIf s:
             {
                 var cond = BuildExpr(s.Arg2);
@@ -2159,7 +2143,7 @@ internal sealed partial class IrBuilder
             case C.CaseLabel cl: return new CaseLabelStmt(BuildExpr(cl.Arg1), BuildStmt(cl.Arg3)) { Pos = pos };
             case C.DefaultLabel dl: return new CaseLabelStmt(null, BuildStmt(dl.Arg2)) { Pos = pos };
             case C.StmtGoto s: return new Goto(Tok(s.Arg1)) { Pos = pos };
-            case C.StmtLabel s: return new Labeled(Tok(s.Arg0), BuildStmt(s.Arg2)) { Pos = pos };
+            case C.StmtLabel s: return new Labeled(Tok(s.Arg0), BuildStmt(s.Arg3)) { Pos = pos };
             default: throw new IrUnsupportedException(TypeName(it.Content));
         }
     }
@@ -2224,11 +2208,11 @@ internal sealed partial class IrBuilder
                     Label(it, null);
                     Walk(dl.Arg2);
                     break;
-                case C.StmtLabel ls when LeadsToCase(ls.Arg2):
+                case C.StmtLabel ls when LeadsToCase(ls.Arg3):
                     // Defer the goto label past the case labels it shares a
                     // statement with; the next plain statement picks it up.
                     pendingLabels.Add(Tok(ls.Arg0));
-                    Walk(ls.Arg2);
+                    Walk(ls.Arg3);
                     break;
                 default:
                     var st = BuildStmt(it);
@@ -2358,7 +2342,7 @@ internal sealed partial class IrBuilder
     private static bool LeadsToCase(Item it) => it.Content switch
     {
         C.CaseLabel or C.DefaultLabel => true,
-        C.StmtLabel ls => LeadsToCase(ls.Arg2),
+        C.StmtLabel ls => LeadsToCase(ls.Arg3),
         _ => false,
     };
 
@@ -2541,6 +2525,7 @@ internal sealed partial class IrBuilder
     /// in the function's scope. The statement itself emits nothing.</summary>
     private CStmt BuildStaticLocals(Item typeItem, Item listItem, bool forInit)
     {
+        _specAttrs = default;
         WalkDeclList(typeItem, listItem, d =>
         {
             if (d.Type is CType.Func { IsFunctionType: true })
@@ -2684,9 +2669,9 @@ internal sealed partial class IrBuilder
             if (scalars.Count > 0) { stmts.Add(new DeclStmt(scalars.ToArray())); scalars.Clear(); }
         }
         _sawConstexprSpec = false; // consumed below (C23 allows block-scope constexpr)
-        _sawNoreturnSpec = false;
-        _sawInlineSpec = false;
+        _specAttrs = default;
         var isRegister = DeclaresRegister(typeItem);
+        var unused = false; // `__attribute__((unused))` on a declarator
         WalkDeclList(typeItem, listItem, d =>
         {
             // A block-scope function declaration (C11 6.2.2p5: external linkage)
@@ -2697,6 +2682,7 @@ internal sealed partial class IrBuilder
                 DeclareFunctionDeclarator(d, fnType, internalLinkage: false);
                 return;
             }
+            unused |= AnyUnused(d.Attrs);
             if (d.Type.Unqualified is CType.Array arr)
             {
                 if (_sawConstexprSpec)
@@ -2728,7 +2714,8 @@ internal sealed partial class IrBuilder
             scalars.Add(new LocalDecl(sym, sInit));
         });
         Flush();
-        return stmts.Count == 1 ? stmts[0] : new Seq(stmts);
+        CStmt built = stmts.Count == 1 ? stmts[0] : new Seq(stmts);
+        return unused || _specAttrs.Unused ? MarkUnused(built) : built;
     }
 
     /// <summary>C23 type inference — <c>auto x = E;</c> deduces <c>x</c>'s type
@@ -2741,7 +2728,7 @@ internal sealed partial class IrBuilder
         Gate(2023, "auto` type inference", n.Arg1);
         var init = BuildExpr(n.Arg3);
         EnsureNotEmbed(init);
-        var sym = _symbols.Declare(new Symbol { Name = Tok(n.Arg1), Kind = SymKind.Var, Type = init.Type, Storage = Storage.Auto });
+        var sym = _symbols.Declare(new Symbol { Name = Tok(n.Arg1), Kind = SymKind.Var, Type = OperandType(init), Storage = Storage.Auto });
         return new DeclStmt(new[] { new LocalDecl(sym, init) });
     }
 
@@ -2971,7 +2958,8 @@ internal sealed partial class IrBuilder
             && _promoted.TryGetValue(canonical, out var pm)
             && pm.TryGetValue(field, out var p))
         {
-            var hidden = new Member(base_, p.Hidden, arrow) { Type = new CType.Named(p.Nested).WithQuals(MemberQuals(owner, arrow)), IsLValue = true };
+            var quals = MemberQuals(owner, arrow) | MemberType(owner, p.Hidden).Quals;   // `const struct { int a; };`
+            var hidden = new Member(base_, p.Hidden, arrow) { Type = new CType.Named(p.Nested).WithQuals(quals), IsLValue = true };
             return BuildMemberAccess(hidden, field, arrow: false);
         }
         return new Member(base_, field, arrow) { Type = MemberType(owner, field).WithQuals(MemberQuals(owner, arrow)), IsLValue = true };
@@ -3004,8 +2992,16 @@ internal sealed partial class IrBuilder
             var size = new SizeOfExpr(vla.Pointee) { Type = CType.SizeT };
             return new Paren(new Binary(BinOp.Mul, count, size) { Type = CType.SizeT, UsualConversions = true }) { Type = CType.SizeT };
         }
-        return new SizeOfExpr(operand.Type) { Type = CType.SizeT };
+        return new SizeOfExpr(OperandType(operand)) { Type = CType.SizeT };
     }
+
+    /// <summary>The type of an expression as <c>sizeof</c>, <c>_Generic</c>, <c>typeof</c> and
+    /// <c>auto</c> see it: its own, except that a packed enum's constant is still an <c>int</c>
+    /// (C11 6.4.4.3), whatever size the enum type is.</summary>
+    private CType OperandType(CExpr e) =>
+        Unparen(e) is EnumConstRef { Sym.Type: CType.Enum packedEnum } && _packedEnums.Contains(packedEnum.Name)
+            ? CType.Int
+            : e.Type;
 
     /// <summary>The type <c>typeof(expr)</c> names: the operand's, qualifiers dropped. A variable-length array is
     /// refused, since its symbol is typed as a pointer and the answer would silently be one.</summary>
@@ -3016,7 +3012,7 @@ internal sealed partial class IrBuilder
         {
             throw new IrUnsupportedException($"typeof of the variable-length array '{sym.Name}' is not supported");
         }
-        return operand.Type.Unqualified;
+        return OperandType(operand).Unqualified;
     }
 
     /// <summary><c>va_arg(ap, T)</c>: its second operand is a type name.</summary>
@@ -3632,6 +3628,7 @@ internal sealed partial class IrBuilder
     {
         var structType = TypeNameType(n.Arg2, TypeNameSite.SpecifierQualifierList);
         var path = CollectOffsetofPath(n.Arg4);
+        path = ThroughAnonymousMembers((structType.Unqualified as CType.Named)?.Name, path);
         // Record the FINAL member's declared type (a neutral fact); the backend
         // decides whether its layout makes the member's access self-addressing.
         // Walk the path segment by segment: each intermediate segment must be a
@@ -3651,6 +3648,27 @@ internal sealed partial class IrBuilder
             canon = (memberType?.Unqualified as CType.Named)?.Name;
         }
         return new OffsetOf(structType, path, memberType) { Type = CType.SizeT };
+    }
+
+    /// <summary>An <c>offsetof</c> path with the hidden field of each anonymous struct or union
+    /// it goes through written out, as a member access takes it (C11 6.7.2.1p13).</summary>
+    private List<string> ThroughAnonymousMembers(string? owner, List<string> path)
+    {
+        var full = new List<string>(path.Count);
+        foreach (var seg in path)
+        {
+            while (owner is not null && _promoted.TryGetValue(owner, out var promoted) && promoted.TryGetValue(seg, out var p))
+            {
+                full.Add(p.Hidden);
+                owner = p.Nested;
+            }
+            full.Add(seg);
+            var next = owner is not null && _structFields.TryGetValue(owner, out var fields)
+                ? fields.Find(f => f.Name == seg).Type
+                : null;
+            owner = (next?.Unqualified as CType.Named)?.Name;
+        }
+        return full;
     }
 
     /// <summary>Flatten an <c>OffsetofPath</c> parse tree (<c>ID ('.' ID)*</c>)

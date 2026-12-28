@@ -151,6 +151,10 @@ public sealed class Symbol
     /// position (a <c>(void)</c> cast suppresses it, as in C).</summary>
     public string? Nodiscard { get; set; }
 
+    /// <summary>Whether <see cref="Nodiscard"/> was written as GNU's
+    /// <c>warn_unused_result</c>, which the discard warning names.</summary>
+    public bool WarnUnusedResult { get; set; }
+
     /// <summary>Non-null when the function carries the C23 <c>[[deprecated]]</c> /
     /// <c>[[deprecated("msg")]]</c> attribute — the decoded message, or <c>""</c> for
     /// the message-less form. The C# backend surfaces it as <c>[System.Obsolete(…)]</c>,

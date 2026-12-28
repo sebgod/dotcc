@@ -45,7 +45,12 @@ internal sealed record FrontendRequest(
     bool TestMode = false,
     string? ObjectKey = null,
     SourceLibrary? Library = null,
-    IReadOnlyDictionary<string, UnitFlags>? Units = null);
+    IReadOnlyDictionary<string, UnitFlags>? Units = null)
+{
+    /// <summary>The target runtime's own objects, where they are not the C# runtime's
+    /// (<see cref="IrModule.OpaqueObjects"/>).</summary>
+    public IReadOnlyDictionary<string, (int Size, int Align)>? OpaqueObjects { get; init; }
+}
 
 /// <summary>
 /// A library compiled from C together with the program, the way the wat target carries its

@@ -423,7 +423,7 @@ symbols:
   # `nodiscard`→discard warning, `fallthrough`→suppresses -Wimplicit-fallthrough,
   # `maybe_unused` on a local→CS0168/CS0219 suppression pragma) and the rest —
   # `unsequenced`/`reproducible` (inert purity hints) + vendor `gnu::…` — are
-  # accepted + ignored; see IrBuilder's CollectDeclAttrs / AttrStmt handling.
+  # accepted + ignored; see IrBuilder.CollectAttrs / AttrStmt handling.
   # Only the OPENER is a glued token: `[[` never occurs in valid C outside an
   # attribute (an expression can't start with `[`), but a glued `]]` would
   # mis-lex every nested subscript tail (`a[b[0]]`), so the closer is parsed
@@ -510,7 +510,9 @@ symbols:
   # -std, the spelling being reserved). No lexer rule: DialectKeywordRewriter promotes
   # the ID after macro expansion, so a portable header's `#define __attribute__(x)`
   # keeps working. The list inside is the C23 AttrList (see SpecGnuAttr).
-  - '__attribute__' # 213 keyword (GNU): attribute specifier, a DeclSpec
+  - '__attribute__' # 213 keyword (GNU): attribute specifier
+  - GnuAttr        # 214 non-terminal: one `__attribute__((AttrList?))` specifier
+  - GnuAttrs       # 215 non-terminal: a run of GnuAttr, wherever gcc takes one
 
 productions:
   # Start production. Single-non-terminal — trimmed at parse time so the root
@@ -526,6 +528,34 @@ productions:
       # or a file of nothing but macros). ISO C requires at least one; gcc accepts
       # it and warns under -pedantic, as dotcc does.
       - { lhs: ExternalDecls, rhs: [], action: tuEmpty }
+
+  # GNU `__attribute__((list))` (gcc's Attribute Syntax). GnuAttr is one specifier
+  # and GnuAttrs a run of them, shared by every position that takes one: a
+  # declaration specifier (DeclSpec), after a declarator (InitDeclarator, after a
+  # bit-field's width, a list's `,`, a Param), in a Pointer's TypeQualList, after
+  # the `(` of a parenthesized declarator, after `struct` / `union` / `enum` and a
+  # tag definition's `}`, after an enumerator's name or a label, and as a statement.
+  #
+  # These two groups sit above every other but the start rule, so a `__attribute__` is
+  # always SHIFTED: a run stays whole, a definition's trailing run goes to the
+  # definition rather than to a DeclSpec suffix, and a qualifier list takes it.
+  # That also settles the `;` of `l: __attribute__((x)) ;`, which reads as a label
+  # before the attribute statement (the same thing either way). The token after a
+  # whole run decides what an attribute after `(` begins, so no conflict arises
+  # there: a type or specifier makes it a parameter list (DeclSpec), anything else
+  # a parenthesized declarator, as in gcc.
+  #
+  # The run's own extension comes first, alone: after `l: __attribute__((x))` the
+  # next attribute may extend the label's run or begin the next statement's, and it
+  # extends (a reduce/reduce conflict settled by this group's rank).
+  - derivation: none
+    rules:
+      - { lhs: GnuAttrs, rhs: [GnuAttrs, GnuAttr], action: gnuAttrsCons }
+  - derivation: rightmost
+    rules:
+      - { lhs: GnuAttr, rhs: ['__attribute__', '(', '(', AttrList?, ')', ')'], action: gnuAttr }
+      - { lhs: GnuAttrs, rhs: [GnuAttr] }
+      - { lhs: Stmt, rhs: [GnuAttrs, ';'], action: stmtGnuAttr }
 
   - derivation: leftmost
     rules:
@@ -611,8 +641,11 @@ productions:
       # ID or a `*` leading to one is the named form, and a `)`, a `[`, a
       # type-starting token or a `*` leading to `)` the abstract one; the two share
       # their Pointer, so nothing is decided before the name or its absence shows.
-      - { lhs: Param, rhs: [Type, Declarator],          action: param }
-      - { lhs: Param, rhs: [Type, AbstractDeclarator?], action: paramAbstract }
+      - { lhs: Param, rhs: [Type, Declarator, GnuAttrs?], action: param }
+      - { lhs: Param, rhs: [Type, AbstractDeclarator?],   action: paramAbstract }
+      # An unnamed parameter's trailing attributes. With no abstract declarator they
+      # are Type's own DeclSpec suffix.
+      - { lhs: Param, rhs: [Type, AbstractDeclarator, GnuAttrs], action: paramAbstractAttr }
 
   # A pointer declarator prefix (C11 6.7.6's `pointer: * type-qualifier-list?
   # pointer?`), left-recursive so the stars apply in source order: `int *const *p`
@@ -629,6 +662,7 @@ productions:
       - { lhs: TypeQual, rhs: ['const'],    action: typeQualConst }
       - { lhs: TypeQual, rhs: ['volatile'], action: typeQualVolatile }
       - { lhs: TypeQual, rhs: ['restrict'], action: typeQualRestrict }
+      - { lhs: TypeQual, rhs: [GnuAttr] }
 
   # Declarators (C11 6.7.6), in the standard's shape: a declarator is an optional
   # Pointer and a direct declarator, which is a name, a parenthesized declarator,
@@ -651,12 +685,12 @@ productions:
     rules:
       - { lhs: Declarator, rhs: [Pointer?, DirectDeclarator], action: declarator }
       - { lhs: DirectDeclarator, rhs: [ID],                                     action: declaratorName }
-      - { lhs: DirectDeclarator, rhs: ['(', Declarator, ')'],                   action: declaratorParen }
+      - { lhs: DirectDeclarator, rhs: ['(', GnuAttrs?, Declarator, ')'],        action: declaratorParen }
       - { lhs: DirectDeclarator, rhs: [DirectDeclarator, '[', E?, ']'],         action: declaratorArray }
       - { lhs: DirectDeclarator, rhs: [DirectDeclarator, '(', ParamList?, ')'], action: declaratorFunction }
       - { lhs: AbstractDeclarator, rhs: [Pointer],                            action: abstractPointer }
       - { lhs: AbstractDeclarator, rhs: [Pointer?, DirectAbstractDeclarator], action: abstractDeclarator }
-      - { lhs: DirectAbstractDeclarator, rhs: ['(', AbstractDeclarator, ')'],                     action: abstractParen }
+      - { lhs: DirectAbstractDeclarator, rhs: ['(', GnuAttrs?, AbstractDeclarator, ')'],          action: abstractParen }
       - { lhs: DirectAbstractDeclarator, rhs: [DirectAbstractDeclarator?, '[', E?, ']'],          action: abstractArray }
       - { lhs: DirectAbstractDeclarator, rhs: [DirectAbstractDeclarator?, '(', ParamList?, ')'],  action: abstractFunction }
       # A type name (C11 6.7.7): a specifier-qualifier-list and an optional abstract
@@ -681,9 +715,9 @@ productions:
   # `:` keeps winning over the bit-field reduce.
   - derivation: none
     rules:
-      - { lhs: Type, rhs: ['struct', ID?, '{', MemberList, '}'],       action: typeStructDef }
-      - { lhs: Type, rhs: ['union', ID?, '{', MemberList, '}'],        action: typeUnionDef }
-      - { lhs: Type, rhs: ['enum', ID?, EnumBase?, '{', EnumList, '}'], action: enumSpecifier }
+      - { lhs: Type, rhs: ['struct', GnuAttrs?, ID?, '{', MemberList, '}', GnuAttrs?],           action: typeStructDef }
+      - { lhs: Type, rhs: ['union', GnuAttrs?, ID?, '{', MemberList, '}', GnuAttrs?],            action: typeUnionDef }
+      - { lhs: Type, rhs: ['enum', GnuAttrs?, ID?, EnumBase?, '{', EnumList, '}', GnuAttrs?],    action: enumSpecifier }
       - { lhs: EnumBase, rhs: [':', Type],                             action: enumBase }
 
   # Type: the declaration specifiers of a declaration (C11 6.7's
@@ -701,7 +735,7 @@ productions:
       # `struct ID` as a type reference — used in declarations, parameters,
       # casts, sizeof. The visitor emits just `ID` since C# doesn't require
       # the `struct` keyword in usage position (only at declaration).
-      - { lhs: Type, rhs: ['struct', ID], action: typeStruct }
+      - { lhs: Type, rhs: ['struct', GnuAttrs?, ID], action: typeStruct }
       # `TYPE_NAME` — synthetic terminal injected by TypeNameRewriter for
       # any ID that's been seen on the LHS of a previous `typedef`. The
       # visitor emits the type-name string verbatim (it's already the
@@ -761,10 +795,10 @@ productions:
       - { lhs: Type, rhs: ['_Alignas', '(', E, ')', Type],    action: typeAlignasExpr }
       # `enum ID` as a type reference. Lowers to plain `int` in C# since
       # enumerators are emitted as `const int` constants (not a C# enum).
-      - { lhs: Type, rhs: ['enum', ID], action: typeEnum }
+      - { lhs: Type, rhs: ['enum', GnuAttrs?, ID], action: typeEnum }
       # `union ID` as a type reference — emits just the ID (the generated
       # union-struct decl shares the same name, like `struct ID`).
-      - { lhs: Type, rhs: ['union', ID], action: typeUnion }
+      - { lhs: Type, rhs: ['union', GnuAttrs?, ID], action: typeUnion }
       # `typeof(expr)` / `typeof(type)` (C23) — yields a type. The expr form reads
       # the operand's synthesized CType (same layer `sizeof expr` uses); the type
       # form just unwraps. Conflict-free the same way `sizeof` splits: the
@@ -905,7 +939,7 @@ productions:
       # a method body). Empty statement `;` so labels at the end of a
       # block can attach to something (`end: ;` — required pre-C23 anyway).
       - { lhs: Stmt, rhs: ['goto', ID, ';'],               action: stmtGoto }
-      - { lhs: Stmt, rhs: [ID, ':', Stmt],                 action: stmtLabel }
+      - { lhs: Stmt, rhs: [ID, ':', GnuAttrs?, Stmt],      action: stmtLabel }
       - { lhs: Stmt, rhs: ['case', E, ':', Stmt],          action: caseLabel }
       - { lhs: Stmt, rhs: ['default', ':', Stmt],          action: defaultLabel }
       - { lhs: Stmt, rhs: [';'],                           action: stmtEmpty }
@@ -950,7 +984,12 @@ productions:
   # structurally from the declaration's Type: at most one storage class, except
   # `_Thread_local` with `static` / `extern`; none in a type name, a member or
   # (but `register`) a parameter.
-  - derivation: none
+  #
+  # `leftmost` settles one conflict: in `l: __attribute__((x)) register int n;` the
+  # run reads as the declaration's specifier (reduce) rather than the label's run
+  # before a statement that starts with `register`. The other specifier and type
+  # keywords reach the same answer by group order.
+  - derivation: leftmost
     rules:
       - { lhs: DeclSpec, rhs: ['typedef'],       action: specTypedef }
       - { lhs: DeclSpec, rhs: ['extern'],        action: specExtern }
@@ -964,7 +1003,7 @@ productions:
       # GNU attributes in specifier position (`static __attribute__((noreturn)) void
       # f(void);`). The binder lowers the ones with a .NET counterpart and accepts
       # the rest; they are no storage class, so DeclSpecsOf steps over them.
-      - { lhs: DeclSpec, rhs: ['__attribute__', '(', '(', AttrList?, ')', ')'], action: specGnuAttr }
+      - { lhs: DeclSpec, rhs: [GnuAttrs], action: specGnuAttr }
 
   # EnumList / EnumItem — enumerator body for `enum Name { … }`.
   - derivation: leftmost
@@ -979,8 +1018,8 @@ productions:
 
   - derivation: none
     rules:
-      - { lhs: EnumItem, rhs: [ID], action: enumItem }
-      - { lhs: EnumItem, rhs: [ID, '=', E], action: enumItemInit }
+      - { lhs: EnumItem, rhs: [ID, GnuAttrs?], action: enumItem }
+      - { lhs: EnumItem, rhs: [ID, GnuAttrs?, '=', E], action: enumItemInit }
 
   # `case E :` and `default :` as statement-level labels — body is a
   # single Stmt (which may itself be a Block, a labeled stmt, a loop, …).
@@ -1012,7 +1051,7 @@ productions:
   - derivation: leftmost
     rules:
       - { lhs: InitDeclaratorList, rhs: [InitDeclarator], action: initDeclaratorListOne }
-      - { lhs: InitDeclaratorList, rhs: [InitDeclaratorList, ',', InitDeclarator], action: initDeclaratorListCons }
+      - { lhs: InitDeclaratorList, rhs: [InitDeclaratorList, ',', GnuAttrs?, InitDeclarator], action: initDeclaratorListCons }
 
   - derivation: none
     rules:
@@ -1022,8 +1061,8 @@ productions:
       # `int n = { 5 };`, C23 `T x = {};`). The binder checks the initializer
       # against the declared type (an array takes a braced list or a string
       # literal, a function none).
-      - { lhs: InitDeclarator, rhs: [Declarator], action: initDeclarator }
-      - { lhs: InitDeclarator, rhs: [Declarator, '=', Initializer], action: initDeclaratorInit }
+      - { lhs: InitDeclarator, rhs: [Declarator, GnuAttrs?], action: initDeclarator }
+      - { lhs: InitDeclarator, rhs: [Declarator, GnuAttrs?, '=', Initializer], action: initDeclaratorInit }
       # A bit-field (C11 6.7.2.1's struct-declarator `declarator? : width`): a
       # named one `name : width`, or an unnamed one `: width` (padding, a null
       # Declarator). It takes part in declarator lists like any other (`signed int
@@ -1031,7 +1070,7 @@ productions:
       # union member list, and the binder rejects one anywhere else. After a
       # Declarator, `:` selects the bit-field (it is not in FOLLOW(InitDeclarator));
       # a `:` right after the list's Type starts the unnamed form.
-      - { lhs: InitDeclarator, rhs: [Declarator?, ':', E], action: bitFieldDeclarator }
+      - { lhs: InitDeclarator, rhs: [Declarator?, ':', E, GnuAttrs?], action: bitFieldDeclarator }
 
   # A brace-enclosed initializer, `{ … }` or the C23 empty `{ }` (C23 6.7.10's
   # `{ }`, a null InitList; the binder gates it on -std=c23).
@@ -1402,11 +1441,10 @@ productions:
       - { lhs: U8StringSeq, rhs: [U8STRING],             action: u8strSeqOne }
 
   # C23 attribute-list interior — the inside of `[[ … ] ]`, reached from the
-  # attrFn/attrStmt wrappers and from GNU's `__attribute__(( … ))` (specGnuAttr).
+  # attrFn/attrStmt wrappers and from GNU's `__attribute__(( … ))` (gnuAttr).
   # No generated-visitor dispatch: IrBuilder walks
-  # these records STRUCTURALLY (CollectDeclAttrs / CollectGnuAttrs /
-  # AttrListHasFallthrough / AttrListHasMaybeUnused) to pick out the recognized
-  # attrs and drops the rest. V1 shapes: bare ID, namespaced
+  # these records STRUCTURALLY (IrBuilder.ForEachAttr / CollectAttrs) to pick
+  # out the recognized attrs and drops the rest. V1 shapes: bare ID, namespaced
   # `ns :: ID` (`::` is two ':' tokens — dotcc has no '::' terminal), the call
   # forms with an argument list, empty or of comma-separated expressions
   # (`deprecated("msg")`, `gnu::aligned(16)`, GNU's `format(printf, 1, 2)`), and
@@ -1426,7 +1464,11 @@ productions:
       - { lhs: Attr, rhs: [AttrName, AttrArgs?],                     action: attr }
       - { lhs: Attr, rhs: ['_Noreturn'],                             action: attrNoreturn }
       - { lhs: AttrName, rhs: [ID],                                  action: attrStdName }
+      # An attribute named by a keyword, GNU's `__attribute__((const))`.
+      - { lhs: AttrName, rhs: ['const'],                             action: attrStdName }
       - { lhs: AttrName, rhs: [ID, ':', ':', ID],                    action: attrNsName }
+      # `gnu::noreturn` under -std=c23, where `noreturn` arrives as the keyword.
+      - { lhs: AttrName, rhs: [ID, ':', ':', '_Noreturn'],           action: attrNsName }
       - { lhs: AttrArgs, rhs: ['(', ArgList?, ')'],                  action: attrArgs }
 
   # `_Static_assert ( E , STRING ) ;` (C11 6.7.10) and the C23 message-less

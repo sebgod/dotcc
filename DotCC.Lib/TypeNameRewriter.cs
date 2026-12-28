@@ -261,6 +261,7 @@ internal sealed class TypeNameRewriter : RewritingTokenStream
     private readonly int _atomicSymbol;
     private readonly int _typeofSymbol;
     private readonly int _alignasSymbol;
+    private readonly int _gnuAttributeSymbol;
 
     // Keyword classes, by symbol id.
     private readonly HashSet<int> _typeSpecifiers = new();
@@ -339,6 +340,7 @@ internal sealed class TypeNameRewriter : RewritingTokenStream
         _atomicSymbol = map["_Atomic"];
         _typeofSymbol = map["typeof"];
         _alignasSymbol = map["_Alignas"];
+        _gnuAttributeSymbol = map["__attribute__"];
 
         foreach (var k in new[] { "int", "char", "float", "double", "void", "short", "long",
                      "unsigned", "signed", "_Bool", "_Float128", "__int128", "_Complex", "typeof" })
@@ -384,6 +386,15 @@ internal sealed class TypeNameRewriter : RewritingTokenStream
 
     protected override void ProcessToken(Item token)
     {
+        // A GNU attribute is transparent to the declaration around it: none of
+        // the state below changes, so the phase comes back and a tag stays a tag
+        // in `struct __attribute__((packed)) S`.
+        if (token.ID == _gnuAttributeSymbol)
+        {
+            PassAttribute(token);
+            return;
+        }
+
         // Context left by the previous token, snapshotted, then refreshed from
         // this token's identity.
         var afterTag = _afterTagKeyword;
@@ -512,6 +523,48 @@ internal sealed class TypeNameRewriter : RewritingTokenStream
         // start of a block statement begins an expression statement.
         BeginExpressionStatement(top);
         Emit(token);
+    }
+
+    /// <summary>Emit a GNU <c>__attribute__((...))</c> specifier through its closing
+    /// parenthesis. An attribute's name stays an <c>ID</c> even when it spells a
+    /// typedef name; its arguments (past the second parenthesis) resolve typedef
+    /// names, as in <c>aligned(sizeof(T))</c>, except where a tag or member name is
+    /// written.</summary>
+    private void PassAttribute(Item keyword)
+    {
+        Emit(keyword);
+        var depth = 0;
+        var previous = -1;
+        while (TryReadNext(out var next))
+        {
+            if (next.ID == _openParenSymbol)
+            {
+                depth++;
+            }
+            else if (depth == 0)
+            {
+                // Not an attribute: leave the token to the parser's error.
+                HoldNext(next);
+                return;
+            }
+
+            var ownNameSpace = previous == _structSymbol || previous == _unionSymbol || previous == _enumSymbol
+                || previous == _dotSymbol || previous == _arrowSymbol;
+            if (depth > 2 && next.ID == _idSymbol && next.Content is string name && !ownNameSpace)
+            {
+                EmitLookup(next, name);
+            }
+            else
+            {
+                Emit(next);
+            }
+            previous = next.ID;
+
+            if (next.ID == _closeParenSymbol && --depth == 0)
+            {
+                return;
+            }
+        }
     }
 
     /// <summary>An identifier in an ordinary-identifier position: decide
@@ -704,9 +757,20 @@ internal sealed class TypeNameRewriter : RewritingTokenStream
     /// it a parameter list instead.</summary>
     private bool PeekStartsDeclarator()
     {
-        if (!TryReadNext(out var next))
+        Item next;
+        while (true)
         {
-            return false;
+            if (!TryReadNext(out next))
+            {
+                return false;
+            }
+            if (next.ID != _gnuAttributeSymbol)
+            {
+                break;
+            }
+            // gcc decides on the token after the attributes. The `(` is already
+            // emitted, so they follow it in order.
+            PassAttribute(next);
         }
         HoldNext(next);
         if (next.ID == _starSymbol || next.ID == _openParenSymbol || next.ID == _attrOpenSymbol)

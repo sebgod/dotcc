@@ -1,0 +1,97 @@
+struct PackedHead 5/1
+  b at 1
+struct PackedTag 5/1
+  b at 1
+struct PackedMember 16/8
+  b at 1
+  d at 8
+struct PackedSpec 16/8
+  b at 1
+  d at 8
+struct Over 16/16
+  b at 4
+struct HoldsOver 48/16
+  that at 16
+  z at 32
+struct AlignedMember 32/16
+  b at 16
+struct PackedAligned 8/4
+  b at 1
+  c at 5
+struct PackedOuter 9/1
+  in at 1
+struct PackedRaised 8/4
+  b at 4
+struct PackedBits 3/1
+  s at 1
+union PackedUnion 9/1
+struct Bare 16/16
+struct HoldsFive 12/4
+  p at 1
+  z at 8
+struct PackedFlex 1/1
+  fa at 1
+struct Capped 6/2
+  b at 2
+struct Alignas 16/16
+  c at 4
+struct AlignasType 16/8
+  d at 8
+Record 9/1
+  value at 1
+struct Anon 12/4
+  i at 1
+  c at 5
+  tail at 8
+struct AnonAligned 16/8
+  a at 8
+  u at 12
+struct AnonPlain 12/4
+  a at 0
+  k at 4
+  y at 8
+struct Members 32/8
+  v at 1
+  s at 18
+  rows at 24
+struct Holder 28/1
+  r at 1
+enum Tiny 1/1
+enum Small 2/2
+enum Signed 2/2
+struct Enums 6/2
+  s at 2
+  n at 4
+bytes 1020304
+field 1020306 1020306
+stride 5
+sum 300
+second 2
+over x y 7 z
+over bytes 7 z
+text packed! 9
+members 2 5 4 ab cde 5
+holder 42 t
+bits 5 9 1000 3e895
+anon 12 b 12
+anon specs 4 2 3 5 6
+enums 1 300 -1
+struct Mixed 48/16
+  items at 2
+  v at 32
+mixed 5 17 9 100 6 11
+mixed bytes 141 100 182
+union bits 5 21
+struct HoldsGap 24/8
+  in at 8, 8
+struct HoldsHeader 16/8
+  h at 8, 8
+struct AfterGap 32/8
+  in at 8, 8
+  x at 24, 24
+struct AfterWrapped 32/8
+  t at 24, 24
+  x at 28, 28
+struct AfterAligner 16/8
+  t at 8, 8
+  x at 12, 12

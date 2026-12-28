@@ -33,6 +33,9 @@ internal sealed partial class IrModule
     // member's alignment and on the aggregate's own, as the emitted
     // [StructLayout(Pack = N)] has it. Absent for natural alignment.
     internal Dictionary<string, int> StructPack { get; } = new(StringComparer.Ordinal);
+    // C aggregates carrying GNU `packed` / `aligned(N)` of their own (a member's are on its
+    // StructField). Absent for neither.
+    internal Dictionary<string, GnuLayout> StructGnu { get; } = new(StringComparer.Ordinal);
     // Enum tag → its resolved CType.Enum, so `enum Tag` as a type resolves to the
     // real enum (not plain int). Anonymous-but-typedef'd enums are reached through
     // _typedefs instead (the alias maps to the same CType.Enum).
@@ -140,7 +143,7 @@ internal sealed partial class IrModule
     internal long? SizeOfConst(CType t)
     {
         var element = t.Unqualified is CType.Array a ? a.FlatElement.Unqualified : t.Unqualified;
-        return element is CType.Named n && !StructFields.ContainsKey(n.Name) && n.Name != UnitName ? null
+        return element is CType.Named n && !StructFields.ContainsKey(n.Name) && !OpaqueObjects.ContainsKey(n.Name) && n.Name != UnitName ? null
             : t.Unqualified is CType.VoidType ? t.SizeOf
             : Layout(t).Size;
     }
@@ -186,6 +189,55 @@ internal sealed partial class IrModule
     /// type.</summary>
     internal int AlignOfConst(CType t) => Layout(t).Align;
 
+    /// <summary>The (size, alignment) of the objects a header names and the target's runtime
+    /// defines, which have no fields here: the C# runtime's <c>&lt;threads.h&gt;</c> handles (one
+    /// <c>int</c> each, <c>Libc.mtx_t</c> and its siblings) unless the target gives its own
+    /// (<see cref="DotCC.Backends.WatBackend.RuntimeObjects"/>). The rest (<c>jmp_buf</c> and
+    /// <c>va_list</c>, which hold managed references) only C# sizes.</summary>
+    internal IReadOnlyDictionary<string, (int Size, int Align)> OpaqueObjects { get; set; } = CSharpRuntimeObjects;
+
+    private static readonly Dictionary<string, (int Size, int Align)> CSharpRuntimeObjects = new(StringComparer.Ordinal)
+    {
+        ["thrd_t"] = (4, 4), ["mtx_t"] = (4, 4), ["cnd_t"] = (4, 4), ["tss_t"] = (4, 4),
+    };
+
+    /// <summary>The first type the fields hold by value that the model has no layout for, or null.
+    /// Offsets and sizes computed past such a field are wrong.</summary>
+    internal string? UnsizedTypeIn(IReadOnlyList<StructField> fields)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        string? Walk(IReadOnlyList<StructField> held)
+        {
+            foreach (var f in held)
+            {
+                if (ByValue(f.Type) is not CType.Named n) { continue; }
+                if (!StructFields.TryGetValue(n.Name, out var inner))
+                {
+                    if (OpaqueObjects.ContainsKey(n.Name)) { continue; }
+                    return n.Name;
+                }
+                if (seen.Add(n.Name) && Walk(inner) is { } found) { return found; }
+            }
+            return null;
+        }
+        return Walk(fields);
+    }
+
+    /// <summary>Whether <c>packed</c> or <c>aligned</c> is in a struct or union held by value in
+    /// <paramref name="type"/>, at any depth.</summary>
+    internal bool HoldsGnuLayout(CType type)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        bool Walk(CType t) =>
+            ByValue(t) is CType.Named n && seen.Add(n.Name)
+            && (StructGnu.ContainsKey(n.Name)
+                || StructFields.TryGetValue(n.Name, out var fields) && fields.Exists(f => f.Packed || f.Align > 0 || Walk(f.Type)));
+        return Walk(type);
+    }
+
+    /// <summary>The type an object of <paramref name="t"/> holds: an array's element, else itself.</summary>
+    private static CType ByValue(CType t) => t.Unqualified is CType.Array a ? a.FlatElement.Unqualified : t.Unqualified;
+
     /// <summary>The (size, alignment) in bytes of a type under the C ABI / .NET
     /// blittable layout.</summary>
     private (int Size, int Align) Layout(CType t)
@@ -203,6 +255,8 @@ internal sealed partial class IrModule
                 for (CType c = a; c is CType.Array ca; c = ca.Element) { count *= ca.Slots ?? 0; }
                 return (es * count, ea);
             }
+            case CType.Named n when !StructFields.ContainsKey(n.Name) && OpaqueObjects.TryGetValue(n.Name, out var opaque):
+                return opaque;
             case CType.Named n: return LayoutAggregate(n.Name);
             // An enum is laid out as its underlying integer (a C# enum field is).
             case CType.Enum e: return Layout(e.Underlying);
@@ -243,42 +297,132 @@ internal sealed partial class IrModule
         return (RoundUp(size, align), align);
     }
 
-    /// <summary>The (size, alignment) of a registered struct/union: sequential
-    /// fields each aligned up to their own alignment for a struct; all overlaid at 0
-    /// for a union. The total rounds up to the aggregate's alignment.</summary>
-    private (int Size, int Align) LayoutAggregate(string name)
+    /// <summary>The (size, alignment) of a registered struct/union (see <see cref="Place"/>).</summary>
+    private (int Size, int Align) LayoutAggregate(string name) => Place(name, places: null);
+
+    /// <summary>
+    /// Lay out a registered struct/union, the one walk behind <c>sizeof</c> and <c>offsetof</c>.
+    /// A struct's fields go in order, each aligned up to its own alignment; a union's all sit at
+    /// 0. A field's alignment is its type's, 1 when the field or its aggregate is packed, raised
+    /// to its own <c>aligned(N)</c>, then capped by <c>#pragma pack</c>. The aggregate's is its
+    /// fields' largest, raised to its own <c>aligned(N)</c>, and the size rounds up to it.
+    /// Consecutive bit-fields share a storage unit of their type's size while they fit, as the C#
+    /// backend packs them (CSharpBackend.PackBitFieldRun): zig's <c>packed struct(u8) { a: bool, … }</c>
+    /// is ONE byte (task #156), not one per field, and so is C's <c>unsigned a : 3, b : 5;</c> unit.
+    /// A zero-width one closes the unit, as does one with an alignment of its own.
+    /// </summary>
+    /// <param name="name">The aggregate.</param>
+    /// <param name="places">Receives each field's place, in declaration order; null to size only.</param>
+    private (int Size, int Align) Place(string name, List<FieldPlace>? places)
     {
         if (!StructFields.TryGetValue(name, out var fields)) { return (0, 1); } // opaque/unknown
         var isUnion = StructIsUnion.GetValueOrDefault(name);
-        var packed = PackedStructs.Contains(name);   // byte-packed: no inter-field padding, align 1
+        var gnu = StructGnu.GetValueOrDefault(name);
+        var packed = PackedStructs.Contains(name) || gnu.Packed;   // no inter-field padding
         var cap = StructPack.GetValueOrDefault(name);   // #pragma pack(N): no alignment beyond N
-        int align = 1, size = 0, off = 0;
-        // Consecutive bit-fields share a storage unit of their type's size while they fit, as the C# backend packs them
-        // (CSharpBackend.PackBitFieldRun): zig's `packed struct(u8) { a: bool, … }` is ONE byte (task #156), not one per
-        // field, and so is C's `unsigned a : 3, b : 5;` unit.
-        int unitBytes = -1, unitUsed = 0;
+        int align = 1, size = 0, off = 0, unitOff = 0, unitBytes = -1, unitUsed = 0;
         foreach (var f in fields)
         {
             var (fs, fa) = Layout(f.Type);
+            if (packed || f.Packed) { fa = 1; }
+            if (f.Align > fa) { fa = f.Align; }
+            if (cap > 0 && fa > cap) { fa = cap; }
             if (!isUnion && f.BitWidth is { } width)
             {
-                if (width == 0) { unitBytes = -1; continue; }   // a zero-width field closes the unit
-                if (unitBytes == fs && unitUsed + width <= fs * 8) { unitUsed += width; continue; }
+                if (width == 0)
+                {
+                    unitBytes = -1;
+                    places?.Add(new FieldPlace(f, off, 0, 0));
+                    continue;
+                }
+                if (f.Align == 0 && unitBytes == fs && unitUsed + width <= fs * 8)
+                {
+                    places?.Add(new FieldPlace(f, unitOff, unitUsed, fs));
+                    unitUsed += width;
+                    continue;
+                }
+                off = RoundUp(off, fa);
+                unitOff = off;
                 unitBytes = fs;
                 unitUsed = width;
+                places?.Add(new FieldPlace(f, off, 0, fs));
+                off += fs;
             }
-            else if (!LeavesBitUnitOpen(f))
+            else if (isUnion)
             {
-                unitBytes = -1;
+                places?.Add(new FieldPlace(f, 0, 0, f.IsBitField ? fs : 0));
+                if (fs > size) { size = fs; }
             }
-            if (packed) { fa = 1; }
-            if (cap > 0 && fa > cap) { fa = cap; }
+            else
+            {
+                if (!LeavesBitUnitOpen(f)) { unitBytes = -1; }
+                off = RoundUp(off, fa);
+                places?.Add(new FieldPlace(f, off, 0, 0));
+                off += fs;
+            }
             if (fa > align) { align = fa; }
-            if (isUnion) { if (fs > size) { size = fs; } }
-            else { off = RoundUp(off, fa) + fs; }
         }
+        align = Math.Max(align, gnu.Align);
         return (RoundUp(isUnion ? size : off, align), align);
     }
+
+    /// <summary>
+    /// The layout gcc gives a packed struct or union with bit-fields in it: gcc packs the bits of
+    /// a packed one across storage units, where dotcc keeps each in a whole unit of its type.
+    /// Returns gcc's size when any named member lands elsewhere or the size differs, else null.
+    /// </summary>
+    internal int? GccSizeIfBitFieldsDiffer(string name)
+    {
+        if (!StructFields.TryGetValue(name, out var fields)) { return null; }
+        var gnu = StructGnu.GetValueOrDefault(name);
+        if (!fields.Exists(f => f.IsBitField && (gnu.Packed || f.Packed))) { return null; }
+        var ours = new List<FieldPlace>(fields.Count);
+        var (size, _) = Place(name, ours);
+        var isUnion = StructIsUnion.GetValueOrDefault(name);
+        var cap = StructPack.GetValueOrDefault(name);
+        long bit = 0, end = 0;
+        var align = Math.Max(1, gnu.Align);
+        var differs = false;
+        for (var i = 0; i < fields.Count; i++)
+        {
+            var f = fields[i];
+            var (fs, fa) = Layout(f.Type);
+            var packed = gnu.Packed || f.Packed;
+            var typeAlign = fa;
+            if (packed) { fa = 1; }
+            if (f.Align > fa) { fa = f.Align; }
+            if (cap > 0 && fa > cap) { fa = cap; }
+            if (isUnion) { bit = 0; }
+            long at;
+            if (f.BitWidth is { } width)
+            {
+                if (width == 0)
+                {
+                    bit = RoundUpBits(bit, typeAlign * 8);
+                    end = Math.Max(end, bit); // a trailing one still sizes the struct
+                    continue;
+                }
+                if (f.Align > 0) { bit = RoundUpBits(bit, fa * 8); }
+                else if (!packed && bit / (fs * 8) != (bit + width - 1) / (fs * 8)) { bit = RoundUpBits(bit, typeAlign * 8); }
+                at = bit;
+                bit += width;
+            }
+            else
+            {
+                bit = RoundUpBits(bit, fa * 8L);
+                at = bit;
+                bit += fs * 8L;
+            }
+            end = Math.Max(end, bit);
+            if (f.Name.Length == 0) { continue; }
+            align = Math.Max(align, fa);
+            if (at != ours[i].Offset * 8L + ours[i].BitOffset) { differs = true; }
+        }
+        var gccSize = RoundUp((int)((end + 7) / 8), align);
+        return differs || gccSize != size ? gccSize : null;
+    }
+
+    private static long RoundUpBits(long v, long align) => align <= 1 ? v : (v + align - 1) / align * align;
 
     /// <summary>The byte offset of a (possibly nested) member-designator within
     /// struct <paramref name="structName"/> — per-level offsets summed, each
@@ -387,55 +531,14 @@ internal sealed partial class IrModule
     /// type it was declared with does not say so (<see cref="PromotedBitField"/>).</summary>
     internal CExpr Promoted(CExpr e) => PromotedBitField(e) is { } type ? new Cast(type, e) { Type = type, Pos = e.Pos } : e;
 
-    /// <summary>Every field's place in <paramref name="structName"/>, laid out as
-    /// <see cref="LayoutAggregate"/> sizes it: a struct's fields in order, each aligned (none
-    /// when packed), consecutive bit-fields sharing a unit of their type's size while they
-    /// fit and a zero-width one closing it; a union's every field at 0. Null when unknown.</summary>
+    /// <summary>Every field's place in <paramref name="structName"/> (see <see cref="Place"/>): a
+    /// union's every field at 0, and for a bit-field the offset of its storage unit. Null when
+    /// unknown.</summary>
     internal IReadOnlyList<FieldPlace>? FieldPlaces(string structName)
     {
         if (!StructFields.TryGetValue(structName, out var fields)) { return null; }
-        var isUnion = StructIsUnion.GetValueOrDefault(structName);
-        var packed = PackedStructs.Contains(structName);   // byte-packed: no inter-field padding
-        var cap = StructPack.GetValueOrDefault(structName);   // #pragma pack(N): no alignment beyond N
         var places = new List<FieldPlace>(fields.Count);
-        int off = 0, unitOff = 0, unitBytes = -1, unitUsed = 0;
-        foreach (var f in fields)
-        {
-            var (fs, fa) = Layout(f.Type);
-            if (packed) { fa = 1; }
-            if (cap > 0 && fa > cap) { fa = cap; }
-            if (isUnion)
-            {
-                places.Add(new FieldPlace(f, 0, 0, f.IsBitField ? fs : 0));
-                continue;
-            }
-            if (f.BitWidth is { } width)
-            {
-                if (width == 0)
-                {
-                    unitBytes = -1;
-                    places.Add(new FieldPlace(f, off, 0, 0));
-                    continue;
-                }
-                if (unitBytes == fs && unitUsed + width <= fs * 8)
-                {
-                    places.Add(new FieldPlace(f, unitOff, unitUsed, fs));
-                    unitUsed += width;
-                    continue;
-                }
-                off = RoundUp(off, fa);
-                unitOff = off;
-                unitBytes = fs;
-                unitUsed = width;
-                places.Add(new FieldPlace(f, off, 0, fs));
-                off += fs;
-                continue;
-            }
-            if (!LeavesBitUnitOpen(f)) { unitBytes = -1; }
-            off = RoundUp(off, fa);
-            places.Add(new FieldPlace(f, off, 0, 0));
-            off += fs;
-        }
+        Place(structName, places);
         return places;
     }
 
@@ -573,6 +676,7 @@ internal sealed partial class IrModule
         StructIsUnion.Remove(name);
         PackedStructs.Remove(name);
         StructPack.Remove(name);
+        StructGnu.Remove(name);
         Types.RemoveAll(t => t.Name == name);
     }
 
