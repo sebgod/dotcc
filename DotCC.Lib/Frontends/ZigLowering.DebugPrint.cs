@@ -211,14 +211,15 @@ internal sealed partial class ZigLowering
     /// <summary>zig's <c>[*:0]const u8</c>.</summary>
     private static readonly CType TextPointerType = new CType.Pointer(CType.UChar.WithQuals(TypeQual.Const));
 
-    /// <summary>True for a zig `bool` value: a `_Bool`-typed expression, or a comparison / logical operator (typed
-    /// C `int` in the IR, as C types them).</summary>
+    /// <summary>True for a zig `bool` value: a `_Bool`-typed expression, or a comparison, a logical operator, or a bitwise
+    /// one over two bools (typed C `int` in the IR, as C types them).</summary>
     private static bool IsZigBoolValue(CExpr e)
     {
         while (e is Paren p) { e = p.Inner; }
         return e.Type?.Unqualified is CType.Prim { Name: "_Bool" }
             || e is Binary { Op: BinOp.Eq or BinOp.Ne or BinOp.Lt or BinOp.Gt or BinOp.Le or BinOp.Ge or BinOp.LogAnd or BinOp.LogOr }
-            || e is Unary { Op: UnOp.LogNot };
+            || e is Unary { Op: UnOp.LogNot }
+            || e is Binary { Op: BinOp.BitAnd or BinOp.BitOr or BinOp.BitXor, Left: var left, Right: var right } && IsZigBoolValue(left) && IsZigBoolValue(right);
     }
 
     /// <summary>The string literal <paramref name="word"/> (<c>true</c> / <c>false</c>) for a bool printed by <c>{}</c>.</summary>

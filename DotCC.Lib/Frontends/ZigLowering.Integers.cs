@@ -343,12 +343,12 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Lower a value-prefix unary op. <c>!x</c> yields an int (the backend
-    /// renders it 0/1); <c>-x</c> and <c>~x</c> are of the operand's type, as zig promotes nothing: <c>~@as(u8, 1)</c> is
-    /// 254, not C#'s <c>int</c> -2.</summary>
+    /// renders it 0/1), and so does <c>~x</c> of a <c>bool</c>, which is the same; <c>-x</c> and <c>~x</c> are of the operand's
+    /// type, as zig promotes nothing: <c>~@as(u8, 1)</c> is 254, not C#'s <c>int</c> -2.</summary>
     private CExpr Pre(UnOp op, Item operandItem)
     {
         var operand = LowerExpr(operandItem);
-        if (op == UnOp.LogNot) { return new Unary(op, operand) { Type = CType.Int }; }
+        if (op == UnOp.LogNot || op == UnOp.BitNot && IsZigBoolValue(operand)) { return new Unary(UnOp.LogNot, operand) { Type = CType.Int }; }
         if (op == UnOp.Neg && RuntimeIntegerOf(operandItem, operand) is { Signed: false } unsigned)
         {
             RejectAtRuntime($"zig: negation of type '{MangleType(unsigned)}' (an unsigned integer has no negative values; `-%x` wraps)");

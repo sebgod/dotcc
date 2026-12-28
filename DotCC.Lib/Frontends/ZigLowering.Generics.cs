@@ -893,6 +893,7 @@ internal sealed partial class ZigLowering
     {
         read.Failure?.Throw();
         var lowered = read.Value ?? throw new System.InvalidOperationException("an argument read ahead has neither a value nor a failure");
+        if (IsZigBoolValue(lowered)) { return CType.Bool; }   // a comparison, C's `int`
         var type = (lowered.Type
             ?? throw new IrUnsupportedException("zig `anytype` argument has no statically known type")).Unqualified;
         // A string literal is `*const [N:0]u8`: its logical length excludes the NUL its stored array carries, so
