@@ -199,8 +199,9 @@ public sealed class ZigNestedContainerTests
     [Fact]
     public void A_name_the_container_does_not_declare_is_still_refused()
     {
-        Should.Throw<CompileException>(() => EmitZig(VarPaths + """
+        var ex = Should.Throw<CompileException>(() => EmitZig(VarPaths + """
             pub fn main() u8 { return C.Inner.nope; }
             """));
+        ex.Message.ShouldContain("'C__Inner' has no `const`, `var`, enum member or function 'nope'");
     }
 }

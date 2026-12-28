@@ -41,15 +41,20 @@ public class ZigContainerVarPathRunTests
         Run(("main.zig", ZigContainerVarPathPrograms.TwoFileMain), ZigContainerVarPathPrograms.TwoFileExit,
             ("m.zig", ZigContainerVarPathPrograms.TwoFileModule));
 
-    /// <summary>Write the root and its sibling into a folder of their own, emit from the root, compile and run it
+    [Fact]
+    public void A_container_var_behind_a_module_re_export_is_found_through_its_path() =>
+        Run(("main.zig", ZigContainerVarPathPrograms.ReexportMain), ZigContainerVarPathPrograms.ReexportExit,
+            ("m.zig", ZigContainerVarPathPrograms.ReexportModule), ("n.zig", ZigContainerVarPathPrograms.ReexportedModule));
+
+    /// <summary>Write the root and its siblings into a folder of their own, emit from the root, compile and run it
     /// in-process, and compare the exit code.</summary>
-    private static void Run((string Name, string Source) root, int exit, (string Name, string Source)? sibling = null)
+    private static void Run((string Name, string Source) root, int exit, params (string Name, string Source)[] siblings)
     {
         var dir = Path.Combine(Path.GetTempPath(), $"dotcc-zigvarpath-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         try
         {
-            if (sibling is { } other) { File.WriteAllText(Path.Combine(dir, other.Name), other.Source); }
+            foreach (var other in siblings) { File.WriteAllText(Path.Combine(dir, other.Name), other.Source); }
             var rootPath = Path.Combine(dir, root.Name);
             File.WriteAllText(rootPath, root.Source);
             var cs = Compiler.EmitCSharp(new[] { rootPath }, emit: EmitMode.File);

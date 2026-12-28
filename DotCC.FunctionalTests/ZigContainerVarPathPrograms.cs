@@ -105,10 +105,43 @@ public static class ZigContainerVarPathPrograms
             m.C.I.s += 1;
             m.G(u8).s += 1;
             m.G(u8).Inner.s += 2;
-            return m.C.s * 10 + m.C.Inner.s + C.Inner.k + m.G(u8).s * 10 + m.G(u8).Inner.s;
+            const f = &m.C.Inner.two;
+            return m.C.s * 10 + m.C.Inner.s + C.Inner.k + m.G(u8).s * 10 + m.G(u8).Inner.s + f();
         }
         """;
 
     /// <summary>What zig returns for <see cref="TwoFileMain"/>.</summary>
-    public const int TwoFileExit = 66;
+    public const int TwoFileExit = 68;
+
+    /// <summary>The module <c>n.zig</c> that <see cref="ReexportModule"/> re-exports.</summary>
+    public const string ReexportedModule = """
+        pub const N = struct {
+            pub var s: u8 = 9;
+            pub const k: u8 = 2;
+            pub fn two() u8 { return 2; }
+            pub const In = struct { pub var s: u8 = 3; };
+        };
+        """;
+
+    /// <summary>The module <c>m.zig</c> of <see cref="ReexportMain"/>: it only re-exports another.</summary>
+    public const string ReexportModule = """
+        pub const n = @import("n.zig");
+        """;
+
+    /// <summary>The root of the three-file program: a container's members behind a module re-export, read, written,
+    /// addressed and called through the whole path.</summary>
+    public const string ReexportMain = """
+        const m = @import("m.zig");
+        pub fn main() u8 {
+            m.n.N.s += 1;
+            m.n.N.In.s += 1;
+            const p = &m.n.N.s;
+            p.* += 1;
+            const f = &m.n.N.two;
+            return m.n.N.s * 10 + m.n.N.In.s + f() + m.n.N.k;
+        }
+        """;
+
+    /// <summary>What zig returns for <see cref="ReexportMain"/>.</summary>
+    public const int ReexportExit = 118;
 }

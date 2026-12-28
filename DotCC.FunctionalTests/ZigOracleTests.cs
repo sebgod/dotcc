@@ -12736,6 +12736,10 @@ public sealed class ZigOracleTests
         new object[] { "container_var_path_two_files",
             ZigContainerVarPathPrograms.TwoFileMain, "m.zig", ZigContainerVarPathPrograms.TwoFileModule,
             ZigContainerVarPathPrograms.TwoFileExit, "" },
+        // The same behind a module re-export (`m.n.N.s`); `n.zig` is written by the test body.
+        new object[] { "container_var_path_reexport",
+            ZigContainerVarPathPrograms.ReexportMain, "m.zig", ZigContainerVarPathPrograms.ReexportModule,
+            ZigContainerVarPathPrograms.ReexportExit, "" },
         // std.Target's shape (road-to-zig-std, the target-identity segment T1/T2): a module-qualified NESTED
         // type (`tgt.Cpu.Arch`, `tgt.Cpu.Arch.Family`: the module prefix, then the owner's nested containers)
         // and a container nested in an ENUM body, with methods (`arch.family()`). 64 - 16 - 38 + 10 + 22 = 42.
@@ -13552,6 +13556,10 @@ public sealed class ZigOracleTests
         if (name == "import_transitive")
         {
             File.WriteAllText(Path.Combine(workDir, "b.zig"), "pub fn two() u8 { return 2; }\n");
+        }
+        if (name == "container_var_path_reexport")
+        {
+            File.WriteAllText(Path.Combine(workDir, "n.zig"), ZigContainerVarPathPrograms.ReexportedModule);
         }
         try
         {
