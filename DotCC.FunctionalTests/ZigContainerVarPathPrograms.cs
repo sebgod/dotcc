@@ -71,6 +71,26 @@ public static class ZigContainerVarPathPrograms
                 return g() * 10 + h();
             }
             """, 83),
+        // An enum's body declares a var, a const and a function beside its members.
+        ("container_var_path_enum_body", """
+            const C = struct {
+                const E = enum {
+                    a,
+                    b,
+                    var c: u8 = 4;
+                    const k: u8 = 3;
+                    fn two() u8 { return 2; }
+                };
+            };
+            const E = C.E;
+            pub fn main() u8 {
+                C.E.c += 1;
+                E.c += 1;
+                const f = &C.E.two;
+                const g = &E.two;
+                return C.E.c * 10 + E.k + f() + g() + @intFromEnum(C.E.b);
+            }
+            """, 68),
     ];
 
     /// <summary>The module <c>m.zig</c> of <see cref="TwoFileMain"/>.</summary>
@@ -144,4 +164,60 @@ public static class ZigContainerVarPathPrograms
 
     /// <summary>What zig returns for <see cref="ReexportMain"/>.</summary>
     public const int ReexportExit = 118;
+
+    /// <summary>The module <c>n.zig</c> that <see cref="EnumModule"/> re-exports.</summary>
+    public const string EnumReexportedModule = """
+        pub const E = enum {
+            p,
+            q,
+            pub var c: u8 = 5;
+            pub const k: u8 = 2;
+        };
+        """;
+
+    /// <summary>The module <c>m.zig</c> of <see cref="EnumMain"/>: an enum, one nested in a struct and a tagged union, each
+    /// with a var in its body.</summary>
+    public const string EnumModule = """
+        pub const n = @import("n.zig");
+        pub const E = enum {
+            a,
+            b,
+            pub var c: u8 = 1;
+            pub const k: u8 = 3;
+            pub fn two() u8 { return 2; }
+        };
+        pub const S = struct {
+            pub const In = enum {
+                x,
+                y,
+                pub var c: u8 = 4;
+            };
+        };
+        pub const U = union(enum) {
+            i: u8,
+            j: u8,
+            pub var c: u8 = 7;
+        };
+        """;
+
+    /// <summary>The root of the program over another module's enums: what an enum's body declares is found through the
+    /// module path, and so are its members.</summary>
+    public const string EnumMain = """
+        const m = @import("m.zig");
+        pub fn main() u8 {
+            m.E.c += 1;
+            m.S.In.c += 1;
+            m.n.E.c += 1;
+            m.U.c += 1;
+            const p = &m.E.c;
+            p.* += 1;
+            const f = &m.E.two;
+            const e: m.E = m.E.b;
+            const tag: u8 = if (e == m.E.b) 10 else 0;
+            return m.E.c * 10 + m.S.In.c + m.n.E.c + m.U.c + m.E.k + m.n.E.k + f() + tag + @intFromEnum(m.n.E.q);
+        }
+        """;
+
+    /// <summary>What zig returns for <see cref="EnumMain"/>.</summary>
+    public const int EnumExit = 67;
 }

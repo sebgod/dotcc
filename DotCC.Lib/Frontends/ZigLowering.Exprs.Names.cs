@@ -167,7 +167,12 @@ internal sealed partial class ZigLowering
         if (fld.Arg0.Content is Zig.Field && !IsCuratedStdPath(fld.Arg0)
             && TryResolveModuleNestedType(fld.Arg0) is { Type: var moduleType, Owner: var moduleOwner })
         {
-            if (moduleType.Unqualified is CType.Enum moduleEnum) { return moduleOwner.ResolveEnumLit(fieldName, moduleEnum); }
+            // Only a member the enum has: its body's `const`, `var` and functions are found below (GH #453).
+            if (moduleType.Unqualified is CType.Enum moduleEnum
+                && moduleOwner.TryEnumMember(fieldName, moduleEnum) is { } moduleEnumMember)
+            {
+                return moduleEnumMember;
+            }
             if (ContainerTypeName(moduleType) is { } moduleContainer
                 && moduleOwner._containerConsts.TryGetValue(moduleContainer, out var moduleConsts)
                 && moduleConsts.TryGetValue(fieldName, out var moduleEntry))

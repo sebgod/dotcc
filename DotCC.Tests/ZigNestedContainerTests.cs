@@ -204,4 +204,18 @@ public sealed class ZigNestedContainerTests
             """));
         ex.Message.ShouldContain("'C__Inner' has no `const`, `var`, enum member or function 'nope'");
     }
+
+    [Fact]
+    public void A_name_an_enum_does_not_declare_is_still_refused()
+    {
+        var ex = Should.Throw<CompileException>(() => EmitZig("""
+            const E = enum {
+                a,
+                b,
+                var c: u8 = 4;
+            };
+            pub fn main() u8 { return E.c + @intFromEnum(E.nope); }
+            """));
+        ex.Message.ShouldContain("'E' has no `const`, `var`, enum member or function 'nope'");
+    }
 }

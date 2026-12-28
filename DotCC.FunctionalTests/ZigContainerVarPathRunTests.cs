@@ -46,6 +46,11 @@ public class ZigContainerVarPathRunTests
         Run(("main.zig", ZigContainerVarPathPrograms.ReexportMain), ZigContainerVarPathPrograms.ReexportExit,
             ("m.zig", ZigContainerVarPathPrograms.ReexportModule), ("n.zig", ZigContainerVarPathPrograms.ReexportedModule));
 
+    [Fact]
+    public void A_var_in_the_body_of_another_modules_enum_is_found_through_its_path() =>
+        Run(("main.zig", ZigContainerVarPathPrograms.EnumMain), ZigContainerVarPathPrograms.EnumExit,
+            ("m.zig", ZigContainerVarPathPrograms.EnumModule), ("n.zig", ZigContainerVarPathPrograms.EnumReexportedModule));
+
     /// <summary>Write the root and its siblings into a folder of their own, emit from the root, compile and run it
     /// in-process, and compare the exit code.</summary>
     private static void Run((string Name, string Source) root, int exit, params (string Name, string Source)[] siblings)
