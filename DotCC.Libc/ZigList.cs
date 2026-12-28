@@ -26,7 +26,7 @@ namespace DotCC.Libc;
 /// <para>
 /// Zig's <c>.empty</c> decl literal is exactly <c>default</c>: a null pointer with zero
 /// length/capacity (the first growing call allocates). Methods that grow return <c>!void</c>
-/// (<c>ErrUnion&lt;Unit&gt;</c>, <c>error.OutOfMemory</c> on an exhausted allocator) so
+/// (<c>ZeroErrUnion&lt;Unit&gt;</c>, <c>error.OutOfMemory</c> on an exhausted allocator) so
 /// <c>try list.append(alloc, v)</c> composes with the existing error-union machinery. Mutating
 /// methods are INSTANCE methods called on an lvalue receiver — a C# struct method mutates the
 /// receiver variable in place, matching zig's <c>*Self</c> methods on an addressable list.
@@ -55,6 +55,27 @@ public struct ZigList<T>
     /// <c>list.items[i]</c> / <c>list.items.len</c> ride the existing slice lowering.</summary>
     public unsafe Slice<T> Items => new((T*)_ptr, Len);
 
+    /// <summary>Whether an element takes no bytes (GH #416): the list then only counts, asks no allocator for memory,
+    /// and reads or writes no element.</summary>
+    private static bool NoRoom => ZigAlloc.SizeOf<T>() == 0;
+
+    /// <summary>zig's capacity of a list of elements of size zero, <c>maxInt(usize)</c>, over an aligned address that is
+    /// no memory.</summary>
+    private unsafe void GrowNoRoom()
+    {
+        _ptr = (nint)ZigAllocRules.NoMemory<T>();
+        Cap = ulong.MaxValue;
+    }
+
+    /// <summary>Store <paramref name="item"/> at <paramref name="index"/>, unless an element takes no bytes.</summary>
+    private unsafe void Store(ulong index, T item)
+    {
+        if (!NoRoom) { ((T*)_ptr)[index] = item; }
+    }
+
+    /// <summary>The element at <paramref name="index"/>, or the one value of a type of size zero.</summary>
+    internal unsafe T Load(ulong index) => NoRoom ? default! : ((T*)_ptr)[index];
+
     /// <summary>zig's <c>std.atomic.cache_line</c> for the host: 128 bytes on x86_64 and aarch64 (a pair of prefetched
     /// 64-byte lines), 64 elsewhere. It sets the first allocation's size.</summary>
     private static ulong CacheLine =>
@@ -75,38 +96,46 @@ public struct ZigList<T>
     /// <summary>zig's <c>ensureTotalCapacityPrecise</c>: exactly <paramref name="n"/> elements. It first tries to
     /// <c>remap</c> the allocation in place (a non-empty one; zig's remap of an empty slice is null), else allocates
     /// afresh, copies the occupied prefix and frees the old block.</summary>
-    private unsafe ErrUnion<Unit> EnsureTotalCapacityPrecise(Allocator a, ulong n, ushort oom)
+    private unsafe ZeroErrUnion<Unit> EnsureTotalCapacityPrecise(Allocator a, ulong n, ushort oom)
     {
-        if (Cap >= n) { return ErrUnion<Unit>.Ok(default); }
+        if (NoRoom) { GrowNoRoom(); return ZeroErrUnion<Unit>.Ok(default); }
+        if (Cap >= n) { return ZeroErrUnion<Unit>.Ok(default); }
         if (Cap != 0 && a.Remap(new Slice<T>((T*)_ptr, Cap), n) is { } remapped)
         {
             _ptr = (nint)remapped.Ptr;
             Cap = remapped.Len;
-            return ErrUnion<Unit>.Ok(default);
+            return ZeroErrUnion<Unit>.Ok(default);
         }
         var fresh = a.Alloc<T>(n, oom);
-        if (fresh.IsErr) { return ErrUnion<Unit>.Err(fresh.Code); }
+        if (fresh.IsErr) { return ZeroErrUnion<Unit>.Err(fresh.Code); }
         long bytes = (long)(Len * (ulong)sizeof(T));
         if (Len != 0) { System.Buffer.MemoryCopy((T*)_ptr, fresh.Value.Ptr, bytes, bytes); }
         if (Cap != 0) { a.Free(new Slice<T>((T*)_ptr, Cap)); }
         _ptr = (nint)fresh.Value.Ptr;
         Cap = n;
-        return ErrUnion<Unit>.Ok(default);
+        return ZeroErrUnion<Unit>.Ok(default);
     }
 
     /// <summary>zig's <c>ensureTotalCapacity</c>: nothing when <paramref name="need"/> already fits, else the precise
     /// growth to <see cref="GrowCapacity"/>(<paramref name="need"/>).</summary>
-    private ErrUnion<Unit> EnsureCap(Allocator a, ulong need, ushort oom)
-        => Cap >= need ? ErrUnion<Unit>.Ok(default) : EnsureTotalCapacityPrecise(a, GrowCapacity(need), oom);
+    private ZeroErrUnion<Unit> EnsureCap(Allocator a, ulong need, ushort oom)
+        => NoRoom ? EnsureTotalCapacityPrecise(a, need, oom)
+            : Cap >= need ? ZeroErrUnion<Unit>.Ok(default) : EnsureTotalCapacityPrecise(a, GrowCapacity(need), oom);
 
     /// <summary>zig's <c>addManyAt(index, count)</c>, behind <c>insert</c> / <c>insertSlice</c>: room for
     /// <paramref name="count"/> elements at <paramref name="index"/>, the tail moved up. Past capacity it grows to
     /// <see cref="GrowCapacity"/>(new length), by an in-place remap or else a fresh block the head and tail are copied
     /// around (no copy of the old capacity), the old block then freed.</summary>
-    private unsafe ErrUnion<Unit> AddManyAt(Allocator a, ulong index, ulong count, ushort oom)
+    private unsafe ZeroErrUnion<Unit> AddManyAt(Allocator a, ulong index, ulong count, ushort oom)
     {
-        if (ulong.MaxValue - Len < count) { return ErrUnion<Unit>.Err(oom); }
+        if (ulong.MaxValue - Len < count) { return ZeroErrUnion<Unit>.Err(oom); }
         ulong newLen = Len + count;
+        if (NoRoom)
+        {
+            GrowNoRoom();
+            Len = newLen;
+            return ZeroErrUnion<Unit>.Ok(default);
+        }
         long tailBytes = (long)((Len - index) * (ulong)sizeof(T));
         if (Cap < newLen)
         {
@@ -119,7 +148,7 @@ public struct ZigList<T>
             else
             {
                 var fresh = a.Alloc<T>(newCap, oom);
-                if (fresh.IsErr) { return ErrUnion<Unit>.Err(fresh.Code); }
+                if (fresh.IsErr) { return ZeroErrUnion<Unit>.Err(fresh.Code); }
                 var q = fresh.Value.Ptr;
                 long headBytes = (long)(index * (ulong)sizeof(T));
                 if (index != 0) { System.Buffer.MemoryCopy((T*)_ptr, q, headBytes, headBytes); }
@@ -128,63 +157,63 @@ public struct ZigList<T>
                 _ptr = (nint)q;
                 Cap = newCap;
                 Len = newLen;
-                return ErrUnion<Unit>.Ok(default);
+                return ZeroErrUnion<Unit>.Ok(default);
             }
         }
         var p = (T*)_ptr;
         if (tailBytes != 0) { System.Buffer.MemoryCopy(p + index, p + index + count, tailBytes, tailBytes); }
         Len = newLen;
-        return ErrUnion<Unit>.Ok(default);
+        return ZeroErrUnion<Unit>.Ok(default);
     }
 
     /// <summary>zig <c>list.append(alloc, item)</c> — append one element, growing as needed.
     /// Returns <c>!void</c>: <c>error.OutOfMemory</c> (<paramref name="oom"/>) when the
     /// allocator is exhausted.</summary>
-    public unsafe ErrUnion<Unit> Append(Allocator a, T item, ushort oom)
+    public unsafe ZeroErrUnion<Unit> Append(Allocator a, T item, ushort oom)
     {
         var ok = EnsureCap(a, Len + 1, oom);
         if (ok.IsErr) { return ok; }
-        ((T*)_ptr)[Len] = item;
+        Store(Len, item);
         Len += 1;
-        return ErrUnion<Unit>.Ok(default);
+        return ZeroErrUnion<Unit>.Ok(default);
     }
 
     /// <summary>zig <c>list.appendSlice(alloc, s)</c> — append every element of a slice.
     /// Takes <see cref="ConstSlice{T}"/> (a mutable <see cref="Slice{T}"/> coerces implicitly,
     /// the same <c>[]T</c> → <c>[]const T</c> rule as zig).</summary>
-    public unsafe ErrUnion<Unit> AppendSlice(Allocator a, ConstSlice<T> s, ushort oom)
+    public unsafe ZeroErrUnion<Unit> AppendSlice(Allocator a, ConstSlice<T> s, ushort oom)
     {
         var ok = EnsureUnusedCapacity(a, s.Len, oom);
         if (ok.IsErr) { return ok; }
-        long bytes = (long)(s.Len * (ulong)sizeof(T));
+        long bytes = (long)(s.Len * ZigAlloc.SizeOf<T>());
         System.Buffer.MemoryCopy(s.Ptr, (T*)_ptr + Len, bytes, bytes);
         Len += s.Len;
-        return ErrUnion<Unit>.Ok(default);
+        return ZeroErrUnion<Unit>.Ok(default);
     }
 
     /// <summary>zig <c>list.clearRetainingCapacity()</c> — drop the elements, keep the store.</summary>
     public void ClearRetainingCapacity() => Len = 0;
 
     /// <summary>zig <c>list.insert(alloc, i, item)</c> — insert at <paramref name="i"/>, shifting the tail up by one.</summary>
-    public unsafe ErrUnion<Unit> Insert(Allocator a, ulong i, T item, ushort oom)
+    public unsafe ZeroErrUnion<Unit> Insert(Allocator a, ulong i, T item, ushort oom)
     {
         if (i > Len) { throw new System.IndexOutOfRangeException("zig ArrayList.insert: index out of bounds"); }
         var ok = AddManyAt(a, i, 1, oom);
         if (ok.IsErr) { return ok; }
-        ((T*)_ptr)[i] = item;
-        return ErrUnion<Unit>.Ok(default);
+        Store(i, item);
+        return ZeroErrUnion<Unit>.Ok(default);
     }
 
     /// <summary>zig <c>list.insertSlice(alloc, i, s)</c> — insert every element of <paramref name="s"/> at
     /// <paramref name="i"/>, shifting the tail up by <c>s.len</c>. Like zig, the slice must not alias the list.</summary>
-    public unsafe ErrUnion<Unit> InsertSlice(Allocator a, ulong i, ConstSlice<T> s, ushort oom)
+    public unsafe ZeroErrUnion<Unit> InsertSlice(Allocator a, ulong i, ConstSlice<T> s, ushort oom)
     {
         if (i > Len) { throw new System.IndexOutOfRangeException("zig ArrayList.insertSlice: index out of bounds"); }
         var ok = AddManyAt(a, i, s.Len, oom);
         if (ok.IsErr) { return ok; }
-        long bytes = (long)(s.Len * (ulong)sizeof(T));
+        long bytes = (long)(s.Len * ZigAlloc.SizeOf<T>());
         System.Buffer.MemoryCopy(s.Ptr, (T*)_ptr + i, bytes, bytes);
-        return ErrUnion<Unit>.Ok(default);
+        return ZeroErrUnion<Unit>.Ok(default);
     }
 
     /// <summary>zig <c>list.orderedRemove(i)</c> — remove and return element <paramref name="i"/>, shifting the tail down.</summary>
@@ -192,8 +221,8 @@ public struct ZigList<T>
     {
         if (i >= Len) { throw new System.IndexOutOfRangeException("zig ArrayList.orderedRemove: index out of bounds"); }
         var p = (T*)_ptr;
-        var removed = p[i];
-        long bytes = (long)((Len - i - 1) * (ulong)sizeof(T));
+        var removed = Load(i);
+        long bytes = (long)((Len - i - 1) * ZigAlloc.SizeOf<T>());
         System.Buffer.MemoryCopy(p + i + 1, p + i, bytes, bytes);
         Len -= 1;
         return removed;
@@ -201,13 +230,13 @@ public struct ZigList<T>
 
     /// <summary>zig <c>list.appendNTimes(alloc, value, n)</c> — append <paramref name="n"/> copies of
     /// <paramref name="value"/>. Grows as zig's <c>resize</c> does (<c>ensureTotalCapacity</c> of the new length).</summary>
-    public unsafe ErrUnion<Unit> AppendNTimes(Allocator a, T value, ulong n, ushort oom)
+    public unsafe ZeroErrUnion<Unit> AppendNTimes(Allocator a, T value, ulong n, ushort oom)
     {
-        if (ulong.MaxValue - Len < n) { return ErrUnion<Unit>.Err(oom); }
+        if (ulong.MaxValue - Len < n) { return ZeroErrUnion<Unit>.Err(oom); }
         var ok = EnsureCap(a, Len + n, oom);
         if (ok.IsErr) { return ok; }
         AppendNTimesAssumeCapacity(value, n);
-        return ErrUnion<Unit>.Ok(default);
+        return ZeroErrUnion<Unit>.Ok(default);
     }
 
     /// <summary>zig <c>list.appendNTimesAssumeCapacity(value, n)</c> — the same without growing; the capacity must hold them.</summary>
@@ -215,18 +244,18 @@ public struct ZigList<T>
     {
         if (Cap - Len < n) { throw new System.InvalidOperationException("zig ArrayList.appendNTimesAssumeCapacity: capacity exceeded"); }
         var p = (T*)_ptr + Len;
-        for (ulong k = 0; k < n; k++) { p[k] = value; }
+        if (!NoRoom) { for (ulong k = 0; k < n; k++) { p[k] = value; } }
         Len += n;
     }
 
     /// <summary>zig <c>list.replaceRange(alloc, start, len, new_items)</c> — replace the <paramref name="len"/> elements
     /// at <paramref name="start"/> by <paramref name="newItems"/>, growing to the new length first when it is longer.</summary>
-    public unsafe ErrUnion<Unit> ReplaceRange(Allocator a, ulong start, ulong len, ConstSlice<T> newItems, ushort oom)
+    public unsafe ZeroErrUnion<Unit> ReplaceRange(Allocator a, ulong start, ulong len, ConstSlice<T> newItems, ushort oom)
     {
         var ok = EnsureCap(a, Len - len + newItems.Len, oom);
         if (ok.IsErr) { return ok; }
         ReplaceRangeAssumeCapacity(start, len, newItems);
-        return ErrUnion<Unit>.Ok(default);
+        return ZeroErrUnion<Unit>.Ok(default);
     }
 
     /// <summary>zig <c>list.replaceRangeAssumeCapacity(start, len, new_items)</c> — the tail after the replaced range moves
@@ -237,9 +266,9 @@ public struct ZigList<T>
         ulong newLen = Len - len + newItems.Len;
         if (newLen > Cap) { throw new System.InvalidOperationException("zig ArrayList.replaceRangeAssumeCapacity: capacity exceeded"); }
         var p = (T*)_ptr;
-        long tailBytes = (long)((Len - start - len) * (ulong)sizeof(T));
+        long tailBytes = (long)((Len - start - len) * ZigAlloc.SizeOf<T>());
         if (tailBytes != 0) { System.Buffer.MemoryCopy(p + start + len, p + start + newItems.Len, tailBytes, tailBytes); }
-        long newBytes = (long)(newItems.Len * (ulong)sizeof(T));
+        long newBytes = (long)(newItems.Len * ZigAlloc.SizeOf<T>());
         if (newBytes != 0) { System.Buffer.MemoryCopy(newItems.Ptr, p + start, newBytes, newBytes); }
         Len = newLen;
     }
@@ -249,24 +278,24 @@ public struct ZigList<T>
     {
         if (i >= Len) { throw new System.IndexOutOfRangeException("zig ArrayList.swapRemove: index out of bounds"); }
         var p = (T*)_ptr;
-        var removed = p[i];
-        p[i] = p[Len - 1];
+        var removed = Load(i);
+        Store(i, Load(Len - 1));
         Len -= 1;
         return removed;
     }
 
     /// <summary>zig <c>list.ensureTotalCapacity(alloc, n)</c> — capacity for at least <paramref name="n"/> elements.</summary>
-    public ErrUnion<Unit> EnsureTotalCapacity(Allocator a, ulong n, ushort oom) => EnsureCap(a, n, oom);
+    public ZeroErrUnion<Unit> EnsureTotalCapacity(Allocator a, ulong n, ushort oom) => EnsureCap(a, n, oom);
 
     /// <summary>zig <c>list.ensureUnusedCapacity(alloc, n)</c> — room for <paramref name="n"/> more elements.</summary>
-    public ErrUnion<Unit> EnsureUnusedCapacity(Allocator a, ulong n, ushort oom)
-        => ulong.MaxValue - Len < n ? ErrUnion<Unit>.Err(oom) : EnsureCap(a, Len + n, oom);
+    public ZeroErrUnion<Unit> EnsureUnusedCapacity(Allocator a, ulong n, ushort oom)
+        => ulong.MaxValue - Len < n ? ZeroErrUnion<Unit>.Err(oom) : EnsureCap(a, Len + n, oom);
 
     /// <summary>zig <c>list.appendAssumeCapacity(item)</c> — append into capacity reserved earlier.</summary>
     public unsafe void AppendAssumeCapacity(T item)
     {
         if (Len >= Cap) { throw new System.InvalidOperationException("zig ArrayList.appendAssumeCapacity: no capacity left"); }
-        ((T*)_ptr)[Len] = item;
+        Store(Len, item);
         Len += 1;
     }
 
@@ -300,13 +329,13 @@ public static class ZigListOptionals
     {
         if (list.Len == 0) { return null; }
         list.Len -= 1;
-        return list.Ptr[list.Len];
+        return list.Load(list.Len);
     }
 
     /// <summary>zig <c>list.getLast()</c>: the last element, or <c>null</c> when the list is empty (zig 0.17-dev returns
     /// <c>?T</c>).</summary>
     public static unsafe T? GetLast<T>(this ref ZigList<T> list) where T : unmanaged
-        => list.Len == 0 ? null : list.Ptr[list.Len - 1];
+        => list.Len == 0 ? null : list.Load(list.Len - 1);
 
     /// <summary><c>pop</c> of a list of pointers, carried as <c>nint</c> words: zig's <c>?*T</c> is the pointer itself, 0
     /// when the list is empty. Popping a null element of a <c>std.ArrayList(?*T)</c> is zig's <c>??*T</c>, which would

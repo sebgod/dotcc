@@ -31,11 +31,18 @@ public sealed class ConstantSizeTests
     [InlineData("struct H", 44)]
     [InlineData("double _Complex[3]", 48)]
     [InlineData("int[5]", 20)]
+    // Only a zero-length array: no size, as in gcc (C's grammar here has no empty struct; GH #483).
+    [InlineData("struct Z", 0)]
+    [InlineData("struct Z[3]", 0)]
+    // A C enum is an int however few enumerators it has, unlike zig's (GH #483).
+    [InlineData("enum One", 4)]
     public void A_constant_sizeof_is_exact(string type, int size)
         => Emit($$"""
             struct S { int a; char b; };
             union U { double d; char c[12]; };
             struct H { struct S arr[5]; char tail; };
+            struct Z { long z[0]; };
+            enum One { only };
             _Static_assert(sizeof({{type}}) == {{size}}, "size");
             int main(void) { char room[sizeof({{type}})]; return room[0]; }
             """).ShouldContain($"stackalloc byte[{size}]");

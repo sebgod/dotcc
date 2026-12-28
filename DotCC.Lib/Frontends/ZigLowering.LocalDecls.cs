@@ -366,7 +366,7 @@ internal sealed partial class ZigLowering
                     _comptimeVars[psym] = (knownValue, readType);
                     return new Seq(new List<CStmt>());
                 }
-                return new DeclStmt(new List<LocalDecl> { new(psym, payload) });
+                return ResultTempDecl(psym, ptype, payload);
             }, resultSink: declared);
         }
         // `const v = a catch |e| b;` / `const v = a catch <side-effecting>;` (Milestone N, part 3) —
@@ -387,7 +387,7 @@ internal sealed partial class ZigLowering
                 if (UnionPlace(declared) is { } caughtPlace) { value = CoerceToUnionPlace(value, caughtPlace); }
                 var ctype = declared ?? value.Type ?? CType.Int;
                 var csym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = ctype });
-                pre.Add(new DeclStmt(new List<LocalDecl> { new(csym, value) }));
+                pre.Add(ResultTempDecl(csym, ctype, value));
                 return pre.Count == 1 ? pre[0] : new Seq(pre);
             }
         }
@@ -581,8 +581,8 @@ internal sealed partial class ZigLowering
             RecordValuePtrSize(sym2, typeItem is { } tp ? PointerSizeOfTypeArg(tp) : PointerSizeOfValue(initExpr));
         }
         // A `void` local (`var unit: void = {};`) has no storage and no C# spelling: the name stays
-        // declared, so a use of it is an (erasable) void read, and the declaration emits nothing.
-        if (type.Unqualified is CType.VoidType && IsErasableVoid(init)) { return new Seq(new List<CStmt>()); }
+        // declared, so a use of it is an (erasable) void read, and the declaration emits only what its value does.
+        if (type.Unqualified is CType.VoidType) { return ResultTempDecl(sym2, type, init); }
         // `const lit = .blue;` (task #113): an enum literal lives only at compile time. Each read carries the member in its
         // type and coerces where it meets an enum, so the declaration emits nothing; a `var` of one is zig's error.
         if (type.Unqualified is CType.EnumLiteral)
@@ -696,7 +696,7 @@ internal sealed partial class ZigLowering
         var sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = symType });
         _runtimeNames[sym] = !isConst || IsRuntimeValue(value);
         if (isConst && declType is null && elemItem is not null && IsUntypedItem(elemItem)) { _comptimeIntConsts.Add(sym); }
-        return new DeclStmt(new List<LocalDecl> { new(sym, value) });
+        return ResultTempDecl(sym, symType, value);
     }
     /// <summary>Assign a destructure element to an existing lvalue (or discard it for <c>_</c>). The
     /// lvalue is the sink for a literal element; a snapshot read is coerced to the lvalue type. A
@@ -712,12 +712,13 @@ internal sealed partial class ZigLowering
         CExpr value = elemItem is not null
             ? LowerExprSink(elemItem, target.Type)
             : CoerceRead(snapshotRead!, target.Type);
-        return new ExprStmt(new Assign(null, target, value) { Type = target.Type });
+        return StoreStatement(target, value);
     }
     /// <summary>Coerce a snapshot read (a <c>__tupN.ItemK</c> CExpr) to a binder's declared/lvalue
-    /// type, inserting a <see cref="Cast"/> only when the types differ (a no-op when they match).</summary>
+    /// type, inserting a <see cref="Cast"/> only when the types differ (a no-op when they match, or are both zig's
+    /// <c>void</c>).</summary>
     private static CExpr CoerceRead(CExpr read, CType to)
-        => read.Type.Unqualified.Equals(to.Unqualified) ? read : new Cast(to, read) { Type = to };
+        => read.Type.Unqualified.Equals(to.Unqualified) || IsVoidValueType(read.Type) && IsVoidValueType(to) ? read : new Cast(to, read) { Type = to };
     /// <summary>True when <paramref name="rhsItem"/> is a positional tuple literal (<c>.{e0, e1, …}</c>),
     /// yielding its element expressions in <paramref name="elemItems"/>. A named <c>.{.f = v}</c> (a
     /// struct literal) or the empty <c>.{}</c> is not a positional tuple literal → false (the snapshot

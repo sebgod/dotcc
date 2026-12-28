@@ -22,6 +22,9 @@ namespace DotCC.Libc;
 /// </remarks>
 public static class ZigMem
 {
+    /// <summary>The write of elements of size zero, which moves no bytes (the arguments are evaluated before it).</summary>
+    public static void Nothing() { }
+
     /// <summary><c>std.mem.eql(T, a, b)</c> — element-wise equality of two slices: equal length
     /// AND identical contents. Compared BYTE-wise, which equals element equality for the scalar
     /// element types Zig <c>eql</c> is used with (a packed slice of a primitive has no padding); an
@@ -34,7 +37,7 @@ public static class ZigMem
             for (ulong i = 0; i < a.Len; i++) { if (!SameElem(a.Ptr + i, b.Ptr + i)) { return false; } }
             return true;
         }
-        var bytes = checked((int)(a.Len * (ulong)sizeof(T)));
+        var bytes = checked((int)(a.Len * ZigAlloc.SizeOf<T>()));
         return new System.ReadOnlySpan<byte>(a.Ptr, bytes).SequenceEqual(new System.ReadOnlySpan<byte>(b.Ptr, bytes));
     }
 
@@ -182,7 +185,7 @@ public static class ZigMem
         if (default(T) is null) { return System.Collections.Generic.EqualityComparer<T>.Default.Equals(*a, *b); }
         byte* x = (byte*)a;
         byte* y = (byte*)b;
-        for (int k = 0; k < sizeof(T); k++) { if (x[k] != y[k]) { return false; } }
+        for (var k = 0; k < (int)ZigAlloc.SizeOf<T>(); k++) { if (x[k] != y[k]) { return false; } }
         return true;
     }
 
@@ -192,7 +195,7 @@ public static class ZigMem
     private static unsafe bool IsZeroElem<T>(T* p)
     {
         byte* b = (byte*)p;
-        for (int k = 0; k < sizeof(T); k++) { if (b[k] != 0) { return false; } }
+        for (var k = 0; k < (int)ZigAlloc.SizeOf<T>(); k++) { if (b[k] != 0) { return false; } }
         return true;
     }
 
@@ -203,6 +206,10 @@ public static class ZigMem
     public static unsafe T* OptionalPayload<T>(T?* optional) where T : unmanaged
         => (T*)System.Runtime.CompilerServices.Unsafe.AsPointer(
             ref System.Runtime.CompilerServices.Unsafe.AsRef(in System.Nullable.GetValueRefOrDefaultRef(in *optional)));
+
+    /// <summary>The payload of an optional over a type of size zero, in place: it has no bytes, so any address in the
+    /// optional serves.</summary>
+    public static unsafe T* OptionalPayload<T>(ZeroOptional<T>* optional) where T : struct => (T*)optional;
 }
 
 #pragma warning restore CS8500

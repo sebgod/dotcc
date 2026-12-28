@@ -978,7 +978,7 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException($"zig `{path}(…)` takes exactly one type argument; got {args.Count}");
         }
-        return LowerType(args[0]);
+        return LowerDataType(args[0]);
     }
 
     // ---- the curated-std registry ------------------------------------------
@@ -1771,10 +1771,10 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Recognize a Zig arbitrary-width integer keyword <c>u&lt;N&gt;</c> / <c>i&lt;N&gt;</c>
-    /// (any 1..128 bit width, not just the standard powers of two the switch lists), giving the type of that width
+    /// (any 0..128 bit width, not just the standard powers of two the switch lists), giving the type of that width
     /// (<see cref="CType.IntegerOf"/>). Returns false for a non-<c>uN</c>/<c>iN</c>
-    /// name, a non-numeric tail, a zero/overlarge width (&gt; 128), or a leading zero (<c>u08</c> is not a
-    /// zig type), so <see cref="TryLowerPrim"/> falls through to its miss.</summary>
+    /// name, a non-numeric tail, an overlarge width (&gt; 128), or a leading zero (<c>u08</c> is not a
+    /// zig type), so <see cref="TryLowerPrim"/> falls through to its miss. <c>i0</c> is refused, as zig refuses it.</summary>
     private static bool TryArbitraryWidthInt(string name, out CType type)
     {
         type = CType.Void;
@@ -1782,7 +1782,8 @@ internal sealed partial class ZigLowering
         var digits = name.AsSpan(1);
         if (digits.Length > 1 && digits[0] == '0') { return false; }   // no leading zero (u08, i007)
         foreach (var ch in digits) { if (ch is < '0' or > '9') { return false; } }
-        if (!int.TryParse(digits, out var bits) || bits < 1 || bits > 128) { return false; }
+        if (!int.TryParse(digits, out var bits) || bits > 128) { return false; }
+        if (bits == 0 && name[0] == 'i') { throw new CompileException(SignedZeroWidth); }
         type = CType.IntegerOf(bits, signed: name[0] == 'i');
         return true;
     }

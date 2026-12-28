@@ -10,7 +10,7 @@ namespace DotCC.Tests;
 /// <summary>
 /// Pins for what std.bit_set needed (road-to-zig-std, task #61): <c>packed struct(u8) { … }</c> with a backing integer,
 /// a type-returning function's <c>return packed struct(u16) { … }</c> (std.bit_set.Integer), a comparison against the
-/// zero-width <c>u0</c> that dotcc does not lower (<c>if (MaskInt == u0) return 0;</c>), the prefix wrapping negation
+/// zero-width <c>u0</c> (<c>if (MaskInt == u0) return 0;</c>), the prefix wrapping negation
 /// <c>-%x</c> (std.math.boolMask), an integer widened into a <c>?usize</c> return (<c>return @ctz(mask);</c>), and a
 /// constant <c>~@as(u8, 0)</c> narrowed under <c>unchecked</c> (C# evaluates <c>~</c> promoted to <c>int</c>). End to end
 /// in the <c>packed_struct_backed</c> zig-oracle program and the real-std bit_set differential.

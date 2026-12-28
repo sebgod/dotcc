@@ -67,6 +67,7 @@ internal sealed partial class CSharpBackend
     public static CSharpBackendResult Run(IrModule unit, DotCC.ConversionGate? convGate = null)
     {
         var cg = new CSharpBackend { _convGate = convGate, _module = unit };
+        cg._target.Module = unit;
         // C tag namespace vs ordinary namespace: collect globals whose name an
         // emitted struct/enum type will shadow, so reads qualify (GlobalName).
         var typeNames = new HashSet<string>(unit.Types.Where(t => !t.IsRuntimeOwned).Select(t => CSharpTarget.TypeName(t.Name)), StringComparer.Ordinal);
@@ -163,6 +164,8 @@ internal sealed partial class CSharpBackend
         for (var i = 0; i < globalTexts.Length; i++)
         {
             var g = unit.Globals[i];
+            // C# has no `void` field. A zig global of that type holds nothing, and its compile-time initializer does nothing.
+            if (g.Sym.Type.Unqualified is CType.VoidType) { continue; }
             if (!unreached.Contains(g.Sym) && !unit.ConstStatics.Contains(g.Sym)) { globalTexts[i] = GlobalText(g); }
         }
         // A constant static is emitted only when something emitted names it. Rendering one names the others it points at,
@@ -363,7 +366,7 @@ internal sealed partial class CSharpBackend
         // with trailing padding to that alignment (C11 6.7.2.1p18). The layout model has
         // that size; `Size =` gives the C# struct the same one (never smaller than the
         // fields it keeps).
-        var size = !t.IsUnion && t.Fields.Any(f => f.Type.Unqualified is CType.Array za && FlatCount(za) == 0)
+        var size = !t.IsUnion && t.Fields.Any(LeavesASize)
             && _module?.SizeOfConst(new CType.Named(t.Name)) is long n and > 0
             ? $", Size = {n}" : "";
         if (t.Pack > 0)
@@ -392,6 +395,9 @@ internal sealed partial class CSharpBackend
         var tn = CSharpTarget.TypeName(t.Name);
         sb.Append("struct ").Append(tn).Append("\n{\n");
         var bitUnitCounter = 0;
+        var padding = PaddedPlaces(t);
+        var end = 0;   // the offset C# gives the end of the fields emitted so far, kept for the padding
+        var pads = 0;
         for (var fi = 0; fi < t.Fields.Count; )
         {
             var f = t.Fields[fi];
@@ -404,18 +410,40 @@ internal sealed partial class CSharpBackend
             {
                 var run = new List<StructField>();
                 var fj = fi;
-                while (fj < t.Fields.Count && t.Fields[fj].IsBitField) { run.Add(t.Fields[fj]); fj++; }
+                var between = new List<StructField>();
+                for (; fj < t.Fields.Count; fj++)
+                {
+                    var next = t.Fields[fj];
+                    if (next.IsBitField) { run.Add(next); }
+                    else if (_module?.LeavesBitUnitOpen(next) is true) { between.Add(next); }
+                    else { break; }
+                }
                 sb.Append(PackBitFieldRun(run, t.IsUnion, ref bitUnitCounter));
+                foreach (var zero in between) { AppendZeroSizeField(sb, t.Name, zero); }
                 fi = fj;
                 continue;
             }
-            // A zig `void` field (std.sort's `sub_ctx: @TypeOf(context)` for a `{}` context) has no storage, and C#
-            // has no void field (CS0670): it is left out, as its initializers and argument uses are erased too.
-            if (f.Type.Unqualified is CType.VoidType) { fi++; continue; }
-            // A flexible or zero-length array member (C's `T d[]` / GNU `T d[0]`, zig's `data: [0]u8`; task #197, GH #246)
-            // has no storage either, and C# has no zero-length fixed buffer or InlineArray (CS1665): it is left out too,
-            // and an access computes its address from the layout model's offset (the Member case).
-            if (f.Type.Unqualified is CType.Array zeroArr && FlatCount(zeroArr) == 0) { fi++; continue; }
+            // A field of size zero has no storage (IrModule.IsZeroSize, GH #483): zig's `void` (std.sort's
+            // `sub_ctx: @TypeOf(context)` for a `{}` context), an empty struct, and a flexible or zero-length array member
+            // (C's `T d[]` / GNU `T d[0]`; task #197, GH #246). It is left out, as C# has no void field (CS0670), no
+            // zero-length fixed buffer or InlineArray (CS1665), and gives an empty struct one byte. An access computes its
+            // address from the layout model's offset (the Member case). An initializer with an effect still runs: a
+            // setter that stores nothing takes it (StructInitText).
+            if (IsZeroSize(f.Type))
+            {
+                AppendZeroSizeField(sb, t.Name, f);
+                fi++;
+                continue;
+            }
+            if (padding is not null && padding.TryGetValue(f.Name, out var place))
+            {
+                var aligned = AlignUp(end, _module?.AlignOfConst(f.Type) ?? 1);
+                if (place.Offset > aligned)
+                {
+                    sb.Append("    private unsafe fixed byte __pad").Append(pads++).Append('[').Append(place.Offset - end).Append("];\n");
+                }
+                end = place.Offset + (int)(_module?.SizeOfConst(f.Type) ?? 0);
+            }
             if (t.IsUnion) { sb.Append("    [System.Runtime.InteropServices.FieldOffset(0)]\n"); }
             // An array member is C-inline storage, not a pointer field. A primitive
             // element lowers to a C# `fixed` buffer (inline, indexable, decays to a
@@ -462,6 +490,45 @@ internal sealed partial class CSharpBackend
         return wrappers.Append(sb).ToString();
     }
 
+    /// <summary>A field of size zero of struct <paramref name="structName"/>: left out, but for a setter that stores
+    /// nothing where an initializer names it (or another object may).</summary>
+    private void AppendZeroSizeField(StringBuilder sb, string structName, StructField f)
+    {
+        if (_zeroInitFields.Contains((structName, f.Name))
+            || f.Type.Unqualified is not CType.VoidType && _module is { IsObject: true })
+        {
+            var holder = f.Type.Unqualified is CType.Array or CType.VoidType ? IrModule.UnitName : Cs(f.Type);
+            sb.Append("    public ").Append(holder).Append(' ').Append(DotCC.EmitHelpers.Id(f.Name)).Append(" { set { } }\n");
+        }
+    }
+
+    /// <summary>Whether <paramref name="f"/> is a left-out field that the struct's size still has to account for: a
+    /// flexible or zero-length array member, or any other field of size zero whose type is aligned (GH #483).</summary>
+    private bool LeavesASize(StructField f) => f.Type.Unqualified is CType.Array za && FlatCount(za) == 0
+        || f.Type.Unqualified is not CType.VoidType && IsZeroSize(f.Type) && _module?.AlignOfConst(f.Type) > 1;
+
+    /// <summary>The layout model's places of the fields of <paramref name="t"/>, for a struct in which a left-out field
+    /// aligns what follows it (<c>struct { char b; long z[0]; char c; }</c> has <c>c</c> at 8), so that the emitted struct
+    /// pads to them; null where none does, a union, or a struct with bit-fields (which stays as it was).</summary>
+    private Dictionary<string, IrModule.FieldPlace>? PaddedPlaces(StructTypeDef t)
+    {
+        if (t.IsUnion || t.Fields.Any(f => f.IsBitField)
+            || !t.Fields.Any(f => IsZeroSize(f.Type) && _module?.AlignOfConst(f.Type) > 1)
+            || _module?.FieldPlaces(t.Name) is not { } places)
+        {
+            return null;
+        }
+        return places.ToDictionary(p => p.Field.Name, StringComparer.Ordinal);
+    }
+
+    private static int AlignUp(int value, int align) => align <= 1 ? value : (value + align - 1) / align * align;
+
+    private bool IsZeroSize(CType t) => _module is { } m ? m.IsZeroSize(t) : t.Unqualified is CType.VoidType;
+
+    /// <summary>The (struct, field) pairs of size zero that some initializer gave a value with an effect, which therefore
+    /// need a setter that stores nothing. Filled while rendering code, before the type declarations.</summary>
+    private readonly HashSet<(string Struct, string Field)> _zeroInitFields = new();
+
     /// <summary>The name of the synthesized helper that initializes a struct's
     /// array members (see <see cref="ArrayMemberInitHelper"/>). Double-underscore:
     /// reserved in C, so no user member can collide.</summary>
@@ -486,7 +553,7 @@ internal sealed partial class CSharpBackend
     /// argument).</summary>
     private string ArrayMemberInitHelper(StructTypeDef t)
     {
-        var arrays = t.Fields.Where(f => !f.IsBitField && f.Type.Unqualified is CType.Array a && FlatCount(a) > 0).ToList();
+        var arrays = t.Fields.Where(f => !f.IsBitField && f.Type.Unqualified is CType.Array && !IsZeroSize(f.Type)).ToList();
         if (arrays.Count == 0) { return ""; }
         var ps = new List<string>();
         var body = new StringBuilder();
@@ -750,14 +817,14 @@ internal sealed partial class CSharpBackend
         // body that falls off the end is a Zig success, so it returns Ok(default).
         if (retTy is CType.ErrorUnion eu)
         {
-            var ts = _target.ErrorPayloadArg(eu.Payload);
+            var union = _target.ErrorUnionName(eu.Payload);
             sb.Append("{\n");
             sb.Append(Pad(1)).Append("try\n");
             Stmt(sb, body, 1);
-            sb.Append(Pad(1)).Append($"catch (ZigErrorReturn __e) {{ return ErrUnion<{ts}>.Err(__e.Code); }}\n");
+            sb.Append(Pad(1)).Append($"catch (ZigErrorReturn __e) {{ return {union}.Err(__e.Code); }}\n");
             if (eu.Payload is CType.VoidType && !Terminates(body))
             {
-                sb.Append(Pad(1)).Append("return ErrUnion<Unit>.Ok(default);\n");
+                sb.Append(Pad(1)).Append($"return {union}.Ok(default);\n");
             }
             sb.Append("}\n");
             return WithCallStorage(sb, bodyStart);
@@ -1690,8 +1757,10 @@ internal sealed partial class CSharpBackend
     /// <summary>How many elements of the C# pointer one step of a pointer of type <paramref name="t"/> covers. A pointer to
     /// an array (and a matrix's own name) is a pointer to its flat elements, so a step is a whole row; any other is 1
     /// (GH #469).</summary>
-    private static int Stride(CType t) => t.Unqualified switch
+    private int Stride(CType t) => t.Unqualified switch
     {
+        // A step over elements of size zero moves 0 bytes (GH #483); C's `void*` arithmetic is not one of them.
+        CType.Pointer { Pointee: var p0 } when p0.Unqualified is not CType.VoidType && IsZeroSize(p0) => 0,
         CType.Pointer p => FlatCount(p.Pointee),
         CType.Array a => FlatCount(a.Element),
         _ => 1,
@@ -1829,16 +1898,133 @@ internal sealed partial class CSharpBackend
     /// <summary>The fenced read of a volatile lvalue text — C's volatile read.</summary>
     private static string VolatileRead(string lv) => $"global::System.Threading.Volatile.Read(ref {lv})";
 
-    /// <summary>True for an access zig performs as a zero-size no-op (task #135): a <c>void</c> field (omitted from its
-    /// struct), or a <c>void</c>-as-data (<c>Unit</c>) element or pointee read through a pointer that may be
-    /// <c>undefined</c>.</summary>
-    private static bool IsZeroSizeAccess(CExpr e) => e switch
+    /// <summary>True for an access to a value of size zero (GH #483, task #135): a field, element or pointee of a type
+    /// with no storage, which a read gives the default of and a store discards. An array is not one, since it decays to
+    /// its address.</summary>
+    private bool IsZeroSizeAccess(CExpr e) => e switch
     {
-        Member { Type.Unqualified: CType.VoidType } => true,
-        Index { Type.Unqualified: CType.VoidType or CType.Named { Name: "Unit" } } => true,
-        Unary { Op: UnOp.Deref, Type.Unqualified: CType.VoidType or CType.Named { Name: "Unit" } } => true,
+        // A member of the runtime's own values (an error union's or an optional's `.Value`) is not a field of a
+        // registered struct: the read stays, since `.?` of a null panics.
+        Member m => e.Type.Unqualified is not CType.Array && IsZeroSize(e.Type)
+            && m.Base.Type.Unqualified is not (CType.Optional or CType.ErrorUnion)
+            && (e.Type.Unqualified is CType.VoidType || _module?.FieldOf(m) is not null),
+        Index or Unary { Op: UnOp.Deref } => e.Type.Unqualified is not CType.Array && IsZeroSize(e.Type),
+        TupleIndex ti => !_target.StoresTupleElement(ti.Element),
         _ => false,
     };
+
+    /// <summary>Whether evaluating <paramref name="e"/> can do anything but give a value: an aggregate of pure values
+    /// does not.</summary>
+    private static bool HasEffect(CExpr e) => e switch
+    {
+        StructInit si => si.Members.Any(m => HasEffect(m.Value)),
+        ArrayValue av => av.Elems.Any(HasEffect),
+        StackArray sa => sa.Elems.Any(HasEffect),
+        _ => !IsPure(e),
+    };
+
+    /// <summary>Whether <paramref name="m"/> is the payload of a value optional (zig's <c>.?</c>).</summary>
+    private static bool IsOptionalValue(Member m) => m.Field == "Value" && m.Base.Type.Unqualified is CType.Optional;
+
+    /// <summary>The parts of an access to a value of size zero that have to be evaluated all the same: its base and index,
+    /// when they do anything.</summary>
+    private static List<CExpr> AccessEffects(CExpr e)
+    {
+        var effects = new List<CExpr>();
+        Collect(e);
+        return effects;
+
+        void Collect(CExpr x)
+        {
+            switch (x)
+            {
+                case Paren p: Collect(p.Inner); break;
+                case Cast c: Collect(c.Operand); break;
+                case SliceNew sn: Collect(sn.Ptr); Collect(sn.Len); break;
+                // An optional's `.?` panics on null, so it stays, though its value takes no room.
+                case Member m when IsOptionalValue(m): effects.Add(m); break;
+                case Member m: Collect(m.Base); break;
+                case TupleIndex ti: Collect(ti.Tuple); break;
+                case Index ix: Collect(ix.Base); Collect(ix.Idx); break;
+                case Unary { Op: UnOp.Deref or UnOp.AddrOf } u: Collect(u.Operand); break;
+                default:
+                    if (HasEffect(x)) { effects.Add(x); }
+                    break;
+            }
+        }
+    }
+
+    /// <summary><paramref name="address"/>, already a pointer to <paramref name="element"/>, at the pointer type <paramref name="cs"/>.</summary>
+    private string CastAddress(string cs, CType element, string address)
+        => cs == Cs(element) + "*" ? address : $"({cs}){address}";
+
+    /// <summary>A <c>ZigMem</c> write over elements of size zero: the effects of its arguments, as statements of their
+    /// own, and the call that stores nothing.</summary>
+    private string ZeroSizeMemWrite(ZigMemCall call)
+    {
+        var effects = call.Args.SelectMany(AccessEffects).ToList();
+        if (effects.Count > 0)
+        {
+            // Where no statement can precede it (a loop's continue expression), the effects stay in an expression.
+            if (!_canHoist) { return $"_ = {UnitSequence(effects)}"; }
+            LastAfterHoisting(new CommaOp([.. effects, new DefaultLit { Type = CType.Void }]) { Type = CType.Void });
+        }
+        return "ZigMem.Nothing()";
+    }
+
+    /// <summary>A read of a value of size zero: its default, after whatever reaching it does, at the read's own place in
+    /// the expression. Hoisting that in front of the statement would run it before the operands to its left, whose order
+    /// zig fixes.</summary>
+    private (string, int) ZeroSizeRead(CExpr e)
+    {
+        var value = new DefaultLit { Type = e.Type };
+        var effects = AccessEffects(e);
+        if (effects.Count == 0) { return Render(value); }
+        effects.Add(value);
+        return (NoHoist(() => CommaValue(new CommaOp(effects) { Type = e.Type })), PPrimary);
+    }
+
+    /// <summary>A store to a value of size zero: nothing is stored, so only the value's own effects remain, after those of
+    /// reaching the target.</summary>
+    private (string, int) ZeroSizeStore(Assign store)
+    {
+        var effects = AccessEffects(store.Target);
+        var value = store.Value;
+        if (effects.Count > 0 && _canHoist)
+        {
+            effects.Add(value);
+            value = LastAfterHoisting(new CommaOp(effects) { Type = value.Type });
+        }
+        else if (effects.Count > 0)
+        {
+            effects.Add(value);
+            // A `void` value is no value to end on: it follows the others as a `Unit`.
+            return (value.Type.Unqualified is CType.VoidType
+                ? $"_ = {UnitSequence(effects)}"
+                : $"_ = {CommaValue(new CommaOp(effects) { Type = value.Type })}", PAssign);
+        }
+        // A `void` call has no value to discard (CS8209): it is the statement itself.
+        return PeelDiscard(value) is { Type.Unqualified: CType.VoidType } call && IsStmtExpr(call)
+            ? (Expr(call), PPostfix)
+            : ($"_ = {Sub(value, PAssign)}", PAssign);
+    }
+
+    /// <summary>The address of a value of size zero, which takes no room: the address its base has, plus the member's offset
+    /// in the layout model (GH #483). An element or a pointee adds nothing to its base, one byte more being null.</summary>
+    private string ZeroSizeAddress(CExpr place, CType pointer)
+    {
+        var cs = Cs(pointer);
+        return Unparen(place) switch
+        {
+            Member m => CastAddress(cs, m.Type, FlexibleMemberAddress(m, m.Type.Unqualified as CType.Array ?? new CType.Array(m.Type, 0))),
+            Index ix => $"({cs})({Sub(ix.Base, PAdd)} + {Sub(DecayEnum(ix.Idx), PMul)} * 0)",
+            Unary { Op: UnOp.Deref } u => $"({cs}){Sub(u.Operand, PUnary)}",
+            // A tuple that is itself left out is reached by its own address.
+            TupleIndex ti when IsZeroSizeAccess(Unparen(ti.Tuple)) => ZeroSizeAddress(ti.Tuple, pointer),
+            TupleIndex ti => $"({cs})&{BareLValue(ti.Tuple)}",
+            var other => $"({cs})&{BareLValue(other)}",
+        };
+    }
 
     /// <summary>True when an lvalue's storage roots at a file-scope global / static
     /// local — a C# static field, hence a moveable variable whose address must go
@@ -2029,6 +2215,14 @@ internal sealed partial class CSharpBackend
         if (IsUnreachableCall(value) && tgt is not CType.VoidType)
         {
             text = $"(true ? {UnreachableThrow(value)} : default({Cs(tgt)}))";
+            return true;
+        }
+
+        // A `void` value is the value of a `?void` (whose payload is the runtime's Unit), and C# has none for it (GH #483).
+        if (tgt is CType.Optional { Inner.Unqualified: CType.VoidType or CType.Named { Name: IrModule.UnitName } }
+            && src is CType.VoidType)
+        {
+            text = AsUnit(value);
             return true;
         }
 
@@ -2478,7 +2672,8 @@ internal sealed partial class CSharpBackend
             // is `a ?? (byte)0`, not a `byte?`/`int` mismatch. Parenthesized → safe anywhere.
             case NullCoalesce nc:
             {
-                return (Coalesced(Sub(nc.Left, PUnary), ((CType.Optional)nc.Left.Type.Unqualified).Inner, nc.Right, nc.Type), PPrimary);
+                var left = Sub(nc.Left, IsZeroOptional(nc.Left.Type) ? PPostfix : PUnary);
+                return (Coalesced(left, ((CType.Optional)nc.Left.Type.Unqualified).Inner, nc.Right, nc.Type), PPrimary);
             }
             // Zig error unions (Milestone B2). `return e;` in a `!T` fn → ErrUnion<P>.Ok(e);
             // a `!void` success carries no payload (`return;` / fall-off) → Ok(default). The
@@ -2486,17 +2681,16 @@ internal sealed partial class CSharpBackend
             case ErrUnionOk ok:
             {
                 var eu = (CType.ErrorUnion)ok.Type;
-                var ts = _target.ErrorPayloadArg(eu.Payload);
                 var arg = ok.Payload is null ? "default"
-                        : eu.Payload is CType.VoidType ? Expr(ok.Payload)  // a Unit-valued `try`-of-!void
+                        : eu.Payload is CType.VoidType ? AsUnit(ok.Payload)
                         : ErrPayloadStand(ok.Payload, eu.Payload);
-                return ($"ErrUnion<{ts}>.Ok({arg})", PPrimary);
+                return ($"{_target.ErrorUnionName(eu.Payload)}.Ok({arg})", PPrimary);
             }
             // `return error.Foo;` → ErrUnion<P>.Err(code) (code from the flat global set).
             case ErrUnionErr err:
             {
                 var eu = (CType.ErrorUnion)err.Type;
-                return ($"ErrUnion<{_target.ErrorPayloadArg(eu.Payload)}>.Err({Expr(err.Code)})", PPrimary);
+                return ($"{_target.ErrorUnionName(eu.Payload)}.Err({Expr(err.Code)})", PPrimary);
             }
             // `try e` → ErrUnion.Try(e): the payload on success, else throw ZigErrorReturn
             // (caught at the enclosing `!T` function's emitted try/catch boundary — see Func).
@@ -2576,7 +2770,7 @@ internal sealed partial class CSharpBackend
             case DestroyCall dc:
             {
                 var elem = _target.TypeArgument(dc.Element);
-                var object_ = CSharpTarget.HasStandIn(dc.Element) ? $"({elem}*){Sub(dc.Ptr, PUnary)}" : Expr(dc.Ptr);
+                var object_ = _target.HasStandIn(dc.Element) ? $"({elem}*){Sub(dc.Ptr, PUnary)}" : Expr(dc.Ptr);
                 if (dc.FbaCtx is not null)   // FBA-site devirt (Milestone U)
                     return ($"ZigAlloc.DestroyFba<{elem}>({Expr(dc.FbaCtx)}, {object_})", PPostfix);
                 return dc.Receiver is null
@@ -2625,7 +2819,7 @@ internal sealed partial class CSharpBackend
                 else if (mc.Receiver is { } recv) { call = $"{Sub(recv, PPostfix)}.Remap<{elem}>({held}, {n}{TerminatorArg(mc.Terminated)})"; }
                 else { throw new IrUnsupportedException("zig allocator `.remap` reached the backend with no FBA context and no receiver"); }
                 // `?[]T`: a Nullable of the slice, viewed as one.
-                return (CSharpTarget.HasStandIn(mc.Element)
+                return (_target.HasStandIn(mc.Element)
                     ? View(call, StandSlice(mc.Element, false) + "?", Cs(mc.Type))
                     : call, PPostfix);
             }
@@ -2641,6 +2835,10 @@ internal sealed partial class CSharpBackend
                     ? ($"({elem}*)ZigAlloc.CopyArrayResult<nint>((nint*){Sub(abr.Source, PUnary)}, {abr.Count})", PUnary)
                     : ($"ZigAlloc.CopyArrayResult<{elem}>({Expr(abr.Source)}, {abr.Count})", PPostfix);
             }
+            // A write over elements of size zero writes nothing (GH #483): C# gives each one byte, which a field of that type
+            // does not have, so the helper would write over its neighbors. Only what the arguments do remains.
+            case ZigMemCall { Method: "CopyForwards" or "Move" or "Set" } nothing when IsZeroSize(nothing.Element):
+                return (ZeroSizeMemWrite(nothing), PPostfix);
             // A helper over elements C# takes as no type argument (an array, a pointer, a function pointer) runs over their
             // stand-ins (GH #481), unless the runtime has a PtrSlice overload for the call.
             case ZigMemCall standing when NeedsStandInHelper(standing):
@@ -2653,7 +2851,8 @@ internal sealed partial class CSharpBackend
                 // Over a slice of POINTERS (`new.children = old.children` for a `[2]?*Node`, std.Treap, task #193) the helper
                 // is the runtime's PtrSlice overload, whose type argument is the pointee: C# takes no pointer type argument.
                 var elem = Cs(CSharpTarget.PtrSliceTarget(zm.Element.Unqualified) ?? zm.Element.Unqualified);
-                var callArgs = string.Join(", ", zm.Args.Select(x => Expr(x)));
+                // The value that `Set` fills with is at the element's type: `const fill = 5;` is an `int` local here.
+                var callArgs = string.Join(", ", zm.Args.Select((x, i) => i == 1 && zm.Method == "Set" ? Coerced(x, zm.Element) : Expr(x)));
                 return ($"ZigMem.{zm.Method}<{elem}>({callArgs})", PPostfix);
             }
             // A curated `std.ArrayList(T)` member call → `{recv}.{Method}(args)` — an instance
@@ -2666,19 +2865,19 @@ internal sealed partial class CSharpBackend
             // `(a, b)` shorthand has no 1-tuple form, so the explicit `ValueTuple` ctor is used.
             case TupleNew tn:
             {
-                var tt = (CType.Tuple)tn.TupleType.Unqualified;
-                var vals = tn.Elements.Select((e, i) => CSharpTarget.IsPointerLikeTupleElement(tt.Elements[i])
-                    ? $"(nint)({Coerced(e, tt.Elements[i])})"   // a pointer-like element rides as nint (CS0306)
-                    : Coerced(e, tt.Elements[i])).ToList();
-                return (BuildValueTupleCtor(tt.Elements, vals), PPrimary);
+                return (TupleNewText(tn), PPrimary);
             }
             // A Zig tuple index `t[N]` (Milestone G) → `<tuple>.Item{N+1}` (ValueTuple's 1-based
             // fields). Also the per-binder read a destructure desugars into. For an index ≥ 7 the
             // element lives in the nested `TRest` ValueTuple: chain `.Rest` (one per 7) then `.Item`.
             case TupleIndex ti:
             {
+                if (IsZeroSizeAccess(ti)) { return ZeroSizeRead(ti); }
                 var sbTi = new StringBuilder(Sub(ti.Tuple, PPostfix));
-                var tiIdx = ti.Index;
+                // The elements of size zero before this one are not stored.
+                var tiIdx = ti.Tuple.Type.Unqualified is CType.Tuple holder
+                    ? holder.Elements.Take(ti.Index).Count(_target.StoresTupleElement)
+                    : ti.Index;
                 while (tiIdx >= 7) { sbTi.Append(".Rest"); tiIdx -= 7; }
                 sbTi.Append(".Item").Append(tiIdx + 1);
                 // A pointer-like element is carried as nint (see CSharpTarget.TupleElementType): cast back on read.
@@ -2762,9 +2961,9 @@ internal sealed partial class CSharpBackend
                 // initobj the browser's Mono interpreter cannot express. A primitive
                 // `fixed`-buffer member's access already yields its address (no `&`); a
                 // scalar member uses `&`.
-                // A flexible or zero-length array member has no C# field to measure (GH #246): its
-                // offset is the layout model's, the same one its accesses use.
-                if (o.MemberType?.Unqualified is CType.Array { } za && FlatCount(za) == 0
+                // A field of size zero has no C# field to measure (GH #246, #483): its offset is the layout model's, the
+                // same one its accesses use.
+                if (o.MemberType is { } left && IsZeroSize(left)
                     && o.StructType.Unqualified is CType.Named owner
                     && _module?.OffsetOfConstPath(owner.Name, o.Path) is { } modeled)
                 {
@@ -2779,8 +2978,8 @@ internal sealed partial class CSharpBackend
                 return ($"((ulong)({memberAddr} - (byte*)Libc.OffsetOfBase))", PPrimary);
             }
             // A zero-size element read through a pointer loads nothing in zig (see the store above).
-            case Index or Unary { Op: UnOp.Deref } when IsZeroSizeAccess(e):
-                return ("default(Unit)", PPrimary);
+            case Member or Index or Unary { Op: UnOp.Deref } when IsZeroSizeAccess(e):
+                return ZeroSizeRead(e);
             case Index ix:
             {
                 // A PARTIAL subscript of a multi-dimensional array — the result is
@@ -2794,9 +2993,6 @@ internal sealed partial class CSharpBackend
                 var t = $"{Sub(ix.Base, PPostfix)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]";
                 return QualifiedRead(ix, t, PPostfix);
             }
-            // A `void` field is omitted from its struct (StructText), so reading one is the void value itself.
-            case Member { Type.Unqualified: CType.VoidType }:
-                return ("default(Unit)", PPrimary);
             case Member m:
             {
                 // An error union's `.Value` comes as the payload's stand-in (GH #482). First, since an array payload is no
@@ -2806,9 +3002,10 @@ internal sealed partial class CSharpBackend
                 {
                     return ErrPayloadRead($"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}Value", read);
                 }
-                // A flexible or zero-length array member has no emitted storage (StructText): it is the address its
-                // offset gives in the object (task #197, GH #246), which is where its elements live.
-                if (m.Type.Unqualified is CType.Array zeroField && FlatCount(zeroField) == 0)
+                // An array member of size zero (flexible, zero-length, or of elements with no size) has no emitted storage
+                // (StructText): it is the address its offset gives in the object (task #197, GH #246, #483), which is where
+                // its elements live.
+                if (m.Type.Unqualified is CType.Array zeroField && IsZeroSize(zeroField))
                 {
                     return (FlexibleMemberAddress(m, zeroField), PUnary);
                 }
@@ -2844,7 +3041,7 @@ internal sealed partial class CSharpBackend
                 }
                 // `list.items` comes as a slice of the element's stand-in; view it at the slice the lowering gives it (GH #481).
                 var listOwner = m.Arrow && m.Base.Type.Unqualified is CType.Pointer { Pointee: var owned } ? owned : m.Base.Type;
-                if (m.Field == "Items" && listOwner.Unqualified is CType.ZigList { Element: var listed } && CSharpTarget.HasStandIn(listed)
+                if (m.Field == "Items" && listOwner.Unqualified is CType.ZigList { Element: var listed } && _target.HasStandIn(listed)
                     && m.Type.Unqualified is CType.Slice items)
                 {
                     return (View(dot, StandSlice(items.Element, false), Cs(m.Type)), PPostfix);
@@ -2897,6 +3094,8 @@ internal sealed partial class CSharpBackend
                     ? ($"({Cs(va.Target)})({Sub(va.Ap, PPostfix)}.NextPtr())", PUnary)
                     : ($"({Cs(va.Target)})({Sub(va.Ap, PPostfix)}.Next())", PUnary);
             case Call c: return (CallText(c), PPostfix);
+            // zig's `if (c) f() else {}` where its `void` is stored: C# has no `void` arm (CS0173), so each gives a `Unit`.
+            case CondExpr { Type.Unqualified: CType.VoidType }: return (AsUnit(e), PPrimary);
             case CondExpr t:
                 // C-truthy condition, arms isolated by `?`/`:`. The arms are
                 // conditional, so they render without hoisting (the condition always
@@ -2929,6 +3128,8 @@ internal sealed partial class CSharpBackend
                             ? UnreachableThrow(a)
                             : t.Type.Unqualified is CType.Optional or CType.ErrorSetType
                             ? TypedArm(a, t.Type, t.Then, t.Else)
+                            : a.Type.Unqualified is CType.VoidType
+                            ? AsUnit(a)
                             : cboolMismatch && CBoolRendered(a)
                             ? CoercionCast(a, Cs(t.Type))
                             : t.Type.IsArithmetic && a.Type.IsArithmetic && Cs(a.Type.Unqualified) != Cs(t.Type)
@@ -3000,12 +3201,12 @@ internal sealed partial class CSharpBackend
                 // free — no CS1686 on a captured local's address). Otherwise fall back
                 // to the inline tuple / IIFE value form.
                 return _canHoist ? Render(LastAfterHoisting(co)) : (CommaValue(co), PPrimary);
-            // A store of a ZERO-SIZE value (task #135): a `void` field, which the struct omits (std.array_hash_map's
+            // A store of a ZERO-SIZE value (task #135, GH #483): a field the struct omits (std.array_hash_map's
             // `result.hash = …` when `Hash` is `void`), or a `void`-as-data element through a pointer, which zig's
             // std.MultiArrayList leaves `undefined` for a zero-size field (`items(.hash)[i] = …`). zig stores nothing,
             // so only the value's own effects remain, as a discard; C#'s one-byte `Unit` would write through that pointer.
             case Assign { Target: var zeroTarget } zeroStore when IsZeroSizeAccess(zeroTarget):
-                return ($"_ = {Sub(zeroStore.Value, PAssign)}", PAssign);
+                return ZeroSizeStore(zeroStore);
             case Assign a when a.Target.Type.IsAtomic:
                 {
                     // An atomic lvalue stores seq-cst (Atomic.Store, returns the stored
@@ -3156,8 +3357,13 @@ internal sealed partial class CSharpBackend
             // case — don't emit a second `&`.
             case UnOp.AddrOf when u.Operand is VarRef { Sym.Kind: SymKind.Func }: return Render(u.Operand);
             // The address of a flexible or zero-length array member is its element pointer (GH #246).
-            case UnOp.AddrOf when Unparen(u.Operand) is Member { Type.Unqualified: CType.Array za } fm && FlatCount(za) == 0:
+            case UnOp.AddrOf when Unparen(u.Operand) is Member { Type.Unqualified: CType.Array za } fm && IsZeroSize(za):
                 return ($"({Cs(u.Type)}){FlexibleMemberAddress(fm, za)}", PUnary);
+            // The address of any other value of size zero is the one the layout gives (GH #483).
+            case UnOp.AddrOf when IsZeroSizeAccess(Unparen(u.Operand)): return (ZeroSizeAddress(u.Operand, u.Type), PUnary);
+            // A `void` variable has no C# declaration, so its address is the one that the runtime's `create(void)` gives.
+            case UnOp.AddrOf when Unparen(u.Operand) is VarRef { Type.Unqualified: CType.VoidType }:
+                return ($"({Cs(u.Type)})ulong.MaxValue", PUnary);
             // The address of an array, whichever array it is (a local, a global, a row, a member, a literal, `*p`), is what
             // the array itself renders as: a pointer to an array is its flat element pointer (GH #468).
             case UnOp.AddrOf when Unparen(u.Operand) is { Type.Unqualified: CType.Array } array: return ArrayAddress(u.Type, array);
@@ -3358,6 +3564,13 @@ internal sealed partial class CSharpBackend
     private string RelationalText(Binary b)
     {
         var p = Prec(b.Op);
+        // `==` of an optional over a type of size zero with a value or another such optional (`null` has its own operator):
+        // the type has one value, so the two are equal when both or neither hold it.
+        if (b.Op is BinOp.Eq or BinOp.Ne && (IsZeroOptional(b.Left.Type) || IsZeroOptional(b.Right.Type))
+            && !IsNullPtr(b.Left) && !IsNullPtr(b.Right))
+        {
+            return $"{HasValueText(b.Left)} {BinSym(b.Op)} {HasValueText(b.Right)}";
+        }
         if (IsFnPtrType(b.Left.Type) || IsFnPtrType(b.Right.Type))
         {
             return $"{CmpOperand(b.Left, p)} {BinSym(b.Op)} {CmpOperand(b.Right, p + 1)}";
@@ -3365,6 +3578,15 @@ internal sealed partial class CSharpBackend
         var (l, r) = ReconcileOperands(b.Left, b.Right, p, p + 1);
         return $"{l} {BinSym(b.Op)} {r}";
     }
+
+    /// <summary>Whether <paramref name="type"/> is a value optional the runtime holds as <c>ZeroOptional</c>.</summary>
+    private bool IsZeroOptional(CType type) => type.Unqualified is CType.Optional { Inner: var inner }
+        && inner.Unqualified is not CType.Array && IsZeroSize(inner);
+
+    /// <summary>Whether a side of such a comparison holds the value: a plain value does, after it is evaluated.</summary>
+    private string HasValueText(CExpr side) => IsZeroOptional(side.Type) ? $"{Sub(side, PPostfix)}.HasValue"
+        : !HasEffect(side) ? "true"
+        : $"Unit.Holds({AsUnit(side)})";
 
     /// <summary>Render the two operands of an arithmetic / bitwise / relational
     /// binary operator, inserting C's usual-arithmetic conversion cast only where
@@ -3737,7 +3959,16 @@ internal sealed partial class CSharpBackend
         for (var i = 0; i < si.Members.Count; i++)
         {
             var m = si.Members[i];
-            if (m.FieldType.Unqualified is CType.VoidType) { continue; }   // a `void` field has no storage (see the layout)
+            // A field of size zero (`void` included) has no storage, but its value's effects run at its place in the initializer
+            // (GH #483), through the setter that stores nothing (StructText).
+            if (IsZeroSize(m.FieldType))
+            {
+                if (!HasEffect(m.Value) || si.Type.Unqualified is not CType.Named holder) { continue; }
+                _zeroInitFields.Add((holder.Name, m.Name));
+                if (written++ > 0) { sb.Append(", "); }
+                sb.Append(DotCC.EmitHelpers.Id(m.Name)).Append(" = ").Append(ZeroSizeInitValue(m));
+                continue;
+            }
             if (m.FieldType.Unqualified is CType.Array) { continue; }   // an array member goes through the init helper below
             if (written++ > 0) { sb.Append(", "); }
             sb.Append(DotCC.EmitHelpers.Id(m.Name)).Append(" = ").Append(Coerced(m.Value, m.FieldType));
@@ -3748,17 +3979,163 @@ internal sealed partial class CSharpBackend
         // A flexible or zero-length array member has no storage: an empty initializer for
         // it stores nothing, and elements for it are split off a static object's
         // initializer (GlobalVar.Flexible) or rejected elsewhere before codegen.
-        if (si.Members.Any(m => m.FieldType.Unqualified is CType.Array za && FlatCount(za) == 0
+        if (si.Members.Any(m => m.FieldType.Unqualified is CType.Array za && FlatCount(za) == 0 && !IsZeroSize(za.FlatElement)
                 && m.Value is ArrayValue { Elems.Count: > 0 }))
         {
             throw new IrUnsupportedException("initialized flexible array member outside a static object");
         }
-        var arrays = si.Members.Where(m => m.FieldType.Unqualified is CType.Array && FlatCount(m.FieldType) > 0).ToList();
+        var arrays = si.Members.Where(m => m.FieldType.Unqualified is CType.Array && !IsZeroSize(m.FieldType)).ToList();
         if (arrays.Count == 0) { return obj; }
         if (si.Type.Unqualified is CType.Named named) { _arrayInitTypes.Add(named.Name); }
         var spans = arrays.Select(m => $"{DotCC.EmitHelpers.Id(m.Name)}: {ArrayMemberSpan(m)}");
         return $"{Cs(si.Type)}.{ArrayInitHelper}({obj}, {string.Join(", ", spans)})";
     }
+
+    /// <summary>The value the setter of a left-out field takes: the value itself, or for an array the elements, each
+    /// evaluated in order.</summary>
+    private string ZeroSizeInitValue(FieldInit member) => member.FieldType.Unqualified switch
+    {
+        CType.VoidType => AsUnit(member.Value),
+        CType.Array when member.Value is ArrayValue av => $"Unit.Of({string.Join(", ", av.Elems.Select(e =>
+            e.Type.Unqualified is CType.VoidType ? AsUnit(e) : Coerced(e, av.Element)))})",
+        CType.Array => $"Unit.Of((nint)({Expr(member.Value)}))",
+        _ => Coerced(member.Value, member.FieldType),
+    };
+
+    /// <summary><paramref name="value"/> as a value C# can pass on. A <c>void</c> one, which C# has no value for, is run at
+    /// its own place among the operands around it and gives a <c>Unit</c>. A pointer, an array of no elements included, is no
+    /// C# type argument, so it goes as its word.</summary>
+    private string AsUnit(CExpr value) => value.Type.Unqualified switch
+    {
+        CType.VoidType => VoidAsUnit(PeelDiscard(value)),
+        CType.Array or CType.Pointer or CType.Func => $"Unit.Of((nint)({Expr(value)}))",
+        _ => $"Unit.Of({Expr(value)})",
+    };
+
+    /// <summary>A <c>void</c> value as a <c>Unit</c> (<see cref="AsUnit"/>), taken apart rather than put into a lambda: one
+    /// that captured a local whose address is taken would not compile (CS1686), and <c>bump(&amp;c)</c> has such a local
+    /// wherever it stands (<c>try bump(&amp;c)</c>, <c>if (x) bump(&amp;c) else {}</c>). A shape with no such form is
+    /// refused.</summary>
+    private string VoidAsUnit(CExpr value)
+    {
+        switch (value)
+        {
+            case { Type.Unqualified: not CType.VoidType }: return AsUnit(value);
+            case var trap when IsUnreachableCall(trap):
+                return $"(true ? {UnreachableThrow(trap)} : default({IrModule.UnitName}))";
+            // Neither arm may be hoisted, and the condition runs after the operands to its left.
+            case CondExpr choice:
+                return NoHoist(() => $"({Parenthesized(Truth(choice.Cond), PCond + 1)} ? {AsUnit(choice.Then)} : {AsUnit(choice.Else)})");
+            case CommaOp comma: return UnitSequence(comma.Items);
+            case var call when IsStmtExpr(call):
+                return UnitCall(call) ?? throw new IrUnsupportedException(
+                    $"a `void` call of this shape (more than {MaxFuncParams} operands, or no plain call) where its value is stored: "
+                    + "make the call a statement of its own, and store `{}`");
+            // What is left has a `Unit` in the runtime: `try`, `catch`, `orelse`, `.?`.
+            default: return HasEffect(value) ? Expr(value) : $"default({IrModule.UnitName})";
+        }
+    }
+
+    /// <summary>The effects of <paramref name="values"/> in order, as one expression that gives a <c>Unit</c>.</summary>
+    private string UnitSequence(IEnumerable<CExpr> values)
+    {
+        var units = values.Where(HasEffect).Select(AsUnit).ToList();
+        if (units.Count == 0) { return $"default({IrModule.UnitName})"; }
+        var text = units[^1];
+        for (var i = units.Count - 2; i >= 0; i--) { text = $"Unit.After({units[i]}, {text})"; }
+        return text;
+    }
+
+    /// <summary>The most parameters a <c>System.Func</c> takes.</summary>
+    private const int MaxFuncParams = 16;
+
+    /// <summary>A <c>void</c> call, of a function or of a runtime helper, as an expression whose value is a <c>Unit</c>: a
+    /// static lambda makes the call, and takes its operands (and a computed callee) as parameters, evaluated in their order,
+    /// each at the type that the function or the helper takes it at.
+    /// It captures nothing, since a lambda may not capture a local whose address is taken (CS1686), as <c>bump(&amp;c)</c>
+    /// does with <c>c</c>. A pointer travels as <c>nint</c>, being no C# type argument. Null for an expression that is not
+    /// such a call, or one with more operands than a <c>System.Func</c> has parameters.</summary>
+    private string? UnitCall(CExpr value)
+    {
+        var lambdaTypes = new List<string>();
+        var passed = new List<string>();
+        var call = Unparen(value) switch
+        {
+            // A function pointer in a variable is a value to pass on, as a computed callee is.
+            Call { CalleeSym: { Kind: SymKind.Var or SymKind.Param } variable } c
+                => Indirect(new VarRef(variable) { Type = variable.Type, IsLValue = true }, c.Args, c.ParamTypes),
+            Call { ElementArg: null } c => c with { Args = PassAll(c.Args, c.ParamTypes) },
+            IndirectCall ic => Indirect(ic.Callee, ic.Args, ic.ParamTypes),
+            ZigMemCall zm => zm with { Args = zm.Args.Select((a, i) => PassAt(a, i == 1 && zm.Method == "Set" ? zm.Element : null)).ToList() },
+            ZigListCall zl => zl with { Recv = PassReceiver(zl.Recv), Args = zl.Args.Select((a, i) => PassAt(a, ListParameter(zl, i))).ToList() },
+            FreeCall fc => fc with { Receiver = PassOptional(fc.Receiver), FbaCtx = PassOptional(fc.FbaCtx), SliceExpr = PassOwn(fc.SliceExpr) },
+            DestroyCall dc => dc with { Receiver = PassOptional(dc.Receiver), FbaCtx = PassOptional(dc.FbaCtx), Ptr = PassOwn(dc.Ptr) },
+            _ => (CExpr?)null,
+        };
+        if (call is null || passed.Count > MaxFuncParams) { return null; }
+
+        // Nothing of the body may be hoisted: it names the lambda's parameters.
+        var body = NoHoist(() => Expr(call));
+        var names = string.Join(", ", passed.Select((_, i) => $"__a{i}"));
+        return $"((System.Func<{string.Join(", ", lambdaTypes.Append(IrModule.UnitName))}>)(static ({names}) => {{ {body}; return default; }}))({string.Join(", ", passed)})";
+
+        // An operand at the type its parameter has.
+        CExpr Pass(CExpr operand, CType type)
+        {
+            var name = $"__a{passed.Count}";
+            var pointer = CSharpTarget.IsPointerLikeTupleElement(type);
+            lambdaTypes.Add(_target.TupleElementType(type));
+            passed.Add(pointer ? $"(nint)({CoercedArg(operand, type)})" : IsVoidParam(operand.Type) ? AsUnit(operand) : CoercedArg(operand, type));
+            return pointer ? new Cast(type, new NameRef(name) { Type = CType.ULong }) { Type = type } : new NameRef(name) { Type = type };
+        }
+
+        // An operand of a runtime helper, at its own type where the helper's is not known. A constant stays where it is, for
+        // the helper to convert. A `void` element is a `Unit` to the helper.
+        CExpr PassAt(CExpr operand, CType? type)
+            => IsConstantOperand(operand) || type is null && IsVoidParam(operand.Type) ? operand
+                : Pass(operand, IsVoidParam(operand.Type) ? new CType.Named(IrModule.UnitName) : type?.Unqualified ?? operand.Type);
+
+        CExpr PassOwn(CExpr operand) => PassAt(operand, null);
+
+        CExpr? PassOptional(CExpr? operand) => operand is null ? null : PassOwn(operand);
+
+        // C# has no `void` parameter, so a call leaves such an argument out (CallText).
+        List<CExpr> PassAll(IReadOnlyList<CExpr> args, IReadOnlyList<CType>? types)
+            => args.Select((a, i) => types is null || i >= types.Count ? PassOwn(a) : IsVoidParam(types[i]) ? a : Pass(a, types[i])).ToList();
+
+        IndirectCall Indirect(CExpr callee, IReadOnlyList<CExpr> args, IReadOnlyList<CType>? types)
+        {
+            types ??= FuncParams(callee.Type);
+            return new IndirectCall(Pass(callee, callee.Type), PassAll(args, types), types) { Type = value.Type };
+        }
+
+        // A list the call changes in place goes by its address.
+        CExpr PassReceiver(CExpr receiver)
+        {
+            if (receiver.Type.Unqualified is CType.Pointer || !NamesObject(receiver)) { return PassOwn(receiver); }
+            var pointer = new CType.Pointer(receiver.Type);
+            return new Unary(UnOp.Deref, Pass(new Unary(UnOp.AddrOf, receiver) { Type = pointer }, pointer)) { Type = receiver.Type, IsLValue = true };
+        }
+    }
+
+    /// <summary>Whether <paramref name="e"/> is a constant or names something of the runtime (<c>stderr</c>), so a static
+    /// lambda can evaluate it.</summary>
+    private static bool IsConstantOperand(CExpr e) => e switch
+    {
+        LitInt or LitFloat or LitBool or LitStr or LitU16Str or LitU32Str or EnumConstRef or NullPtr or DefaultLit or SizeOfExpr => true,
+        VarRef v => v.Sym is { IsGlobal: true, FromSystemHeader: true },
+        Paren p => IsConstantOperand(p.Inner),
+        Cast c => IsConstantOperand(c.Operand),
+        _ => false,
+    };
+
+    /// <summary>The parameter types of a function or function pointer type, or null when <paramref name="type"/> is neither.</summary>
+    private static IReadOnlyList<CType>? FuncParams(CType type) => type.Unqualified switch
+    {
+        CType.Func f => f.Params,
+        CType.Pointer { Pointee.Unqualified: CType.Func f } => f.Params,
+        _ => null,
+    };
 
     /// <summary>The contents an array member is given, as the span its init helper copies in: the elements of an
     /// <see cref="ArrayValue"/>, or, for an array that lives somewhere (zig copies one by value, <c>.k = table</c>), a view
@@ -3785,12 +4162,16 @@ internal sealed partial class CSharpBackend
     private string FlexibleMemberAddress(Member m, CType.Array member)
     {
         var owner = (m.Arrow ? (m.Base.Type.Unqualified as CType.Pointer)?.Pointee : m.Base.Type)?.Unqualified as CType.Named
-            ?? throw new IrUnsupportedException($"flexible array member '{m.Field}' of a non-struct");
+            ?? throw new IrUnsupportedException($"a left-out member '{m.Field}' of a non-struct");
         var offset = MemberOffset(owner.Name, m.Field);
         var at = m.Arrow ? $"(byte*){Sub(m.Base, PUnary)}"
+            // A base that is itself left out (`u.__payload.z`, `s.r[1].e`) is reached by its own address.
+            : IsZeroSizeAccess(Unparen(m.Base)) ? $"(byte*){ZeroSizeAddress(m.Base, new CType.Pointer(m.Base.Type))}"
             : RootsAtGlobal(m.Base) ? $"(byte*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref {BareLValue(m.Base)})"
             : m.Base.IsLValue ? $"(byte*)&{BareLValue(m.Base)}"
-            : throw new IrUnsupportedException($"flexible array member '{m.Field}' of a struct value that has no address");
+            : throw new IrUnsupportedException(member.Slots is null or 0 && _module?.FieldOf(m)?.Type.Unqualified is not CType.Array
+                ? $"the address of field '{m.Field}' of size zero of a struct value that has no address"
+                : $"flexible array member '{m.Field}' of a struct value that has no address");
         return $"({Cs(member.FlatElement)}*)({at} + {offset})";
     }
 
@@ -3874,7 +4255,18 @@ internal sealed partial class CSharpBackend
     {
         foreach (var m in si.Members)
         {
-            if (m.FieldType.Unqualified is CType.VoidType) { continue; }   // a `void` field has no storage
+            // A field of size zero stores nothing, but its value's effects run at its place (GH #483).
+            if (IsZeroSize(m.FieldType))
+            {
+                var values = m.Value is ArrayValue zeroes ? zeroes.Elems.Select(e => (e, zeroes.Element)) : [(m.Value, m.FieldType)];
+                foreach (var (value, type) in values)
+                {
+                    if (!HasEffect(value)) { continue; }
+                    var text = StaticInit(value, type);
+                    stores.Add(value is Call or IndirectCall ? $"{text};" : $"_ = {text};");
+                }
+                continue;
+            }
             var at = prefix + DotCC.EmitHelpers.Id(m.Name);
             switch (m.Value)
             {
@@ -4141,7 +4533,8 @@ internal sealed partial class CSharpBackend
         Paren p => IsPure(p.Inner),
         Cast c => IsPure(c.Operand),
         BitCast bc => IsPure(bc.Operand),
-        Member m => IsPure(m.Base),
+        // `.?` of a null optional panics.
+        Member m => !IsOptionalValue(m) && IsPure(m.Base),
         Index ix => IsPure(ix.Base) && IsPure(ix.Idx),
         Unary u => u.Op is not (UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec)
                    && IsPure(u.Operand),
@@ -4245,7 +4638,7 @@ internal sealed partial class CSharpBackend
         // A pointer value can't be a Func<> type argument either — round-trip nint.
         return IsPointerType(last.Type)
             ? $"(({Cs(last.Type)})((System.Func<nint>)(() => {{ {body}return (nint)({Expr(last)}); }}))())"
-            : $"((System.Func<{Cs(last.Type)}>)(() => {{ {body}return {Expr(last)}; }}))()";
+            : $"((System.Func<{(last.Type.Unqualified is CType.VoidType ? IrModule.UnitName : Cs(last.Type))}>)(() => {{ {body}return {Expr(last)}; }}))()";
     }
 
     // ---- <stdatomic.h> generic functions ---------------------------------
@@ -4372,6 +4765,43 @@ internal sealed partial class CSharpBackend
         "va_copy" => $"{Expr(c.Args[0])} = {Sub(c.Args[1], PAssign)}",
         _ => null,
     };
+
+    /// <summary>A tuple literal as a <c>ValueTuple</c> of the elements that take room. An element of size zero is left
+    /// out (GH #483), and what evaluating it does runs at its place among the others.</summary>
+    private string TupleNewText(TupleNew tn)
+    {
+        var tt = (CType.Tuple)tn.TupleType.Unqualified;
+        var types = new List<CType>();
+        var vals = new List<string>();
+        var before = new List<string>();   // the effects waiting for the next stored element
+        for (var i = 0; i < tn.Elements.Count; i++)
+        {
+            var (e, type) = (tn.Elements[i], tt.Elements[i]);
+            if (!_target.StoresTupleElement(type))
+            {
+                if (HasEffect(e)) { before.Add(AsUnit(e)); }
+                continue;
+            }
+            var text = CSharpTarget.IsPointerLikeTupleElement(type)
+                ? $"(nint)({Coerced(e, type)})"   // a pointer-like element rides as nint (CS0306)
+                : Coerced(e, type);
+            // The cast gives C# the element's type to infer: a bare `5` would make it an int.
+            if (before.Count > 0) { text = $"({TupleElementCs(type)})({text})"; }
+            for (var k = before.Count - 1; k >= 0; k--) { text = $"Unit.After({before[k]}, {text})"; }
+            before.Clear();
+            types.Add(type);
+            vals.Add(text);
+        }
+        // Effects with no stored element after them follow the last one, or the empty tuple.
+        if (vals.Count > 0 && before.Count > 0)
+        {
+            vals[^1] = $"({TupleElementCs(types[^1])})({vals[^1]})";
+            foreach (var effect in before) { vals[^1] = $"Unit.Then({vals[^1]}, {effect})"; }
+        }
+        var ctor = BuildValueTupleCtor(types, vals);
+        if (vals.Count == 0) { foreach (var effect in before) { ctor = $"Unit.Then({ctor}, {effect})"; } }
+        return ctor;
+    }
 
     /// <summary>Build a <c>System.ValueTuple</c> constructor of arbitrary arity from the element
     /// types + already-rendered element values: empty → <c>default(System.ValueTuple)</c>; 1..7 → a
@@ -4540,19 +4970,20 @@ internal sealed partial class CSharpBackend
 
     /// <summary>A slice argument of an allocator or list helper, as a slice of its element's stand-in (GH #481).</summary>
     private string StandSliceArg(CExpr slice, CType element, bool isConst = false)
-        => CSharpTarget.HasStandIn(element) ? View(Expr(slice), SliceShape(slice), StandSlice(element, isConst)) : Expr(slice);
+        => _target.HasStandIn(element) ? View(Expr(slice), SliceShape(slice), StandSlice(element, isConst)) : Expr(slice);
 
     /// <summary>A helper's <c>ErrUnion&lt;Slice&lt;stand-in&gt;&gt;</c>, viewed as the error union of the slice the lowering
     /// gives it (<paramref name="resultType"/>).</summary>
     private string ViewErrSlice(string call, CType element, CType resultType)
-        => CSharpTarget.HasStandIn(element) ? View(call, $"ErrUnion<{StandSlice(element, false)}>", Cs(resultType)) : call;
+        => _target.HasStandIn(element) ? View(call, $"ErrUnion<{StandSlice(element, false)}>", Cs(resultType)) : call;
 
     /// <summary>Whether <paramref name="call"/> has to run over the stand-in of its element: an array, or a pointer for
     /// which the runtime has no <c>PtrSlice</c> overload. Only a copy between two slices and a fill of a slice have one, so
     /// <c>std.mem.eql(*u8, a, b)</c> compares the words.</summary>
-    private static bool NeedsStandInHelper(ZigMemCall call)
+    private bool NeedsStandInHelper(ZigMemCall call)
     {
-        if (call.Element.Unqualified is CType.Array) { return true; }
+        // An element of size zero is read by no helper, so it runs over its stand-in (GH #416).
+        if (call.Element.Unqualified is CType.Array || IsZeroSize(call.Element)) { return true; }
         if (!call.Element.IsPointerLowered) { return false; }
         var overloaded = call.Method switch
         {
@@ -4569,18 +5000,38 @@ internal sealed partial class CSharpBackend
     private string Coalesced(string left, CType payload, CExpr right, CType type)
     {
         var wanted = type.Unqualified is CType.Optional { Inner: var inner } ? inner : type;
+        if (IsZeroOptional(new CType.Optional(payload))) { return CoalescedZero(left, payload, right, type); }
         if (Cs(wanted) != Cs(payload)) { left = $"({Cs(new CType.Optional(wanted.Unqualified))}){left}"; }
         if (IsNullPtr(right)) { return left; }
         // zig's `x orelse unreachable`: a throw expression is legal on the right of `??` whatever the payload.
         return $"({left} ?? {(IsUnreachableCall(right) ? UnreachableThrow(right) : Coerced(right, type))})";
     }
 
+    /// <summary><see cref="Coalesced"/> over a <paramref name="payload"/> of size zero, whose <c>ZeroOptional</c> C#'s <c>??</c>
+    /// does not take (GH #483). The payload is a constant, so <paramref name="left"/> is still read once.</summary>
+    private string CoalescedZero(string left, CType payload, CExpr right, CType type)
+    {
+        var whole = type.Unqualified is CType.VoidType ? IrModule.UnitName : Cs(type.Unqualified);
+        if (IsNullPtr(right) && whole == Cs(new CType.Optional(payload.Unqualified))) { return left; }
+        var own = _target.ZeroPayloadName(payload);
+        var some = whole == own ? $"default({own})" : $"({whole})default({own})";
+        var none = IsNullPtr(right) ? "null"
+            : IsUnreachableCall(right) ? UnreachableThrow(right)
+            // A `void` fallback runs only when the left side is null, so nothing of it goes ahead of the statement.
+            : right.Type.Unqualified is CType.VoidType ? NoHoist(() => AsUnit(right))
+            // C# takes the wider of the two arms' types, which is an `int` for a constant beside a `byte`.
+            : type.Unqualified is CType.Prim ? $"({whole})({Coerced(right, type)})"
+            : Coerced(right, type);
+        return $"({left}.HasValue ? {some} : {none})";
+    }
+
     /// <summary>One arm of a conditional or a switch expression of the zig optional or error value <paramref name="type"/>. C#
     /// goes by the arms alone for the type of the whole, so a plain value says that it is an optional (<c>(byte?)k</c>), and so
     /// does a <c>null</c> when none of the <paramref name="arms"/> has a type. An error's code, a bare number, says what it
-    /// is.</summary>
+    /// is. A <c>void</c> arm, which C# has no value for, is the value of a <c>?void</c>.</summary>
     private string TypedArm(CExpr arm, CType type, params IEnumerable<CExpr> arms)
-        => IsNullPtr(arm) && !arms.All(a => IsNullPtr(a) || IsUnreachableCall(a)) ? "null"
+        => arm.Type.Unqualified is CType.VoidType ? $"({Cs(type.Unqualified)}){AsUnit(arm)}"
+            : IsNullPtr(arm) && !arms.All(a => IsNullPtr(a) || IsUnreachableCall(a)) ? "null"
             : arm is not LitInt && Cs(arm.Type.Unqualified) == Cs(type.Unqualified) ? Expr(arm)
             : $"({Cs(type.Unqualified)}){Sub(arm, PUnary)}";
 
@@ -4588,12 +5039,25 @@ internal sealed partial class CSharpBackend
     /// written at its own type first, which a <c>&amp;function</c> needs (C# converts no method group to <c>nint</c>).</summary>
     private string StandWord(CExpr value, CType element) => $"(nint)({Cs(element.Unqualified)})({Coerced(value, element.Unqualified)})";
 
+    /// <summary>One element <paramref name="value"/> as the stand-in of <paramref name="element"/> that a runtime helper
+    /// takes: a pointer as its word, an array as its value type, and a value of size zero viewed as one.</summary>
+    private string StandValue(CExpr value, CType element)
+    {
+        if (element.Unqualified is CType.Pointer or CType.Func) { return StandWord(value, element); }
+        // C# has no `void` argument, so an element that is one goes as a `Unit`.
+        if (IsVoidParam(value.Type)) { return AsUnit(value); }
+        var stand = _target.TypeArgument(element);
+        return element.Unqualified is CType.Array
+            ? $"({stand}){Sub(value, PUnary)}"
+            : View(Coerced(value, element.Unqualified), Cs(element.Unqualified), stand);
+    }
+
     /// <summary>A success payload as the <c>ErrUnion</c> takes it (GH #482): a pointer as its <c>nint</c> word, an array
     /// as its generated value type, which copies the elements in while the function that owns them is still running.</summary>
     private string ErrPayloadStand(CExpr value, CType payload) => payload.Unqualified switch
     {
         CType.Pointer or CType.Func => StandWord(value, payload),
-        CType.Array array => $"({_target.TypeArgument(array)})({Coerced(value, payload)})",
+        CType.Array array => $"({_target.ErrorPayloadArg(array)})({Coerced(value, payload)})",
         _ => Coerced(value, payload),
     };
 
@@ -4620,7 +5084,7 @@ internal sealed partial class CSharpBackend
                     element = rows.Element;
                 }
                 var into = CallArray(storage, element.Unqualified, count);
-                return ($"{_target.TypeArgument(array)}.CopyTo({held}, {into})", PPostfix);
+                return ($"{_target.ErrorPayloadArg(array)}.CopyTo({held}, {into})", PPostfix);
             default:
                 return (held, PPostfix);
         }
@@ -4637,9 +5101,7 @@ internal sealed partial class CSharpBackend
             var arg = zm.Args[i];
             if (i == 1 && zm.Method is "Set" or "SliceTo" or "SliceToSentinel")   // the element VALUE
             {
-                args.Add(zm.Element.Unqualified is CType.Array
-                    ? $"({stand}){Sub(arg, PUnary)}"
-                    : StandWord(arg, zm.Element));
+                args.Add(StandValue(arg, zm.Element));
             }
             else if (arg.Type.Unqualified is CType.Slice slice)
             {
@@ -4674,9 +5136,9 @@ internal sealed partial class CSharpBackend
             {
                 args.Add(StandSliceArg(arg, element, isConst: true));
             }
-            else if (i == 2 && c.Callee is "ZigAlloc.DupeSentinel" or "ZigAlloc.AllocSentinel" && CSharpTarget.HasStandIn(element))
+            else if (i == 2 && c.Callee is "ZigAlloc.DupeSentinel" or "ZigAlloc.AllocSentinel" && _target.HasStandIn(element))
             {
-                args.Add(element.Unqualified is CType.Array ? $"({stand}){Sub(arg, PUnary)}" : StandWord(arg, element));
+                args.Add(StandValue(arg, element));
             }
             else
             {
@@ -4687,6 +5149,26 @@ internal sealed partial class CSharpBackend
         return c.Type.Unqualified is CType.ErrorUnion ? ViewErrSlice(call, element, c.Type) : call;
     }
 
+    /// <summary>Whether argument <paramref name="index"/> of the runtime's list <paramref name="method"/> is an item.</summary>
+    private static bool IsListItem(string method, int index) => (method, index) is
+        ("Append" or "AppendNTimes", 1) or ("AppendAssumeCapacity" or "AppendNTimesAssumeCapacity", 0) or ("Insert", 2);
+
+    /// <summary>The type at which a runtime list method takes argument <paramref name="index"/>: the element's for an item,
+    /// <c>usize</c> for an index or a count, and null for one that goes as it is.</summary>
+    private static CType? ListParameter(ZigListCall call, int index)
+    {
+        if (IsListItem(call.Method, index))
+        {
+            var list = call.Recv.Type.Unqualified is CType.Pointer { Pointee: var pointee } ? pointee : call.Recv.Type;
+            return (list.Unqualified as CType.ZigList)?.Element;
+        }
+        return (call.Method, index) is ("AppendNTimesAssumeCapacity", 1) or ("AppendNTimes", 2)
+                or ("ReplaceRangeAssumeCapacity", 0 or 1) or ("ReplaceRange", 1 or 2) or ("Insert" or "InsertSlice", 1)
+                or ("ShrinkRetainingCapacity" or "OrderedRemove" or "SwapRemove", 0) or ("EnsureTotalCapacity" or "EnsureUnusedCapacity", 1)
+            ? CType.ULong
+            : null;
+    }
+
     /// <summary>A <c>std.ArrayList(T)</c> member call. For an element with a stand-in (GH #481) the list is a
     /// <c>ZigList</c> of the stand-in: an item goes in as one and comes out converted back, a slice goes in viewed, and
     /// <c>pop</c> / <c>getLast</c> of a pointer are the bare nullable pointer.</summary>
@@ -4694,25 +5176,18 @@ internal sealed partial class CSharpBackend
     {
         var listType = zl.Recv.Type.Unqualified is CType.Pointer { Pointee: var pointee } ? pointee.Unqualified : zl.Recv.Type.Unqualified;
         var recv = Sub(zl.Recv, PPostfix);
-        if (listType is not CType.ZigList { Element: var element } || !CSharpTarget.HasStandIn(element))
+        if (listType is not CType.ZigList { Element: var element } || !_target.HasStandIn(element))
         {
-            return $"{recv}.{zl.Method}({string.Join(", ", zl.Args.Select(x => Expr(x)))})";
+            return $"{recv}.{zl.Method}({string.Join(", ", zl.Args.Select((x, i) => ListParameter(zl, i) is { } type ? Coerced(x, type) : Expr(x)))})";
         }
         var stand = _target.TypeArgument(element);
         var array = element.Unqualified as CType.Array;
+        var word = element.Unqualified is CType.Pointer or CType.Func;
         var args = new List<string>(zl.Args.Count);
         for (var i = 0; i < zl.Args.Count; i++)
         {
             var arg = zl.Args[i];
-            var isItem = zl.Method switch
-            {
-                "Append" => i == 1,
-                "AppendAssumeCapacity" => i == 0,
-                "Insert" => i == 2,
-                "AppendNTimes" => i == 1,
-                "AppendNTimesAssumeCapacity" => i == 0,
-                _ => false,
-            };
+            var isItem = IsListItem(zl.Method, i);
             var isSlice = zl.Method switch
             {
                 "AppendSlice" => i == 1,
@@ -4722,19 +5197,22 @@ internal sealed partial class CSharpBackend
                 _ => false,
             };
             args.Add(isSlice ? View(Expr(arg), SliceShape(arg), StandSlice(element, true))
-                : !isItem ? Expr(arg)
-                : array is not null ? $"({stand}){Sub(arg, PUnary)}"
-                : StandWord(arg, element));
+                : !isItem ? ListParameter(zl, i) is { } count ? Coerced(arg, count) : Expr(arg)
+                : StandValue(arg, element));
         }
         var joined = string.Join(", ", args);
         var call = $"{recv}.{zl.Method}({joined})";
         return zl.Method switch
         {
             // zig's `?*T` is the pointer itself, null when the list is empty.
-            "Pop" or "GetLast" when array is null => $"(({Cs(element.Unqualified)}){recv}.{zl.Method}Pointer())",
+            "Pop" or "GetLast" when word => $"(({Cs(element.Unqualified)}){recv}.{zl.Method}Pointer())",
             "Pop" or "GetLast" when array is { } rows => $"{_target.ArrayValueToOptional(rows)}({call})",
-            "OrderedRemove" or "SwapRemove" when array is null => $"(({Cs(element.Unqualified)}){call})",
-            "OrderedRemove" or "SwapRemove" => $"{stand}.Own({call})",
+            // An optional of an element of size zero is the flag alone, so it is no bit cast of the Nullable.
+            "Pop" or "GetLast" when IsZeroSize(element) => $"{Cs(zl.Type)}.Of({call})",
+            "Pop" or "GetLast" => View(call, stand + "?", Cs(zl.Type)),
+            "OrderedRemove" or "SwapRemove" when word => $"(({Cs(element.Unqualified)}){call})",
+            "OrderedRemove" or "SwapRemove" when array is not null => $"{stand}.Own({call})",
+            "OrderedRemove" or "SwapRemove" => View(call, stand, Cs(element.Unqualified)),
             _ => call,
         };
     }
@@ -4796,6 +5274,8 @@ internal sealed partial class CSharpBackend
     /// used; a scalar/pointer likewise.</summary>
     private string SizeofText(CType t) => t.Unqualified is CType.Array { Slots: { } n } a
         ? $"({n} * {SizeofText(a.Element)})"
+        // C# gives an empty struct one byte, where zig and GNU C give it none (GH #483). `void` keeps C's own answer.
+        : t.Unqualified is not CType.VoidType && IsZeroSize(t) ? "0"
         : $"sizeof({Cs(t)})";
 
     /// <summary>The number of flat (innermost-scalar) elements an array type holds —

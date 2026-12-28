@@ -180,8 +180,8 @@ public sealed class ZigUnionVariantTests
     {
         var cs = EmitZig("fn f() void {}\nfn n(c: bool) !void { return if (c) blk: { f(); break :blk {}; } else error.Bad; }\n"
             + "pub fn main() u8 { n(false) catch return 9; return 0; }\n");
-        cs.ShouldContain("ErrUnion<Unit>.Err(");
-        cs.ShouldContain("ErrUnion<Unit>.Ok(");
+        cs.ShouldContain("ZeroErrUnion<Unit>.Err(");
+        cs.ShouldContain("ZeroErrUnion<Unit>.Ok(");
     }
 
     [Fact]

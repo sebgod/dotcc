@@ -433,7 +433,7 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException($"zig allocator `.{c.Member}` expects ({(aligned ? "type, alignment, count" : "type, count")}); got {c.Args.Count} argument(s)");
         }
-        var elem = LowerType(c.Args[0]);
+        var elem = LowerDataType(c.Args[0]);
         var count = LowerExpr(c.Args[wantArgs - 1]);
         return new AllocCall(c.Recv, elem, count, ErrorCode("OutOfMemory"), c.FbaCtx)
         {
@@ -449,7 +449,7 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException($"zig allocator `.dupe` expects (type, slice); got {c.Args.Count} argument(s)");
         }
-        var elem = LowerType(c.Args[0]);
+        var elem = LowerDataType(c.Args[0]);
         return new Call("ZigAlloc.Dupe", new List<CExpr> { AllocatorValue(c), ConstSliceArg(c.Args[1], elem), OomLit() })
         {
             ElementArg = elem,
@@ -539,7 +539,7 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException($"zig allocator `.create` expects (type); got {c.Args.Count} argument(s)");
         }
-        var elem = LowerType(c.Args[0]);
+        var elem = LowerDataType(c.Args[0]);
         return new CreateCall(c.Recv, elem, ErrorCode("OutOfMemory"), c.FbaCtx)
         {
             Type = new CType.ErrorUnion(new CType.Pointer(elem)),
@@ -572,6 +572,13 @@ internal sealed partial class ZigLowering
         if (oldSlice.Type.Unqualified is not CType.Slice rslc)
         {
             throw new IrUnsupportedException($"zig allocator `.realloc` expects a slice argument, got {oldSlice.Type.Describe()}");
+        }
+        // zig refuses this at compile time, since a new length cannot be read back from no bytes (GH #416).
+        if (_ir.IsZeroSize(rslc.Element))
+        {
+            throw new IrUnsupportedException(
+                $"zig allocator `.realloc` of a slice of a type of size zero ({rslc.Describe()}): zig refuses it "
+                + "(cannot infer length of slice of zero-bit)");
         }
         var newCount = LowerExpr(c.Args[1]);
         return new ReallocCall(c.Recv, oldSlice, rslc.Element, newCount, ErrorCode("OutOfMemory"), c.FbaCtx, Terminated: rslc.Sentinel is not null)

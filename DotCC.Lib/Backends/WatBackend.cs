@@ -5812,6 +5812,8 @@ internal sealed partial class WatBackend
         if (p is CType.Prim prim)
         {
             if (!prim.Integer) { return prim.Bytes <= 4 ? "f32.load" : "f64.load"; }
+            // zig's `u0` takes no byte, and its one value is 0.
+            if (prim.Bits == 0) { return "drop i32.const 0"; }
             return prim.Bytes switch
             {
                 1 => prim.Signed ? "i32.load8_s" : "i32.load8_u",
@@ -5834,6 +5836,8 @@ internal sealed partial class WatBackend
         if (p is CType.Prim prim)
         {
             if (!prim.Integer) { return prim.Bytes <= 4 ? "f32.store" : "f64.store"; }
+            // Nothing is stored in a `u0`: the address and the value are dropped.
+            if (prim.Bits == 0) { return "drop drop"; }
             return prim.Bytes switch
             {
                 1 => "i32.store8",
@@ -5864,6 +5868,7 @@ internal sealed partial class WatBackend
         CType.Array a => (a.Slots ?? 0) * WasmSizeOf(a.Element),
         CType.Named => checked((int)(Unit.SizeOfConst(t) ?? 0)),
         CType.Enum e => WasmSizeOf(e.Underlying),
+        CType.Prim { Integer: true, Bits: 0 } => 0,
         _ => t.SizeOf,
     };
 

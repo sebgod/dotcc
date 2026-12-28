@@ -136,6 +136,7 @@ public unsafe struct Allocator
     /// casts the unwrapped value back to <c>T*</c>. Returns <paramref name="oom"/> on failure.</summary>
     public ErrUnion<nint> Create<T>(ushort oom)
     {
+        if (ZigAlloc.SizeOf<T>() == 0) { return ErrUnion<nint>.Ok((nint)ZigAllocRules.NoMemory<T>()); }
         byte* p = Vtable.alloc(Ctx, (ulong)sizeof(T), ZigAlloc.AlignOf<T>(), 0);
         return p == null ? ErrUnion<nint>.Err(oom) : ErrUnion<nint>.Ok((nint)p);
     }
@@ -144,7 +145,9 @@ public unsafe struct Allocator
     /// <see cref="Create{T}"/>, passing <c>sizeof(T)</c> back as the byte length. A <c>T*</c>
     /// is a legal method PARAMETER even though it cannot be a generic type ARGUMENT.</summary>
     public void Destroy<T>(T* p)
-        => Vtable.free(Ctx, new Slice<byte>((byte*)p, (ulong)sizeof(T)), ZigAlloc.AlignOf<T>(), 0);
+    {
+        if (ZigAlloc.SizeOf<T>() != 0) { Vtable.free(Ctx, new Slice<byte>((byte*)p, (ulong)sizeof(T)), ZigAlloc.AlignOf<T>(), 0); }
+    }
 
     /// <summary><c>a.realloc(slice, n)</c>: the slice at <paramref name="n"/> elements, which may have moved, or
     /// <paramref name="oom"/>. See <see cref="ZigAllocRules.Realloc"/>.</summary>
@@ -169,6 +172,12 @@ public interface IZigArrayValue
 {
     /// <summary>The alignment of the array's element, in bytes.</summary>
     ulong ZigAlignment { get; }
+}
+
+/// <summary>A type argument that stands for a zig type of size zero (GH #416): C# gives an empty struct one byte, where
+/// zig gives it none. <see cref="ZigAlloc.SizeOf{T}"/> answers 0 for it.</summary>
+public interface IZigZeroSize
+{
 }
 
 /// <summary>Where an allocator's bytes come from: the four functions of zig's <c>std.mem.Allocator.VTable</c>, without the
@@ -207,7 +216,8 @@ internal readonly struct VTableMemory(Allocator a) : IZigMemory
 
 /// <summary>What zig's <c>std.mem.Allocator</c> does between a typed call and the allocator's own functions, written once
 /// for every allocator (GH #380). An allocator never sees a request for no bytes, nor gets an empty slice back: an empty
-/// allocation is a pointer that owns nothing, and freeing one does nothing.
+/// allocation is a pointer that owns nothing, and freeing one does nothing. The same holds for a type of size zero
+/// (GH #416), whose slice of any length is empty in bytes; only <c>resize</c> still asks the allocator, with 0 bytes.
 /// <para><c>terminator</c> is the number of elements a slice owns past its length, 1 for a <c>[:s]T</c>. zig tests a slice's
 /// length without it and hands the allocator the memory with it (<c>mem.absorbSentinel</c>).</para></summary>
 internal static unsafe class ZigAllocRules
@@ -223,7 +233,7 @@ internal static unsafe class ZigAllocRules
     /// <summary><c>a.free(slice)</c>, the slice already holding its terminator.</summary>
     internal static void Free<TMemory, T>(TMemory memory, Slice<T> s) where TMemory : struct, IZigMemory
     {
-        if (s.Len != 0) { memory.Free(Bytes(s, 0), ZigAlloc.AlignOf<T>()); }
+        if (s.Len != 0 && ZigAlloc.SizeOf<T>() != 0) { memory.Free(Bytes(s, 0), ZigAlloc.AlignOf<T>()); }
     }
 
     /// <summary><c>a.resize(slice, n)</c>. A resize to nothing frees the slice; an empty slice has no memory to grow.</summary>
@@ -239,6 +249,7 @@ internal static unsafe class ZigAllocRules
     {
         if (n == 0) { Free(memory, new Slice<T>(s.Ptr, s.Len + terminator)); return new Slice<T>(s.Ptr, 0); }
         if (s.Len == 0 || !TryByteCount<T>(n, out var bytes)) { return null; }
+        if (ZigAlloc.SizeOf<T>() == 0) { return new Slice<T>(s.Ptr, n); }
         var p = (T*)memory.Remap(Bytes(s, terminator), ZigAlloc.AlignOf<T>(), bytes);
         return p == null ? null : new Slice<T>(p, n);
     }
@@ -268,18 +279,19 @@ internal static unsafe class ZigAllocRules
     }
 
     /// <summary>The bytes of a slice and of the <paramref name="terminator"/> elements it owns past its length.</summary>
-    private static Slice<byte> Bytes<T>(Slice<T> s, ulong terminator) => new((byte*)s.Ptr, (s.Len + terminator) * (ulong)sizeof(T));
+    private static Slice<byte> Bytes<T>(Slice<T> s, ulong terminator) => new((byte*)s.Ptr, (s.Len + terminator) * ZigAlloc.SizeOf<T>());
 
     /// <summary>The size of <paramref name="n"/> elements, or false when it does not fit 64 bits.</summary>
     private static bool TryByteCount<T>(ulong n, out ulong bytes)
     {
-        bytes = unchecked(n * (ulong)sizeof(T));
-        return n <= ulong.MaxValue / (ulong)sizeof(T);
+        var size = ZigAlloc.SizeOf<T>();
+        bytes = unchecked(n * size);
+        return size == 0 || n <= ulong.MaxValue / size;
     }
 
     /// <summary>The pointer of an empty allocation: the highest aligned address, as zig gives it. It is not null, which is an
     /// optional pointer's none, and nothing is read through it.</summary>
-    private static T* NoMemory<T>() => (T*)(ulong.MaxValue & ~(ZigAlloc.AlignOf<T>().toByteUnits() - 1));
+    internal static T* NoMemory<T>() => (T*)(ulong.MaxValue & ~(ZigAlloc.AlignOf<T>().toByteUnits() - 1));
 }
 
 /// <summary>
@@ -384,6 +396,10 @@ public static unsafe class ZigAlloc
         return new Alignment(a);
     }
 
+    /// <summary>The bytes one element <typeparamref name="T"/> takes: 0 for a stand-in of a type of size zero
+    /// (<see cref="IZigZeroSize"/>, GH #416), else C#'s size.</summary>
+    internal static ulong SizeOf<T>() => default(T) is IZigZeroSize ? 0UL : (ulong)sizeof(T);
+
     // ---- C heap (the statically-known default) ---------------------------
 
     /// <summary>Raw C-heap allocation — the vtable's <c>alloc</c> for a materialized default
@@ -461,7 +477,7 @@ public static unsafe class ZigAlloc
         var fresh = a.Alloc<T>(src.Len, oom);
         if (!fresh.IsErr && src.Len > 0)
         {
-            ulong bytes = src.Len * (ulong)sizeof(T);
+            ulong bytes = src.Len * SizeOf<T>();
             Buffer.MemoryCopy(src.Ptr, fresh.Value.Ptr, bytes, bytes);
         }
         return fresh;
@@ -489,10 +505,10 @@ public static unsafe class ZigAlloc
         if (fresh.IsErr) { return fresh; }
         if (src.Len > 0)
         {
-            ulong bytes = src.Len * (ulong)sizeof(T);
+            ulong bytes = src.Len * SizeOf<T>();
             Buffer.MemoryCopy(src.Ptr, fresh.Value.Ptr, bytes, bytes);
         }
-        fresh.Value.Ptr[src.Len] = sentinel;
+        if (SizeOf<T>() != 0) { fresh.Value.Ptr[src.Len] = sentinel; }
         return ErrUnion<Slice<T>>.Ok(new Slice<T>(fresh.Value.Ptr, src.Len));
     }
 
@@ -502,7 +518,7 @@ public static unsafe class ZigAlloc
     {
         var fresh = a.Alloc<T>(n + 1, oom);
         if (fresh.IsErr) { return fresh; }
-        fresh.Value.Ptr[n] = sentinel;
+        if (SizeOf<T>() != 0) { fresh.Value.Ptr[n] = sentinel; }
         return ErrUnion<Slice<T>>.Ok(new Slice<T>(fresh.Value.Ptr, n));
     }
 
@@ -511,13 +527,17 @@ public static unsafe class ZigAlloc
     /// <c>nint</c> (see <see cref="Allocator.Create{T}"/> for why).</summary>
     public static ErrUnion<nint> CreateCHeap<T>(ushort oom)
     {
+        if (SizeOf<T>() == 0) { return ErrUnion<nint>.Ok((nint)ZigAllocRules.NoMemory<T>()); }
         byte* p = (byte*)Libc.malloc(sizeof(T));
         return p == null ? ErrUnion<nint>.Err(oom) : ErrUnion<nint>.Ok((nint)p);
     }
 
     /// <summary>The <b>devirtualized</b> <c>page_allocator.destroy(p)</c> — a direct
     /// <see cref="Libc.free"/>.</summary>
-    public static void DestroyCHeap<T>(T* p) => Libc.free(p);
+    public static void DestroyCHeap<T>(T* p)
+    {
+        if (SizeOf<T>() != 0) { Libc.free(p); }
+    }
 
     // ---- FixedBufferAllocator (the second allocator) ---------------------
 
@@ -621,6 +641,7 @@ public static unsafe class ZigAlloc
     /// <c>sizeof(T)</c> bytes; the address rides as an <c>nint</c> (see <see cref="Allocator.Create{T}"/>).</summary>
     public static ErrUnion<nint> CreateFba<T>(FixedBufferAllocator* self, ushort oom)
     {
+        if (SizeOf<T>() == 0) { return ErrUnion<nint>.Ok((nint)ZigAllocRules.NoMemory<T>()); }
         byte* p = FbaAlloc(self, (ulong)sizeof(T), AlignOf<T>(), 0);
         return p == null ? ErrUnion<nint>.Err(oom) : ErrUnion<nint>.Ok((nint)p);
     }
@@ -628,7 +649,9 @@ public static unsafe class ZigAlloc
     /// <summary>The FBA-site-devirtualized <c>a.destroy(p)</c> — reclaims the object iff it is the
     /// last allocation (see <see cref="FbaFree"/>).</summary>
     public static void DestroyFba<T>(FixedBufferAllocator* self, T* p)
-        => FbaFree(self, new Slice<byte>((byte*)p, (ulong)sizeof(T)), AlignOf<T>(), 0);
+    {
+        if (SizeOf<T>() != 0) { FbaFree(self, new Slice<byte>((byte*)p, (ulong)sizeof(T)), AlignOf<T>(), 0); }
+    }
 
     // ---- realloc / resize / remap, devirtualized ---------------------------
 

@@ -140,9 +140,37 @@ internal sealed partial class IrModule
     internal long? SizeOfConst(CType t)
     {
         var element = t.Unqualified is CType.Array a ? a.FlatElement.Unqualified : t.Unqualified;
-        return element is CType.Named n && !StructFields.ContainsKey(n.Name) ? null
+        return element is CType.Named n && !StructFields.ContainsKey(n.Name) && n.Name != UnitName ? null
             : t.Unqualified is CType.VoidType ? t.SizeOf
             : Layout(t).Size;
+    }
+
+    /// <summary>The name of the runtime's empty struct, which stands for zig's <c>void</c> as data.</summary>
+    internal const string UnitName = "Unit";
+
+    /// <summary>Whether a value of type <paramref name="t"/> has size zero: <c>void</c>, the runtime's <c>Unit</c>, zig's
+    /// <c>u0</c> and an enum whose tag it is, an array of length 0 or of such elements, and a tuple, a registered struct or union with nothing but such fields. A name the
+    /// model has no fields for (an opaque or incomplete type) is not. This is the one rule (GH #483) for which fields take
+    /// no storage in the emitted program. C's <c>sizeof(void)</c> stays 1 (<see cref="SizeOfConst"/>).</summary>
+    internal bool IsZeroSize(CType t) => t.Unqualified switch
+    {
+        CType.VoidType => true,
+        CType.Prim { Integer: true, Bits: 0 } => true,
+        CType.Enum e => IsZeroSize(e.Underlying),
+        CType.Array a => ArrayCount(a) == 0 || IsZeroSize(a.FlatElement),
+        CType.Tuple tuple => tuple.Elements.All(IsZeroSize),
+        CType.Named n => StructFields.TryGetValue(n.Name, out var fields)
+            ? fields.All(f => IsZeroSize(f.Type))
+            : n.Name == UnitName,
+        _ => false,
+    };
+
+    /// <summary>The number of innermost elements of an array type (0 for an unsized one).</summary>
+    private static int ArrayCount(CType.Array a)
+    {
+        var count = 1;
+        for (CType c = a; c is CType.Array ca; c = ca.Element) { count *= ca.Slots ?? 0; }
+        return count;
     }
 
     // ---- compile-time C-ABI layout (for offsetof / sizeof folding) --------
@@ -164,6 +192,8 @@ internal sealed partial class IrModule
     {
         switch (t.Unqualified)
         {
+            // zig's `u0` takes no room, though the C# byte that carries its value does.
+            case CType.Prim { Integer: true, Bits: 0 }: return (0, 1);
             case CType.Prim p: return (p.Bytes, p.Bytes);
             case CType.Pointer or CType.Func: return (8, 8);
             case CType.Array a:
@@ -184,13 +214,17 @@ internal sealed partial class IrModule
             case CType.VoidType or CType.EnumLiteral: return (0, 1);
             // Vector128<T> and its siblings are aligned to their size; a comparison's lane mask is a `ulong`.
             case CType.Vector v: return (v.SizeOf, v.SizeOf);
-            // Nullable<T>: a flag, then the value.
-            case CType.Optional o: return Sequence([(1, 1), Layout(o.Inner)]);
-            // ErrUnion<T>: the error code, then the payload (one byte for `void`, an integer for a pointer).
+            // Nullable<T>: a flag, then the value. Over a payload of size zero the runtime's ZeroOptional<T>: the flag
+            // alone, as zig has it (GH #483).
+            case CType.Optional o: return IsZeroSize(o.Inner) ? (1, 1) : Sequence([(1, 1), Layout(o.Inner)]);
+            // ErrUnion<T>: the error code, then the payload (an integer for a pointer). Over a payload of size zero
+            // ZeroErrUnion<T>: the code alone.
             case CType.ErrorUnion eu:
-                return Sequence([(2, 2), eu.Payload.Unqualified is CType.VoidType ? (1, 1) : Layout(eu.Payload)]);
-            // A tuple's fields go by descending alignment, so only its end is padded.
-            case CType.Tuple tuple: return Sequence(tuple.Elements.Select(Layout).OrderByDescending(e => e.Align));
+                return IsZeroSize(eu.Payload) ? (2, 2) : Sequence([(2, 2), Layout(eu.Payload)]);
+            // A tuple's fields go by descending alignment, so only its end is padded. An element of size zero is not in the
+            // emitted ValueTuple, which has no way to take its alignment either: zig gives `struct { [0]u64, u8 }` size 1 too, but alignment 8.
+            case CType.Tuple tuple:
+                return Sequence(tuple.Elements.Where(e => !IsZeroSize(e)).Select(Layout).OrderByDescending(e => e.Align));
             // The runtime's own values: an error code, and the pointer-sized words of a slice, a list or an allocator.
             default: return (t.SizeOf, Math.Min(8, t.SizeOf));
         }
@@ -233,7 +267,7 @@ internal sealed partial class IrModule
                 unitBytes = fs;
                 unitUsed = width;
             }
-            else
+            else if (!LeavesBitUnitOpen(f))
             {
                 unitBytes = -1;
             }
@@ -397,13 +431,19 @@ internal sealed partial class IrModule
                 off += fs;
                 continue;
             }
-            unitBytes = -1;
+            if (!LeavesBitUnitOpen(f)) { unitBytes = -1; }
             off = RoundUp(off, fa);
             places.Add(new FieldPlace(f, off, 0, 0));
             off += fs;
         }
         return places;
     }
+
+    /// <summary>Whether <paramref name="f"/> stands between bit-fields without ending their run: a field of size zero
+    /// that is not itself a bit-field, as zig's <c>packed struct { a: u3, z: u0, b: u5 }</c> is one byte (GH #483). A
+    /// zero-length array is a C member and ends the run.</summary>
+    internal bool LeavesBitUnitOpen(StructField f) =>
+        !f.IsBitField && f.Type.Unqualified is not CType.Array && IsZeroSize(f.Type);
 
     private static int RoundUp(int v, int align) => align <= 1 ? v : (v + align - 1) / align * align;
 

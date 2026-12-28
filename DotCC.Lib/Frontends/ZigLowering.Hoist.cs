@@ -164,10 +164,10 @@ internal sealed partial class ZigLowering
         : new ExprStmt(StoreOf(target, value, type));
 
     /// <summary>The declaration of a result temp, set to <paramref name="init"/> when given. A <c>void</c> one has no
-    /// storage and no C# spelling: the symbol stands for the void value, as a <c>void</c> local does, and nothing is
-    /// emitted.</summary>
+    /// storage and no C# spelling: the symbol stands for the void value, as a <c>void</c> local does, and only what
+    /// <paramref name="init"/> does is left to emit.</summary>
     private static CStmt ResultTempDecl(Symbol temp, CType type, CExpr? init) => type.Unqualified is CType.VoidType
-        ? new Seq(new List<CStmt>())
+        ? init is null ? new Seq(new List<CStmt>()) : RunVoid(init)
         : new DeclStmt(new List<LocalDecl> { new(temp, init) });
 
     /// <summary>Run a value where a <c>void</c> one is wanted, for its effect alone: nothing when it has none. A value of

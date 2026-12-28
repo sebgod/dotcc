@@ -153,4 +153,35 @@ public sealed class ZigListRuntimeTests
         list.Len.ShouldBe(1UL);
         list.Deinit(a);
     }
+
+    [Fact]
+    public unsafe void A_list_of_a_type_of_size_zero_only_counts()
+    {
+        byte* buf = stackalloc byte[1];
+        var fba = FixedBufferAllocator.Init(buf, 1);
+        var a = ZigAlloc.FbaAllocator(&fba);
+        var list = default(ZigList<Unit>);
+        list.Cap.ShouldBe(0UL);
+
+        list.Append(a, default, Oom).IsErr.ShouldBeFalse();
+        list.Cap.ShouldBe(ulong.MaxValue);
+        list.AppendAssumeCapacity(default);
+        list.AppendNTimes(a, default, 1000, Oom).IsErr.ShouldBeFalse();
+        Unit* two = stackalloc Unit[2];
+        list.AppendSlice(a, new Slice<Unit>(two, 2), Oom).IsErr.ShouldBeFalse();
+        list.Insert(a, 3, default, Oom).IsErr.ShouldBeFalse();
+        list.InsertSlice(a, 0, new Slice<Unit>(two, 2), Oom).IsErr.ShouldBeFalse();
+        list.ReplaceRange(a, 0, 2, new Slice<Unit>(two, 1), Oom).IsErr.ShouldBeFalse();
+        list.Len.ShouldBe(1006UL);
+        list.Pop().HasValue.ShouldBeTrue();
+        list.GetLast().HasValue.ShouldBeTrue();
+        list.OrderedRemove(2);
+        list.SwapRemove(0);
+        list.Len.ShouldBe(1003UL);
+        list.Items.Len.ShouldBe(1003UL);
+        list.EnsureTotalCapacity(a, ulong.MaxValue, Oom).IsErr.ShouldBeFalse();
+        list.Deinit(a);
+        list.Cap.ShouldBe(0UL);
+        fba.EndIndex.ShouldBe(0UL);
+    }
 }

@@ -150,7 +150,7 @@ public sealed class ZigElementTypeTests
         cs.ShouldContain("public unsafe fixed byte Buf[3];");
         cs.ShouldContain("[System.Runtime.CompilerServices.InlineArray(2)]\nstruct ZigArr_P_2");
         cs.ShouldContain("private nint _element0;");
-        cs.ShouldContain("struct ZigArr_byte_0 : IZigArrayValue\n{\n    public readonly ulong ZigAlignment");
+        cs.ShouldContain("struct ZigArr_byte_0 : IZigArrayValue, IZigZeroSize\n{\n    public readonly ulong ZigAlignment");
     }
 
     [Fact]

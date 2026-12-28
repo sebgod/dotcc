@@ -420,4 +420,114 @@ public sealed class ZigAllocRuntimeTests
         ZigAlloc.AllocFba<FourBytes>(&fba, 3, Oom).IsErr.ShouldBeFalse();
         fba.EndIndex.ShouldBe(13UL);
     }
+
+    // ---- elements of size zero (GH #416): `Unit` stands for them ----
+
+    /// <summary>A stand-in of no elements that asks for 8 bytes of alignment, as zig's <c>[0]u64</c> does.</summary>
+    private struct NoWords : IZigArrayValue, IZigZeroSize
+    {
+        public readonly ulong ZigAlignment => 8;
+    }
+
+    /// <summary>The calls that reached a counting allocator: <c>alloc</c>, <c>remap</c> and <c>free</c> together, and
+    /// <c>resize</c> with the length it was asked for.</summary>
+    private struct Counts
+    {
+        public int Calls;
+        public int Resizes;
+        public ulong ResizeOld;
+        public ulong ResizeNew;
+    }
+
+    private static unsafe byte* CountAlloc(void* ctx, ulong len, Alignment alignment, ulong retAddr)
+    {
+        ((Counts*)ctx)->Calls++;
+        return null;
+    }
+
+    private static unsafe CBool CountResize(void* ctx, Slice<byte> memory, Alignment alignment, ulong newLen, ulong retAddr)
+    {
+        var counts = (Counts*)ctx;
+        counts->Resizes++;
+        counts->ResizeOld = memory.Len;
+        counts->ResizeNew = newLen;
+        return false;
+    }
+
+    private static unsafe byte* CountRemap(void* ctx, Slice<byte> memory, Alignment alignment, ulong newLen, ulong retAddr)
+    {
+        ((Counts*)ctx)->Calls++;
+        return null;
+    }
+
+    private static unsafe void CountFree(void* ctx, Slice<byte> memory, Alignment alignment, ulong retAddr)
+        => ((Counts*)ctx)->Calls++;
+
+    [Fact]
+    public unsafe void A_type_of_size_zero_reaches_a_vtable_only_through_resize()
+    {
+        var counts = default(Counts);
+        var a = new Allocator
+        {
+            Ctx = &counts,
+            Vtable = new AllocatorVTable { alloc = &CountAlloc, resize = &CountResize, remap = &CountRemap, free = &CountFree },
+        };
+
+        var slice = a.Alloc<Unit>(4, Oom);
+        slice.IsErr.ShouldBeFalse();
+        slice.Value.Len.ShouldBe(4UL);
+        ((nint)slice.Value.Ptr).ShouldNotBe(0);
+        ZigAlloc.Dupe<Unit>(a, new ConstSlice<Unit>(slice.Value.Ptr, 4), Oom).Value.Len.ShouldBe(4UL);
+        var one = a.Create<Unit>(Oom);
+        one.IsErr.ShouldBeFalse();
+        a.Destroy((Unit*)one.Value);
+        var moved = a.Remap(slice.Value, 9);
+        moved.HasValue.ShouldBeTrue();
+        moved.GetValueOrDefault().Len.ShouldBe(9UL);
+        a.Free(moved.GetValueOrDefault());
+        counts.Calls.ShouldBe(0);
+        counts.Resizes.ShouldBe(0);
+
+        ((int)a.Resize(slice.Value, 5)).ShouldBe(0);
+        counts.Resizes.ShouldBe(1);
+        counts.ResizeOld.ShouldBe(0UL);
+        counts.ResizeNew.ShouldBe(0UL);
+        counts.Calls.ShouldBe(0);
+    }
+
+    [Fact]
+    public unsafe void The_c_heap_gives_a_type_of_size_zero_no_memory()
+    {
+        var slice = ZigAlloc.AllocCHeap<Unit>(ulong.MaxValue, Oom);
+        slice.IsErr.ShouldBeFalse();
+        slice.Value.Len.ShouldBe(ulong.MaxValue);
+        ZigAlloc.FreeCHeap(slice.Value);
+        var one = ZigAlloc.CreateCHeap<Unit>(Oom);
+        ((nint)ZigAlloc.CreateCHeap<NoWords>(Oom).Value % 8).ShouldBe(0);
+        ZigAlloc.DestroyCHeap((Unit*)one.Value);
+        ((nint)ZigAlloc.AllocCHeap<NoWords>(3, Oom).Value.Ptr % 8).ShouldBe(0);
+    }
+
+    [Fact]
+    public unsafe void A_fixed_buffer_and_an_arena_give_a_type_of_size_zero_no_bytes()
+    {
+        byte* buf = stackalloc byte[1];
+        var fba = FixedBufferAllocator.Init(buf, 1);
+        var slice = ZigAlloc.AllocFba<Unit>(&fba, 100, Oom);
+        slice.Value.Len.ShouldBe(100UL);
+        var one = ZigAlloc.CreateFba<Unit>(&fba, Oom);
+        ZigAlloc.DestroyFba(&fba, (Unit*)one.Value);
+        ZigAlloc.RemapFba(&fba, slice.Value, 7).GetValueOrDefault().Len.ShouldBe(7UL);
+        ZigAlloc.FreeFba(&fba, slice.Value);
+        fba.EndIndex.ShouldBe(0UL);
+
+        var arena = ArenaAllocator.Init(ZigAlloc.FbaAllocator(&fba));   // any chunk would not fit the one byte
+        var a = ZigAlloc.ArenaToAllocator(&arena);
+        a.Alloc<Unit>(6, Oom).IsErr.ShouldBeFalse();
+        var created = a.Create<Unit>(Oom);
+        created.IsErr.ShouldBeFalse();
+        a.Destroy((Unit*)created.Value);
+        fba.EndIndex.ShouldBe(0UL);
+        arena.Deinit();
+    }
 }

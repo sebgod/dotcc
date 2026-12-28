@@ -149,8 +149,10 @@ internal sealed partial class ZigLowering
         var optional = left.Type.Unqualified as CType.Optional;
         if (optional is null && !IsNullablePointer(left.Type)) { throw new IrUnsupportedException("zig `orelse` requires an optional left operand"); }
         var payload = optional?.Inner ?? left.Type;
-        // `opt orelse null` is `opt`.
-        if (o.Arg2.Content is Zig.NullLit && (place is null || UnionPlace(place) is null && (place.Unqualified is CType.Optional || IsNullablePointer(place)))) { return left; }
+        // `opt orelse null` is `opt`. C# converts one optional into another, but not one that is a flag alone (a `?u0` at a
+        // `?u8`, GH #483), so that one goes on as any other fallback does.
+        if (o.Arg2.Content is Zig.NullLit && (place is null || UnionPlace(place) is null && (place.Unqualified is CType.Optional || IsNullablePointer(place)))
+            && (place is null || optional is null || !_ir.IsZeroSize(payload) || SamePayload(payload, PayloadOf(place)))) { return left; }
         // C#'s `??` reads an optional once. An optional pointer and an optional array are read twice (PresentOr), so one that
         // is not a pure reread (`get(1) orelse &fallback`, a call) is bound to a temp first where the statement can hoist it
         // (task #193). The fallback is lowered after, so any hoist of its own is sequenced behind the temp.
