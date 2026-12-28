@@ -15,7 +15,7 @@ namespace DotCC.FunctionalTests;
 public static class ZigPlacePrograms
 {
     /// <summary>What every program checks a value with.</summary>
-    private const string That = """
+    internal const string That = """
         var seen: u8 = 0;
         var wrong: u8 = 0;
         fn that(ok: bool) void {

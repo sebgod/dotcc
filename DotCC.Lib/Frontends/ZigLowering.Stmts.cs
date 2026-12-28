@@ -447,9 +447,7 @@ internal sealed partial class ZigLowering
         _comptimeVars[sym] = (unchecked((long)next), type);
         return true;
     }
-    /// <summary>The <c>Assign</c> CExpr for <c>target op= value</c> (a non-null <see cref="BinOp"/>) —
-    /// the core shared by the statement form (wrapped in an <see cref="ExprStmt"/>) and the
-    /// <c>while (…) : (i += 1)</c> continue-expression (used directly as the <see cref="For"/> post).</summary>
+    /// <summary>The <c>Assign</c> CExpr for <c>target op= value</c> (a non-null <see cref="BinOp"/>).</summary>
     private CExpr CompoundAssignExpr(Item targetItem, BinOp op, Item valueItem)
     {
         // `v[i] +%= x` on a SIMD vector lane (task #155) replaces the lane.
@@ -466,67 +464,6 @@ internal sealed partial class ZigLowering
         if (op is BinOp.Div or BinOp.Mod) { CheckZigDivision(op, target, value, IntegerTypeOf(target.Type)); }
         return new Assign(op, target, value) { Type = target.Type };
     }
-    /// <summary>The plain-<c>=</c> continue-expression post (<c>while (…) : (i = i + 1)</c>) — a
-    /// null-op <see cref="Assign"/> CExpr, byte-identical to the legacy <c>=</c>-only form this
-    /// widening replaced.</summary>
-    private CExpr PlainAssignPost(Item lhsItem, Item rhsItem)
-    {
-        var lhs = LowerExpr(lhsItem);
-        var rhs = LowerExprSink(rhsItem, lhs.Type);
-        return new Assign(null, lhs, rhs) { Type = lhs.Type };
-    }
-    /// <summary>Build the <see cref="For"/>-post CExpr for a <c>while (…) : (lhs op rhs)</c>
-    /// continue-expression, dispatching on the <c>AssignOp</c> operator node. Each arm mirrors the
-    /// matching statement-level assignment case: plain <c>=</c> → a null-op Assign; a compound or
-    /// wrapping op → an Assign carrying the same <see cref="BinOp"/> (wrap folds to the same node,
-    /// like <c>stmtAddWrapAssign</c>); a saturating op → the <c>ZigMath.Sat…</c> clamp assignment.
-    /// Shared by the plain (<see cref="Zig.StmtWhileContAssign"/>) and capture-while
-    /// (<see cref="Zig.StmtWhileCaptureContAssign"/>) continue forms.</summary>
-    /// <summary>A BLOCK continue expression (<c>while (c) : ({ a += 1; b += 1; }) body</c>) as the loop's
-    /// update list: each statement lowers as it would anywhere, and must come out as a single expression
-    /// statement (an assignment of any kind, a call), which becomes one item of the C#
-    /// <c>for (;; a += 1, b += 1)</c> update clause (<see cref="CommaSeq"/>). A statement that needs more
-    /// (a declaration, control flow, a hoisted temporary) is a loud cut.</summary>
-    private CExpr ContBlockPost(Item blockItem)
-    {
-        var items = new List<CExpr>();
-        IReadOnlyList<Item> stmts = blockItem.Content is Zig.Block b ? Flatten(b.Arg1) : [];
-        foreach (var stmt in stmts)
-        {
-            var lowered = LowerStmt(stmt);
-            while (lowered is Seq { Stmts.Count: 1 } single) { lowered = single.Stmts[0]; }
-            if (lowered is not ExprStmt es)
-            {
-                throw new IrUnsupportedException(
-                    "zig `while (…) : ({ … })`: the continue block may hold only assignments and calls (each "
-                    + "becomes one item of the loop's update list); got " + (stmt.Content?.GetType().Name ?? "?"));
-            }
-            items.Add(es.Expr);
-        }
-        return items.Count == 1 ? items[0] : new CommaSeq(items) { Type = CType.Void };
-    }
-    private CExpr ContAssignPost(Item lhsItem, Item opItem, Item rhsItem) => opItem.Content switch
-    {
-        Zig.AopAssign  => PlainAssignPost(lhsItem, rhsItem),
-        Zig.AopAdd     => CompoundAssignExpr(lhsItem, BinOp.Add, rhsItem),
-        Zig.AopSub     => CompoundAssignExpr(lhsItem, BinOp.Sub, rhsItem),
-        Zig.AopMul     => CompoundAssignExpr(lhsItem, BinOp.Mul, rhsItem),
-        Zig.AopDiv     => CompoundAssignExpr(lhsItem, BinOp.Div, rhsItem),
-        Zig.AopMod     => CompoundAssignExpr(lhsItem, BinOp.Mod, rhsItem),
-        Zig.AopShl     => CompoundAssignExpr(lhsItem, BinOp.Shl, rhsItem),
-        Zig.AopShr     => CompoundAssignExpr(lhsItem, BinOp.Shr, rhsItem),
-        Zig.AopBitAnd  => CompoundAssignExpr(lhsItem, BinOp.BitAnd, rhsItem),
-        Zig.AopBitOr   => CompoundAssignExpr(lhsItem, BinOp.BitOr, rhsItem),
-        Zig.AopBitXor  => CompoundAssignExpr(lhsItem, BinOp.BitXor, rhsItem),
-        // Wrapping ops fold to the same node as the plain compound: a native C# `target op= rhs`
-        // already truncates to the LHS width in the unchecked context (two's-complement wrap).
-        Zig.AopAddWrap => CompoundAssignExpr(lhsItem, BinOp.Add, rhsItem),
-        Zig.AopSubWrap => CompoundAssignExpr(lhsItem, BinOp.Sub, rhsItem),
-        Zig.AopMulWrap => CompoundAssignExpr(lhsItem, BinOp.Mul, rhsItem),
-        _ when SaturatingOpOf(opItem) is { } op => SatCompoundAssignExpr(lhsItem, op, rhsItem),
-        _ => throw new IrUnsupportedException(
-            $"unexpected while-continue assignment operator: {opItem.Content?.GetType().Name ?? "null"}"),
-    };
     private CStmt LowerIfStmt(Item condItem, Item thenItem, Item? elseItem)
     {
         // `if (@inComptime()) { … } else { … }` (std.mem.swap): both arms stay. Emitted code takes the runtime one (the
@@ -925,7 +862,8 @@ internal sealed partial class ZigLowering
         if (targetItem.Content is Zig.Ident discard && Tok(discard.Arg0) == "_") { return null; }
         CExpr target;
         using (EnterThrowawayHoist()) { target = LowerExpr(targetItem); }
-        if (IsConstStorage(target))
+        // A constant may read as its value (`C.limit`), which is no place at all.
+        if (IsConstStorage(target) || Unparen(target) is LitInt or LitFloat or LitBool or EnumConstRef or Cast { InRange: true })
         {
             throw new CompileException("zig: cannot assign to constant"
                 + (Unparen(target) is VarRef v ? $" '{v.Sym.Name}'" : ""));
@@ -951,6 +889,7 @@ internal sealed partial class ZigLowering
         },
         _ when IsStringLiteralArray(lvalue) => true,
         Unary { Op: UnOp.Deref, Operand.Type: var pt } => pt.Unqualified is CType.Pointer { Pointee.IsConst: true },
+        TupleIndex part => IsConstStorage(part.Tuple),
         _ => false,
     };
 

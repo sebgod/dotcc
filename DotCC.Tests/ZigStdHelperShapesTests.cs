@@ -6118,9 +6118,9 @@ public sealed class ZigStdHelperShapesTests
     }
 
     [Fact]
-    public void A_pointer_orelse_over_a_call_in_a_loop_condition_is_not_supported_yet()
-    {
-        var ex = Should.Throw<CompileException>(() => EmitZig("""
+    public void A_pointer_orelse_over_a_call_in_a_loop_condition_is_evaluated_every_turn()
+        // Task #193. zig returns 3.
+        => string.Join(' ', EmitZig("""
             const Node = struct { key: u8 };
             var g = Node{ .key = 3 };
             fn get(n: u8) ?*Node {
@@ -6132,10 +6132,7 @@ public sealed class ZigStdHelperShapesTests
                 while (i < (get(i) orelse &fb).key) : (i += 1) {}
                 return i;
             }
-            """));
-        // Task #193: a loop condition is re-evaluated per iteration, so it has no hoist point for the temp. zig returns 3.
-        ex.Message.ShouldContain("zig `orelse` is lowered as a `const`/`var` initializer");
-    }
+            """).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ShouldMatch(@"for \(; ; i \+= \(byte\)\(1\)\) \{ Node\* (\w+) = get\(i\); if \(!\(i < \(\1 != null \? \1 : &fb\)->key\)\) break;");
 
     [Fact]
     public void A_comptime_anytype_function_argument_keys_a_type_returning_generic()

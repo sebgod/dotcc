@@ -266,32 +266,26 @@ internal sealed partial class ZigLowering
     /// side effects, so a non-repeatable target (an index/deref reached through a call) is a clear
     /// deferred error rather than a silent double-eval.</summary>
     private CStmt SatCompoundAssign(Item targetItem, BinOp op, Item valueItem)
-        => TryAssignComptimeVar(targetItem, op, valueItem, saturates: true)
-           ?? RejectConstStore(targetItem) ?? new ExprStmt(SatCompoundAssignExpr(targetItem, op, valueItem));
-
-    /// <summary>The <c>Assign</c> CExpr for a saturating compound assignment <c>x op|= y</c>
-    /// (<c>x = ZigMath.Sat…(x, y)</c>), the core shared by the statement form (wrapped in an
-    /// <see cref="ExprStmt"/>) and the <c>while (…) : (i +|= 1)</c> continue-expression.</summary>
-    private CExpr SatCompoundAssignExpr(Item targetItem, BinOp op, Item valueItem)
-    {
-        var target = LowerExpr(targetItem);
-        if (!IsPureReread(target))
+        => TryAssignComptimeVar(targetItem, op, valueItem, saturates: true) ?? RejectConstStore(targetItem) ?? Hoisted(() =>
         {
-            throw new IrUnsupportedException(
-                "a saturating compound assignment (`x op|= y`) to a target with side effects is not " +
-                "supported yet — assign in two steps (`x = x op| y;`) with a simpler target");
-        }
-        GuardNo128Saturation(target.Type);
-        // A shift's count is not the target's type, and may be any number.
-        var value = op == BinOp.Shl ? LowerExpr(valueItem) : LowerExprSink(valueItem, target.Type);
-        if (op != BinOp.Shl)
-        {
-            RejectOperands(op, targetItem, target, valueItem, value);
-            value = CoerceToPeer(value, target.Type.Unqualified);
-        }
-        var call = new Call($"ZigMath.Sat{op}", WithWidth(target.Type.Unqualified, target, value)) { Type = target.Type };
-        return new Assign(null, target, call) { Type = target.Type };
-    }
+            var target = LowerExpr(targetItem);
+            if (!IsPureReread(target))
+            {
+                throw new IrUnsupportedException(
+                    "a saturating compound assignment (`x op|= y`) to a target with side effects is not " +
+                    "supported yet — assign in two steps (`x = x op| y;`) with a simpler target");
+            }
+            GuardNo128Saturation(target.Type);
+            // A shift's count is not the target's type, and may be any number.
+            var value = op == BinOp.Shl ? LowerExpr(valueItem) : LowerExprSink(valueItem, target.Type);
+            if (op != BinOp.Shl)
+            {
+                RejectOperands(op, targetItem, target, valueItem, value);
+                value = CoerceToPeer(value, target.Type.Unqualified);
+            }
+            var call = new Call($"ZigMath.Sat{op}", WithWidth(target.Type.Unqualified, target, value)) { Type = target.Type };
+            return new ExprStmt(new Assign(null, target, call) { Type = target.Type });
+        });
 
     /// <summary>A comparison of two integers. zig compares the values, whatever their types: an <c>i32</c> of -1 is less than
     /// a <c>u32</c> of 1, where C would convert it to 4294967295. Two types that do not meet at one of them are compared in a
