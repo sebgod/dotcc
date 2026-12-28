@@ -699,7 +699,7 @@ new class of latent bugs the probe never could.
   compile: `frexp`/`ldexp` (mantissa/exponent, via `Math.ILogB`/`ScaleB` + the
   `MathF` float overloads), `strcoll` (→ `strcmp`, since dotcc runs the "C"
   locale), `ungetc` (one-byte pushback honored by `ReadByteFrom`; a `FileSlot.
-  Pushback` field), and `setvbuf` (validated no-op — the BCL owns buffering).
+  Pushback` field; since #400, one buffer per stream), and `setvbuf` (validated no-op — the BCL owns buffering).
   Each got a synthetic-header prototype (so call-args coerce) + a runtime impl.
   `tmpnam` too (full OS temp path; `L_tmpnam` bumped 20 → 260 to hold it). The
   last CS0103, `luaopen_package`, is the deliberately-excluded loadlib TU (dynamic
