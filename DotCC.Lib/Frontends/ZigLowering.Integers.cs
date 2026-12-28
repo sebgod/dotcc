@@ -451,7 +451,23 @@ internal sealed partial class ZigLowering
         var b = LowerExpr(bargs[1]);
         RejectOperands(BinOp.Add, bargs[0], a, bargs[1], b);
         var t = PeerNumber(bargs[0], a, bargs[1], b);
+        if (HasNoBits(t)) { return NoOverflow(t, a, b); }
         return new Call($"ZigMath.{helper}", WithWidth(t, CoerceToPeer(a, t), CoerceToPeer(b, t))) { Type = WithOverflowBit(t) };
+    }
+
+    /// <summary>Whether <paramref name="t"/> is zig's <c>u0</c>.</summary>
+    private static bool HasNoBits(CType t) => t.Unqualified is CType.Prim { Integer: true, Bits: 0 };
+
+    /// <summary>An overflow builtin over <c>u0</c>, whose one value cannot overflow: the operands are evaluated, and the
+    /// tuple holds no first element (a helper would return one).</summary>
+    private static CExpr NoOverflow(CType t, CExpr a, CExpr b)
+    {
+        var value = new CommaOp(new List<CExpr> { a, b, new LitInt("0", 0) { Type = t } }) { Type = t };
+        var type = WithOverflowBit(t);
+        // The cast narrows the literal to the flag's C# type, which a tuple's constructor does not do for it.
+        var flag = type.Elements[1];
+        var none = new Cast(flag, new LitInt("0", 0) { Type = CType.IntegerOf(32, signed: true) }) { Type = flag };
+        return new TupleNew(new List<CExpr> { value, none }, type) { Type = type };
     }
 
     /// <summary>The <c>struct { T, u1 }</c> an overflow-detecting builtin yields.</summary>
@@ -472,6 +488,7 @@ internal sealed partial class ZigLowering
             throw new IrUnsupportedException($"zig `{zigName}` expects an integer value operand, got {value.Type.Describe()}");
         }
         var shift = new Cast(CType.Int, LowerExpr(bargs[1])) { Type = CType.Int };
+        if (HasNoBits(t)) { return NoOverflow(t, value, shift); }
         return new Call("ZigMath.ShlWithOverflow", WithWidth(t, value, shift)) { Type = WithOverflowBit(t) };
     }
 

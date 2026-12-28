@@ -48,9 +48,11 @@ internal sealed class CSharpTarget : ITarget
         // C# has no Nullable of a Nullable, so zig's `??T` (an optional whose payload may itself be null) is a loud cut.
         CType.Optional { Inner.Unqualified: CType.Optional } nested => throw new IrUnsupportedException(
             $"zig `{nested.Describe()}`: an optional of an optional"),
+        // Over a payload of size zero it is the flag alone (GH #483).
+        CType.Optional o when IsZeroSize(o.Inner) => "ZeroOptional<" + ZeroPayloadName(o.Inner) + ">",
         CType.Optional o => RenderType(o.Inner) + "?",
-        // A Zig error union `E!T` → the runtime `ErrUnion<Payload>` value type (ErrorPayloadArg).
-        CType.ErrorUnion eu => "ErrUnion<" + ErrorPayloadArg(eu.Payload) + ">",
+        // A Zig error union `E!T` → the runtime `ErrUnion<Payload>` value type (ErrorUnionName).
+        CType.ErrorUnion eu => ErrorUnionName(eu.Payload),
         // A Zig error-set value (a bare `error.Foo` / a captured error, Milestone N) → the raw
         // `ushort` error code. V1 erases the named set into one flat code space, so an error value
         // IS its code; error-value equality and a future error `switch` compare the codes directly.
@@ -118,8 +120,9 @@ internal sealed class CSharpTarget : ITarget
     /// <c>System.ValueTuple</c>; 1..7 → <c>ValueTuple&lt;T1, …&gt;</c>; &gt; 7 → the first 7 plus an
     /// 8th <c>TRest</c> that is itself a <c>ValueTuple</c> of the remaining elements (C#'s open-arity
     /// ValueTuple nesting).</summary>
-    private string RenderValueTuple(IReadOnlyList<CType> elems)
+    private string RenderValueTuple(IReadOnlyList<CType> all)
     {
+        var elems = all.Where(StoresTupleElement).ToList();
         if (elems.Count == 0) { return "System.ValueTuple"; }
         if (elems.Count <= 7)
         {
@@ -129,6 +132,10 @@ internal sealed class CSharpTarget : ITarget
         var rest = RenderValueTuple(elems.Skip(7).ToList());
         return "System.ValueTuple<" + head + ", " + rest + ">";
     }
+
+    /// <summary>Whether the emitted <c>ValueTuple</c> holds a field for this element: one of size zero takes no room
+    /// (GH #483), where C# would give it a byte, or a pointer for an array of no elements.</summary>
+    internal bool StoresTupleElement(CType element) => !IsZeroSize(element);
 
     /// <summary>A tuple element's C# type: a pointer-like element (a pointer, an array, a function pointer) rides as
     /// <c>nint</c>, since C# forbids a pointer type argument (CS0306), e.g. the string literal in std.fmt's
@@ -249,8 +256,31 @@ internal sealed class CSharpTarget : ITarget
     /// <summary>The one rule for what stands for a zig type as a C# TYPE ARGUMENT (GH #481), since C# takes no pointer
     /// there (CS0306): a pointer or a function pointer is <c>nint</c>; an array is a generated value type holding all its
     /// elements (<see cref="ArrayValueTypesText"/>); anything else is itself. Every allocator call and every list member
-    /// names its element through this, and views the result at the type the lowering gives it.</summary>
-    internal string TypeArgument(CType t) => t.Unqualified switch
+    /// names its element through this, and views the result at the type the lowering gives it. An element of size zero
+    /// (<see cref="IsZeroSize"/>, GH #416) is the runtime's <c>Unit</c>, or an array value of no elements where it is an
+    /// array or has to keep an alignment above 1, so the runtime sees it takes no bytes.</summary>
+    internal string TypeArgument(CType t)
+    {
+        if (!IsZeroSize(t)) { return ValueArgument(t); }
+        var align = Module?.AlignOfConst(t) ?? 1;
+        if (t.Unqualified is CType.Array array)
+        {
+            // A plain `[0]T` is the array value type of its element, which asks for the element's own alignment.
+            return FlatCount(array) == 0 && !IsZeroSize(array.FlatElement)
+                ? ArrayValueName(array)
+                : ZeroArrayName(array.FlatElement.Unqualified, align);
+        }
+        return align > 1 ? ZeroArrayName(CType.IntegerOf(align, signed: false), align) : IrModule.UnitName;
+    }
+
+    /// <summary>The module being emitted, whose layout model says which types have size zero.</summary>
+    internal IrModule? Module { get; set; }
+
+    /// <summary>Whether a value of <paramref name="t"/> takes no room (<see cref="IrModule.IsZeroSize"/>).</summary>
+    private bool IsZeroSize(CType t) => Module is { } m && m.IsZeroSize(t);
+
+    /// <summary>The stand-in of a value in a type argument, an error union's payload included.</summary>
+    private string ValueArgument(CType t) => t.Unqualified switch
     {
         CType.Pointer or CType.Func => "nint",
         CType.Array array => ArrayValueName(array),
@@ -258,11 +288,23 @@ internal sealed class CSharpTarget : ITarget
     };
 
     /// <summary>The type argument of the runtime <c>ErrUnion&lt;P&gt;</c> over <paramref name="payload"/>: <c>Unit</c> for
-    /// <c>!void</c> (C# has no generic over <c>void</c>), else what <see cref="TypeArgument"/> says (GH #482).</summary>
-    internal string ErrorPayloadArg(CType payload) => payload is CType.VoidType ? "Unit" : TypeArgument(payload);
+    /// <c>!void</c> (C# has no generic over <c>void</c>), else the payload's stand-in (GH #482), which keeps its own room.</summary>
+    internal string ErrorPayloadArg(CType payload) => payload is CType.VoidType ? "Unit" : ValueArgument(payload);
+
+    /// <summary>The runtime error union over <paramref name="payload"/>: <c>ErrUnion&lt;P&gt;</c>, or, for a payload of
+    /// size zero, <c>ZeroErrUnion&lt;P&gt;</c>, which is the code alone (GH #483).</summary>
+    internal string ErrorUnionName(CType payload)
+        => (payload.Unqualified is CType.VoidType || IsZeroSize(payload) ? "ZeroErrUnion<" : "ErrUnion<")
+            + ErrorPayloadArg(payload) + ">";
+
+    /// <summary>The C# type that stands for the payload of size zero <paramref name="payload"/> in an optional: its own,
+    /// or <c>Unit</c> for <c>void</c>.</summary>
+    internal string ZeroPayloadName(CType payload)
+        => payload.Unqualified is CType.VoidType ? IrModule.UnitName : RenderType(payload);
 
     /// <summary>Whether <see cref="TypeArgument"/> names something else than <paramref name="element"/> itself.</summary>
-    internal static bool HasStandIn(CType element) => element.Unqualified is CType.Pointer or CType.Func or CType.Array;
+    internal bool HasStandIn(CType element)
+        => element.Unqualified is CType.Pointer or CType.Func or CType.Array || IsZeroSize(element);
 
     /// <summary>The C# slice type over <paramref name="element"/> (a zig <c>[]T</c>, or <c>[]const T</c> when
     /// <paramref name="isConst"/>). A pointer is no C# type argument, so two element kinds take another shape: a slice of
@@ -333,6 +375,9 @@ internal sealed class CSharpTarget : ITarget
     /// <c>pop</c> / <c>getLast</c> turns it into, when a program asks for one.</summary>
     private sealed record ArrayValue(string Name, string Element, string Storage, int Count)
     {
+        /// <summary>The alignment a value of no elements asks for, or null for the element's own.</summary>
+        public int? Align { get; init; }
+
         /// <summary>The name of the <c>?[N]T</c> value type <c>Optional</c> returns, or null when nothing asks for it.</summary>
         public string? OptionalName { get; set; }
     }
@@ -373,6 +418,20 @@ internal sealed class CSharpTarget : ITarget
         return value;
     }
 
+    /// <summary>The array value type of no elements over <paramref name="element"/> that asks an allocator for
+    /// <paramref name="align"/>.</summary>
+    private string ZeroArrayName(CType element, int align)
+    {
+        var spelled = RenderType(element);
+        var name = "ZigArr_" + string.Concat(spelled.Replace("*", "Ptr").Select(c => char.IsAsciiLetterOrDigit(c) ? c : '_'))
+                   + "_0_align" + align.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        _arrayValues.TryAdd(name, new ArrayValue(name, spelled, element is CType.Pointer or CType.Func ? "nint" : spelled, 0)
+        {
+            Align = align,
+        });
+        return name;
+    }
+
     /// <summary>One declaration per array value type rendered so far (GH #481): the flat elements inline, in a
     /// <c>fixed</c> buffer where C# allows the element there and an <c>[InlineArray]</c> otherwise. It converts from the
     /// element pointer (what an array IS here) by copying, gives back a heap copy (<c>Own</c>, as an array returned by
@@ -391,11 +450,13 @@ internal sealed class CSharpTarget : ITarget
             {
                 sb.Append("[System.Runtime.CompilerServices.InlineArray(").Append(count).Append(")]\n");
             }
-            sb.Append("struct ").Append(name).Append(" : IZigArrayValue\n{\n");
+            sb.Append("struct ").Append(name).Append(count == 0 ? " : IZigArrayValue, IZigZeroSize\n{\n" : " : IZigArrayValue\n{\n");
             if (fixedBuffer) { sb.Append("    public unsafe fixed ").Append(storage).Append(" Buf[").Append(count).Append("];\n"); }
             else if (count > 0) { sb.Append("    private ").Append(storage).Append(" _element0;\n"); }
-            sb.Append("    public readonly ulong ZigAlignment => ZigAlloc.AlignOf<").Append(storage).Append(">().toByteUnits();\n")
-              .Append("    public static unsafe implicit operator ").Append(name).Append('(').Append(element).Append("* p)\n    {\n")
+            sb.Append("    public readonly ulong ZigAlignment => ");
+            if (value.Align is int fixedAlign) { sb.Append(fixedAlign).Append("UL;\n"); }
+            else { sb.Append("ZigAlloc.AlignOf<").Append(storage).Append(">().toByteUnits();\n"); }
+            sb.Append("    public static unsafe implicit operator ").Append(name).Append('(').Append(element).Append("* p)\n    {\n")
               .Append("        var r = default(").Append(name).Append(");\n");
             if (count > 0)
             {
@@ -442,15 +503,16 @@ internal sealed class CSharpTarget : ITarget
         {
             var bytes = $"sizeof({element}) * {count}";
             sb.Append("/// <summary>zig `?[").Append(count).Append(']').Append(element).Append("`: the elements inline beside a has-value flag.</summary>\n")
-              .Append("struct ").Append(name).Append("\n{\n")
-              .Append("    public unsafe fixed ").Append(element).Append(" Buf[").Append(count).Append("];\n")
-              .Append("    public bool HasValue;\n")
+              .Append("struct ").Append(name).Append("\n{\n");
+            // No elements, no buffer (C# has no zero-length one): the flag alone.
+            if (count > 0) { sb.Append("    public unsafe fixed ").Append(element).Append(" Buf[").Append(count).Append("];\n"); }
+            sb.Append("    public bool HasValue;\n")
               .Append("    public unsafe ").Append(element).Append("* Value => HasValue ? (").Append(element)
               .Append("*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref this) : throw new System.InvalidOperationException(\"attempt to use null value\");\n")
               .Append("    public static unsafe implicit operator ").Append(name).Append('(').Append(element).Append("* p)\n    {\n")
               .Append("        var r = default(").Append(name).Append(");\n")
               .Append("        if (p == null) { return r; }\n")
-              .Append("        System.Buffer.MemoryCopy(p, r.Buf, ").Append(bytes).Append(", ").Append(bytes).Append(");\n")
+              .Append(count > 0 ? $"        System.Buffer.MemoryCopy(p, r.Buf, {bytes}, {bytes});\n" : "")
               .Append("        r.HasValue = true;\n        return r;\n    }\n")
               .Append("    public static unsafe bool operator ==(").Append(name).Append(" a, ").Append(element)
               .Append("* b) => b == null ? !a.HasValue : throw new System.InvalidOperationException(\"zig compares an optional array only with null\");\n")

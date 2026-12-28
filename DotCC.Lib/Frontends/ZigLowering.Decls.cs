@@ -612,7 +612,7 @@ internal sealed partial class ZigLowering
         {
             return new StructField(name, type, 1);
         }
-        return layout == AggregateLayout.Packed && type.Unqualified is CType.Prim { Integer: true, FillsStorage: false, Bits: var bits }
+        return layout == AggregateLayout.Packed && type.Unqualified is CType.Prim { Integer: true, FillsStorage: false, Bits: > 0 and var bits }
             ? new StructField(name, type, bits)
             : new StructField(name, type);
     }
@@ -992,9 +992,10 @@ internal sealed partial class ZigLowering
         var variants = ParseUnionVariants(variantItems);
 
         // Synthesize the tag enum `U_Tag` + its member symbols (variant name → tag constant = index). Its integer is
-        // the spelled one (`union(enum(u8))`), else dotcc's default `int` (zig infers the smallest; see RegisterEnumZig).
+        // the spelled one (`union(enum(u8))`), else `u0` for at most one variant, as zig infers, else dotcc's default `int`
+        // (zig infers the smallest; see RegisterEnumZig).
         var tagName = name + TagSuffix;
-        var tagUnderlying = tagInt is not null ? LowerType(tagInt) : CType.Int;
+        var tagUnderlying = tagInt is not null ? LowerType(tagInt) : variants.Count <= 1 ? CType.IntegerOf(0, signed: false) : CType.Int;
         if (tagInt is not null) { _enumsWithSpelledTag.Add(tagName); }
         var tagType = new CType.Enum(tagName, tagUnderlying);
         var tagMembers = new List<EnumMember>();
@@ -1133,13 +1134,16 @@ internal sealed partial class ZigLowering
     /// <see cref="IrModule.RegisterEnumType"/>, and record a per-member
     /// <see cref="SymKind.EnumConst"/> symbol (so <c>Color.red</c> / a sink-typed
     /// <c>.red</c> resolve to an <see cref="EnumConstRef"/>). The underlying type is the
-    /// <c>enum(T)</c> base, else C's default <see cref="CType.Int"/>. Returns the body's method
+    /// <c>enum(T)</c> base; else, for at most one member with no value of its own, the <c>u0</c> zig infers, which has size
+    /// zero; else C's default <see cref="CType.Int"/>. Returns the body's method
     /// items (each a <c>FnDef</c>) for declaration in pass 1, and registers its consts (e.g.
     /// <c>const Self = @This();</c> → the enum type).</summary>
     private List<Item> RegisterEnumZig(string name, Item? underlyingType, Item membersItem)
     {
         var (fieldItems, methods, consts) = SplitEnumMembers(membersItem);
-        var underlying = underlyingType is not null ? LowerType(underlyingType) : CType.Int;
+        var underlying = underlyingType is not null ? LowerType(underlyingType)
+            : fieldItems is [] or [{ Content: Zig.EnumField }] ? CType.IntegerOf(0, signed: false)
+            : CType.Int;
         // Remember whether the SOURCE spelled the tag type. zig INFERS one for an untyped enum (the
         // smallest unsigned int holding the largest member — `u2` for four members) while dotcc
         // defaults to `int`, so reporting an inferred tag through `@typeInfo(E).@"enum".tag_type`
@@ -1980,7 +1984,7 @@ internal sealed partial class ZigLowering
             // `.{ … }` at an OPTIONAL sink (std.StaticStringMap.getLongestPrefix's `return .{ .key = …, .value = … }` from a `?KV`
             // function, task #100; `.{ 1, 2, 3 }` at a `?[3]u16`, task #151, or at an optional vector): the literal is the
             // payload, as zig result-locates it through the optional.
-            case Zig.AnonStructInit when sink?.Unqualified is CType.Optional { Inner: var literalPayload }:
+            case Zig.AnonStructInit or Zig.AnonStructInitEmpty when sink?.Unqualified is CType.Optional { Inner: var literalPayload }:
                 return LowerExprSink(expr, literalPayload);
             case Zig.AnonStructInit:
             case Zig.AnonStructInitEmpty:

@@ -67,10 +67,23 @@ public readonly struct ErrUnion<T>
 /// <summary>
 /// The unit payload for an error union over <c>void</c> (<c>!void</c>). C# has no
 /// <c>Nullable&lt;void&gt;</c> and no generic instantiation over <c>void</c>, so
-/// <c>!void</c> lowers to <c>ErrUnion&lt;Unit&gt;</c> — a one-value payload that is
+/// <c>!void</c> lowers to <c>ZeroErrUnion&lt;Unit&gt;</c> — a one-value payload that is
 /// always <c>default</c>.
 /// </summary>
-public readonly struct Unit { }
+public readonly struct Unit : IZigZeroSize
+{
+    /// <summary>The <c>Unit</c> of values that are only evaluated: the initializer of a field of size zero.</summary>
+    public static Unit Of<T>(params T[] values) => default;
+
+    /// <summary><paramref name="value"/>, after an effect written before it (a tuple element that is not stored).</summary>
+    public static T After<T>(Unit effect, T value) => value;
+
+    /// <summary><paramref name="value"/>, then an effect written after it.</summary>
+    public static T Then<T>(T value, Unit effect) => value;
+
+    /// <summary>True: a value of a type of size zero, as the side of an <c>==</c> with an optional of it.</summary>
+    public static bool Holds<T>(T value) => true;
+}
 
 /// <summary>
 /// Thrown by <see cref="ErrUnion.Try{T}"/> to propagate an error out of the current
@@ -101,20 +114,36 @@ public static class ErrUnion
     public static T Try<T>(ErrUnion<T> u)
         => u.IsErr ? throw new ZigErrorReturn(u.Code) : u.Value;
 
+    /// <summary><c>try u</c> of a payload of size zero.</summary>
+    public static T Try<T>(ZeroErrUnion<T> u) where T : struct
+        => u.IsErr ? throw new ZigErrorReturn(u.Code) : u.Value;
+
     /// <summary><c>opt orelse error.E</c> — an error union: the payload when <paramref name="value"/> has one, else the
     /// error <paramref name="code"/> (std.fmt.parseFloat's <c>return parseInfOrNan(…) orelse error.InvalidCharacter;</c>).</summary>
     public static ErrUnion<T> OrError<T>(T? value, ushort code) where T : struct
         => value is { } payload ? ErrUnion<T>.Ok(payload) : ErrUnion<T>.Err(code);
+
+    /// <summary><c>opt orelse error.E</c> over a payload of size zero.</summary>
+    public static ZeroErrUnion<T> OrError<T>(ZeroOptional<T> value, ushort code) where T : struct
+        => value.Equals(default) ? ZeroErrUnion<T>.Err(code) : ZeroErrUnion<T>.Ok(default);
 
     /// <summary>The payload as an optional: none on error. <c>u catch null</c> is this, and <c>u catch fallback</c> is
     /// <c>OrNull(u) ?? fallback</c> where the whole is an optional or another number or slice than the payload.</summary>
     public static T? OrNull<T>(ErrUnion<T> u) where T : struct
         => u.IsErr ? null : u.Value;
 
+    /// <summary>The payload of size zero as an optional: none on error.</summary>
+    public static ZeroOptional<T> OrNull<T>(ZeroErrUnion<T> u) where T : struct
+        => u.IsErr ? default : ZeroOptional<T>.Some;
+
     /// <summary><c>u catch fallback</c> — yield the payload on success, else
     /// <paramref name="fallback"/>. No propagation. The lowering only uses this when
     /// <paramref name="fallback"/> is side-effect-free (a literal / variable), so
     /// evaluating it unconditionally is observationally identical to Zig's lazy form.</summary>
     public static T Catch<T>(ErrUnion<T> u, T fallback)
+        => u.IsErr ? fallback : u.Value;
+
+    /// <summary><c>u catch fallback</c> of a payload of size zero.</summary>
+    public static T Catch<T>(ZeroErrUnion<T> u, T fallback) where T : struct
         => u.IsErr ? fallback : u.Value;
 }

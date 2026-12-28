@@ -590,6 +590,9 @@ internal sealed partial class ZigLowering
     /// wider-than-128 integer may appear, see <see cref="IntBuiltinType"/>).</summary>
     private int _typeArgDepth;
 
+    /// <summary>zig's words for <c>i0</c>, however it is spelled.</summary>
+    private const string SignedZeroWidth = "zig: signed integer cannot have bit width 0";
+
     private CType IntBuiltinType(Zig.BuiltinCall call)
     {
         var args = Flatten(call.Arg2);
@@ -603,10 +606,11 @@ internal sealed partial class ZigLowering
         // A WIDE integer built inside a type-returning body, or as a type-returning call's TYPE argument
         // (`std.math.Log2Int(@Int(.unsigned, 384))` in std.Target's Feature.Set) is only a width for another type computation
         // to read. A runtime value of one, outside such a body, stays loud.
-        if (bits < 1 || bits > 128 && _typeBodiesInProgress.Count == 0 && _typeArgDepth == 0)
+        if (bits == 0 && signed) { throw new CompileException(SignedZeroWidth); }
+        if (bits > 128 && _typeBodiesInProgress.Count == 0 && _typeArgDepth == 0)
         {
             throw new IrUnsupportedException(
-                $"zig `@Int(.{(signed ? "signed" : "unsigned")}, {bits})`: dotcc models integer widths 1..128 "
+                $"zig `@Int(.{(signed ? "signed" : "unsigned")}, {bits})`: dotcc models integer widths 0..128 "
                 + $"(`{(signed ? "i" : "u")}{bits}` is outside that range; a wider one needs BigInteger)");
         }
         return CType.IntegerOf(bits, signed);
@@ -693,15 +697,15 @@ internal sealed partial class ZigLowering
 
     /// <summary>The bit width of a lowered type when it is EXACTLY recoverable, else null. A pointer
     /// is 8 bytes on this LP64 target; an enum is its tag type; <c>bool</c> is one bit (zig's
-    /// packed-field width, not the byte dotcc stores it in) and <c>void</c> is zero. An aggregate
+    /// packed-field width, not the byte dotcc stores it in) and a type of size zero has none. Any other aggregate
     /// returns null deliberately — see the cut in <see cref="ZigBitWidth"/>.</summary>
     private int? ExactBitWidth(CType type)
     {
+        // A type of size zero (`void`, the runtime's `Unit`, `u0`, an empty struct, `[3]Z`) has no bits. An enum is its tag
+        // type, which TagTypeOf knows.
+        if (type.Unqualified is not CType.Enum && _ir.IsZeroSize(type)) { return 0; }
         return type.Unqualified switch
         {
-            CType.VoidType => 0,
-            // `void` as data (task #114's runtime `Unit`, std.array_hash_map's `Hash = void`) has no bits, as `void` has.
-            CType.Named { Name: "Unit" } => 0,
             CType.Pointer => 64,
             CType.Enum e => ExactBitWidth(TagTypeOf(e)),
             CType.Prim p => p.Bits,

@@ -1090,12 +1090,19 @@ internal sealed partial class ZigLowering
             {
                 throw new CompileException($"zig: expected type '{PeerOperandType(target).Describe()}', found '{PeerOperandType(value).Describe()}'");
             }
-            // Storing a void value into void storage (`unit = {};`) moves no data; nor into void-as-data storage (the runtime
-            // `Unit`), such as hash_map's `self.values()[idx] = value;` for a set (`V = void`, std.BufSet, task #198), where the
-            // value is an erased `void` parameter.
-            if (IsVoidValueType(target.Type) && IsErasableVoid(value)) { return new Seq(new List<CStmt>()); }
-            return new ExprStmt(new Assign(null, target, value) { Type = target.Type });
+            return StoreStatement(target, value);
         });
+
+    /// <summary>The statement that stores <paramref name="value"/>, lowered at the target's type, in
+    /// <paramref name="target"/>. Storing a void value into void storage (<c>unit = {};</c>) moves no data; nor into
+    /// void-as-data storage (the runtime <c>Unit</c>), such as hash_map's <c>self.values()[idx] = value;</c> for a set
+    /// (<c>V = void</c>, std.BufSet, task #198), where the value is an erased <c>void</c> parameter. A <c>void</c> variable
+    /// has no C# declaration (<see cref="ResultTempDecl"/>), so only what the value does is left (GH #483).</summary>
+    private static CStmt StoreStatement(CExpr target, CExpr value)
+        => target is VarRef && target.Type.Unqualified is CType.VoidType ? RunVoid(value)
+            : IsVoidValueType(target.Type) && IsErasableVoid(value) ? new Seq(new List<CStmt>())
+            : new ExprStmt(new Assign(null, target, value) { Type = target.Type });
+
     /// <summary>True when a callee names <c>assert</c> (a bare alias, <c>const assert = std.debug.assert;</c>,
     /// or a dotted <c>std.debug.assert</c>).</summary>
     private static bool IsAssertCallee(Item callee) => callee.Content switch

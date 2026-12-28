@@ -153,7 +153,7 @@ internal sealed partial class ZigLowering
         }
         // No value is a `void`, and `void` is no value: C# would not take either for the other.
         if (value.Type?.Unqualified is CType.VoidType
-            ? eu.Payload.Unqualified is not (CType.VoidType or CType.Optional { Inner.Unqualified: CType.VoidType })
+            ? eu.Payload.Unqualified is not CType.VoidType && !IsVoidOptional(eu.Payload)
             : eu.Payload.Unqualified is CType.VoidType)
         {
             throw PayloadMismatch(eu.Payload, value.Type ?? CType.Void);
@@ -193,7 +193,8 @@ internal sealed partial class ZigLowering
         (CType.ZigList x, CType.ZigList y) => SamePayload(x.Element, y.Element),
         (CType.Tuple x, CType.Tuple y) => x.Elements.Count == y.Elements.Count
             && x.Elements.Zip(y.Elements).All(pair => SamePayload(pair.First, pair.Second)),
-        _ => false,
+        // `void` as an optional's payload is the runtime's `Unit`.
+        _ => IsVoidValueType(a) && IsVoidValueType(b),
     };
 
     /// <summary>The payload an <c>orelse</c> or <c>catch</c> takes out of its operand, as the success of the place that takes
@@ -204,7 +205,7 @@ internal sealed partial class ZigLowering
     {
         if (ErrorUnionSink(place) is not { } eu) { throw new IrUnsupportedException($"internal: {place.Describe()} takes no error union"); }
         RejectOtherPayload(unwrapped.Type, eu.Payload);
-        return CoerceToUnionPlace(eu.Payload.Unqualified is CType.VoidType && unwrapped.Type.Unqualified is CType.VoidType
+        return CoerceToUnionPlace(eu.Payload.Unqualified is CType.VoidType && IsVoidValueType(unwrapped.Type)
             ? new ErrUnionOk(null) { Type = eu }
             : unwrapped, place);
     }
@@ -221,7 +222,7 @@ internal sealed partial class ZigLowering
         if (optional && wanted.Unqualified is not CType.Optional) { throw PayloadMismatch(wanted, found); }
         var from = found.Unqualified is CType.Optional f ? f.Inner : found;
         var to = wanted.Unqualified is CType.Optional w ? w.Inner : wanted;
-        if ((from.Unqualified is CType.VoidType) != (to.Unqualified is CType.VoidType)) { throw PayloadMismatch(wanted, found); }
+        if (IsVoidValueType(from) != IsVoidValueType(to)) { throw PayloadMismatch(wanted, found); }
         var (number, place) = (IsNumber(from), IsNumber(to));
         // A constant takes any number's type, and its value was checked where it was lowered.
         if (!number && !place && AreUnrelatedKinds(from, to)) { throw PayloadMismatch(wanted, found); }

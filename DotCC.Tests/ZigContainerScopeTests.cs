@@ -112,8 +112,9 @@ public sealed class ZigContainerScopeTests
                 return 42;
             }
             """);
-        cs.ShouldMatch(@"enum __AnonEnum\d+ : int\s*\{\s*on = 0,\s*\}");
-        cs.ShouldNotMatch(@"enum __AnonEnum\d+ : int\s*\{\s*off");
+        // One tag and no written tag type: zig infers u0, a byte here (GH #483).
+        cs.ShouldMatch(@"enum __AnonEnum\d+ : byte\s*\{\s*on = 0,\s*\}");
+        cs.ShouldNotMatch(@"enum __AnonEnum\d+ : \w+\s*\{\s*off");
     }
 
     [Fact]

@@ -2606,7 +2606,7 @@ public sealed class ZigStdHelperShapesTests
         cs.ShouldContain("Unit* slots = stackalloc Unit[4];");
         cs.ShouldNotContain("slots[2]");
         cs.ShouldContain("ConstSlice<Unit> view = new ConstSlice<Unit>(slots, 4UL);");
-        cs.ShouldContain("Unit? Map__void_get(Map__void self, byte k)");
+        cs.ShouldContain("ZeroOptional<Unit> Map__void_get(Map__void self, byte k)");
         cs.ShouldContain("unit_vals = Libc.GlobalArrayFrom<Unit>(new Unit[]{ default(Unit), default(Unit), default(Unit) });");
     }
 
@@ -5049,7 +5049,8 @@ public sealed class ZigStdHelperShapesTests
         // method is declared with the instance's seeds. dotcc reports ReleaseFast, so the no-op tracker is chosen. zig
         // returns 35.
         cs.ShouldContain("internal static unsafe void State__400__Tracker_to(State__400__Tracker* t, State__400__Op next)");
-        cs.ShouldContain("State__400__Tracker_to(&self->transition, State__400__Op.absorb);");
+        // The tracker is an empty struct, so `transition` takes no room (GH #483): its address is the layout's offset.
+        cs.ShouldContain("State__400__Tracker_to((State__400__Tracker*)((byte*)self + 4), State__400__Op.absorb);");
     }
 
     [Fact]

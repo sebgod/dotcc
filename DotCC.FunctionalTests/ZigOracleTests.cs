@@ -7463,7 +7463,7 @@ public sealed class ZigOracleTests
         // A labeled block as a struct-literal field value (std's Build/Step.zig: `.debug_stack_trace = blk: { ... }`), in a
         // returned literal and a typed local; fields typed by a comptime `if` (std's Io/Threaded.zig), one of them void; `**T`
         // and `**const T` parameters (std's os/uefi); and an empty `enum {}` (std's Target/generic.zig), only declared: zig gives it
-        // a zero-size u0 tag, which dotcc's C# enum does not model.
+        // a zero-size u0 tag (GH #483).
         new object[] { "field_value_block_type_if_ptrptr",
             "const std = @import(\"std\");\n" +
             "\n" +
@@ -12607,7 +12607,8 @@ public sealed class ZigOracleTests
         .Concat(ZigUnionVariantPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }))
         .Concat(ZigPeerTypePrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }))
         .Concat(ZigPeerOptionalPrograms.Programs.Select(p => new object[] { p.Name, p.Source, 200, "" }))
-        .Concat(ZigStringElementPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }));
+        .Concat(ZigStringElementPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }))
+        .Concat(ZigZeroSizePrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }));
 
     private static string Norm(string s) => s.ReplaceLineEndings("\n").TrimEnd('\n');
 

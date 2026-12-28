@@ -22,7 +22,7 @@ internal sealed partial class ZigLowering
         // the void call's (void) value; C# forbids a value on a void return, so the call is a statement first.
         if (_currentFnRet?.Unqualified is CType.VoidType)
         {
-            return new Seq(new List<CStmt> { RunVoid(LowerExpr(valueItem)), new Return(null) });
+            return new Seq(new List<CStmt> { RunVoid(LowerExprSink(valueItem, CType.Void)), new Return(null) });
         }
         // The same in a `!void` function (`return self.insertAssumeCapacity(i, item);`): run the void call, then
         // return success.
@@ -125,14 +125,29 @@ internal sealed partial class ZigLowering
     };
 
     /// <summary>Lower <c>return;</c> and <c>return {};</c>. In a <c>!void</c> function it is a success error union
-    /// with no payload (<c>ErrUnion&lt;Unit&gt;.Ok(default)</c>), which a <c>?E!void</c> one returns in its optional;
-    /// otherwise a plain <c>return;</c>. A union of another payload has no such success, and zig refuses it.</summary>
+    /// with no payload (<c>ZeroErrUnion&lt;Unit&gt;.Ok(default)</c>), which a <c>?E!void</c> one returns in its optional.
+    /// In a <c>?void</c> function, or an <c>E!?void</c> one, <c>{}</c> is the optional that has a value. Otherwise a plain
+    /// <c>return;</c>. A union of another payload has no such success, and zig refuses it.</summary>
     private CStmt LowerReturnVoid()
     {
-        if (UnionPlace(_currentFnRet) is not { } place || ErrorUnionSink(place) is not { } eu) { return new Return(null); }
-        if (eu.Payload.Unqualified is not CType.VoidType) { throw PayloadMismatch(eu.Payload, CType.Void); }
-        return new Return(CoerceToUnionPlace(new ErrUnionOk(null) { Type = eu }, place));
+        if (UnionPlace(_currentFnRet) is not { } place || ErrorUnionSink(place) is not { } eu)
+        {
+            return IsVoidOptional(_currentFnRet) ? new Return(new DefaultLit { Type = CType.Void }) : new Return(null);
+        }
+        if (eu.Payload.Unqualified is not CType.VoidType && !IsVoidOptional(eu.Payload))
+        {
+            throw PayloadMismatch(eu.Payload, CType.Void);
+        }
+        var value = IsVoidOptional(eu.Payload) ? new DefaultLit { Type = CType.Void } : null;
+        return new Return(CoerceToUnionPlace(new ErrUnionOk(value) { Type = eu }, place));
     }
+
+    /// <summary>Whether <paramref name="type"/> is zig's <c>?void</c>, whose payload lowers to <c>void</c> or to the runtime's
+    /// <c>Unit</c>.</summary>
+    private static bool IsVoidOptional(CType? type)
+        => type?.Unqualified is CType.Optional { Inner: var inner }
+            && inner.Unqualified is CType.VoidType or CType.Named { Name: IrModule.UnitName };
+
     /// <summary>Lower a <c>catch</c> with a value fallback: the statements that must run first and the value. The payload and the
     /// fallback are each brought to the type of the <paramref name="place"/> that the whole lands at; with none they meet at a
     /// type, as the arms of an <c>if</c> do (<see cref="TypeOfFallback"/>). Three shapes:
@@ -284,7 +299,8 @@ internal sealed partial class ZigLowering
         var cfStmt = LowerControlFlowFallback(cfLhs, cfIsCatch, cfCap, cfArm, payload =>
         {
             anfSym = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = payload.Type });
-            return new DeclStmt(new List<LocalDecl> { new(anfSym, payload) });
+            // A `void` payload (`.e = h() catch return`) has no temp: only the jump is left to emit.
+            return ResultTempDecl(anfSym, payload.Type, payload);
         }, resultSink);
         _hoistImpureSeen = savedImpure;   // the construct's internals are sequenced in the buffer
         if (anfSym is not { } payloadSym)
@@ -458,7 +474,7 @@ internal sealed partial class ZigLowering
         // std.SemanticVersion.order, task #195), or meet at a type. With one that jumps there is only the payload, which what
         // binds it converts, unless it is an error union's success (GH #433).
         var valueArm = !voidSwitch && arm.Content is Zig.SwitchExpr or Zig.LabeledBlock or Zig.LabeledSwitch;
-        var voidPayload = payload.Type.Unqualified is CType.VoidType;
+        var voidPayload = IsVoidValueType(payload.Type);
         if (UnionPlace(resultSink) is { } place) { payload = UnwrappedAtUnion(payload, place); }
         else if (resultSink is not null) { RejectOtherPayload(payload.Type, resultSink); }
         Symbol? switchResult = valueArm
@@ -499,14 +515,24 @@ internal sealed partial class ZigLowering
             }
             else
             {
-                // `h() catch {}` at an `E!void` place: the void block's value is the success, as the void payload's is.
-                var voidSuccess = voidPayload && ErrorUnionSink(resultSink)?.Payload.Unqualified is CType.VoidType;
+                // `h() catch {}` at an `E!void` place: the void block's value is the success, as the void payload's is. At a
+                // `void` or a `?void` place (a field of a struct literal, GH #483) both are the one value there is.
+                var landing = ErrorUnionSink(resultSink)?.Payload ?? resultSink;
+                var voidSuccess = voidPayload && (landing?.Unqualified is CType.VoidType || IsVoidOptional(landing));
+                if (voidSuccess && ArmCanFallThrough(arm))
+                {
+                    // Either way the value is `{}`: an optional's `.Value` would panic after the block.
+                    payload = new DefaultLit { Type = CType.Void };
+                    if (UnionPlace(resultSink) is { } union) { payload = UnwrappedAtUnion(payload, union); }
+                }
                 if (bind is not null && !voidSuccess && ArmCanFallThrough(arm))
                 {
                     throw new IrUnsupportedException(
                         $"zig `{(isCatch ? "catch" : "orelse")} {{ … }}`: where the fallback must produce a value, the block must "
-                        + "not fall through — end it with `return`, `break`, `continue` or `unreachable` (a `void` block is not a "
-                        + "value of the payload type; zig rejects this too)");
+                        + "not fall through — end it with `return`, `break`, `continue` or `unreachable` "
+                        + (voidPayload
+                            ? "(or make it a statement of its own: a `void` block as a value is not lowered here yet)"
+                            : "(a `void` block is not a value of the payload type; zig rejects this too)"));
                 }
                 onFail.Add(LowerFallbackArm(arm));
                 pre.Add(new If(test, new Block(onFail), null));

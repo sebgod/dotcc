@@ -39,40 +39,44 @@ public static class ZigTesting
     /// else an error union carrying <see cref="TestUnexpectedResult"/>. Takes <see cref="CBool"/>
     /// (not <c>bool</c>) because dotcc's boolean type (<c>CType.Bool</c>) lowers to <see cref="CBool"/>,
     /// which converts to <c>int</c> but not directly to <c>bool</c>.</summary>
-    public static ErrUnion<Unit> expect(CBool ok) =>
-        (int)ok != 0 ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestUnexpectedResult);
+    public static ZeroErrUnion<Unit> expect(CBool ok) =>
+        (int)ok != 0 ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestUnexpectedResult);
 
     /// <summary><c>std.testing.expectEqual(expected, actual)</c> — <c>Ok</c> when the two are
     /// equal, else an error union carrying <see cref="TestExpectedEqual"/>.</summary>
-    public static ErrUnion<Unit> expectEqual<T>(T expected, T actual) where T : unmanaged, System.IEquatable<T> =>
-        expected.Equals(actual) ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestExpectedEqual);
+    public static ZeroErrUnion<Unit> expectEqual<T>(T expected, T actual) where T : unmanaged, System.IEquatable<T> =>
+        expected.Equals(actual) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqual);
 
     /// <summary><c>std.testing.expectEqual</c> of two optionals (<c>expectEqual(@as(?u8, null), it.next())</c>): equal when
     /// both are null, or both present and equal. An overload, since a C# <c>T?</c> meets neither constraint of the one
     /// above.</summary>
-    public static ErrUnion<Unit> expectEqual<T>(System.Nullable<T> expected, System.Nullable<T> actual)
+    public static ZeroErrUnion<Unit> expectEqual<T>(System.Nullable<T> expected, System.Nullable<T> actual)
         where T : unmanaged, System.IEquatable<T> =>
-        System.Nullable.Equals(expected, actual) ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestExpectedEqual);
+        System.Nullable.Equals(expected, actual) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqual);
 
     /// <summary><c>std.testing.expectError(expected, actual)</c> — <c>Ok</c> when <paramref name="actual"/>
     /// is an error whose code equals <paramref name="expected"/> (an <c>error.X</c> code); else an error
     /// union carrying <see cref="TestUnexpectedError"/>. As in real Zig, a non-error result also fails.</summary>
-    public static ErrUnion<Unit> expectError<T>(ushort expected, ErrUnion<T> actual) =>
-        actual.IsErr && actual.Code == expected ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestUnexpectedError);
+    public static ZeroErrUnion<Unit> expectError<T>(ushort expected, ErrUnion<T> actual) =>
+        actual.IsErr && actual.Code == expected ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestUnexpectedError);
+
+    /// <summary><c>std.testing.expectError</c> of an error union over a payload of size zero.</summary>
+    public static ZeroErrUnion<Unit> expectError<T>(ushort expected, ZeroErrUnion<T> actual) where T : struct =>
+        actual.IsErr && actual.Code == expected ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestUnexpectedError);
 
     /// <summary><c>std.testing.expectEqualStrings(expected, actual)</c> — byte-slice (<c>[]const u8</c>)
     /// equality, <c>Ok</c> when equal else <see cref="TestExpectedEqualSlices"/>.</summary>
-    public static ErrUnion<Unit> expectEqualStrings(ConstSlice<byte> expected, ConstSlice<byte> actual) =>
-        expected.AsSpan().SequenceEqual(actual.AsSpan()) ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestExpectedEqualSlices);
+    public static ZeroErrUnion<Unit> expectEqualStrings(ConstSlice<byte> expected, ConstSlice<byte> actual) =>
+        expected.AsSpan().SequenceEqual(actual.AsSpan()) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqualSlices);
 
     /// <summary><c>std.testing.expectEqualSlices(T, expected, actual)</c> — element-wise slice equality
     /// (the element type <c>T</c> is inferred by C# from the operands), <c>Ok</c> when equal else
     /// <see cref="TestExpectedEqualSlices"/>.</summary>
-    public static ErrUnion<Unit> expectEqualSlices<T>(ConstSlice<T> expected, ConstSlice<T> actual)
+    public static ZeroErrUnion<Unit> expectEqualSlices<T>(ConstSlice<T> expected, ConstSlice<T> actual)
         where T : unmanaged, System.IEquatable<T> =>
-        expected.AsSpan().SequenceEqual(actual.AsSpan()) ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestExpectedEqualSlices);
+        expected.AsSpan().SequenceEqual(actual.AsSpan()) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqualSlices);
 
     /// <summary><c>std.testing.expectEqualSlices</c> over optional elements, compared as <c>std.mem.eql</c> does.</summary>
-    public static ErrUnion<Unit> expectEqualSlices<T>(ConstSlice<T?> expected, ConstSlice<T?> actual) where T : unmanaged =>
-        ZigMem.Eql<T?>(expected, actual) ? ErrUnion<Unit>.Ok(default) : ErrUnion<Unit>.Err(TestExpectedEqualSlices);
+    public static ZeroErrUnion<Unit> expectEqualSlices<T>(ConstSlice<T?> expected, ConstSlice<T?> actual) where T : unmanaged =>
+        ZigMem.Eql<T?>(expected, actual) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqualSlices);
 }

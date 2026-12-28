@@ -1167,6 +1167,9 @@ internal sealed partial class ZigLowering
             CType.VoidType => "void",
             CType.Named n => n.Name,
             CType.Enum e => e.Name,
+            // Spelled out, since `?T` and `E!T` sanitize to one name and would share an instantiation.
+            CType.Optional o => "opt_" + MangleType(o.Inner),
+            CType.ErrorUnion eu => "err_" + MangleType(eu.Payload),
             CType.Pointer ptr => (ptr.Pointee.IsConst ? "pc_" : "p_") + MangleType(ptr.Pointee),   // `*const T` is not `*T`
             CType.Slice { Sentinel: { } end } s => MangleType(s with { Sentinel = null }) + SentinelMangle(new ZigSentinel(end)),
             CType.Array { Sentinel: { } last } a => MangleType(a with { Sentinel = null }) + SentinelMangle(new ZigSentinel(last)),
