@@ -291,15 +291,11 @@ internal sealed partial class ZigLowering
         return new ZigListCall(ListRecv(c), "AppendSlice", new List<CExpr> { a, s, OomLit() }) { Type = new CType.ErrorUnion(CType.Void) };
     }
 
-    /// <summary>The type <c>pop</c> / <c>getLast</c> gives a list of <paramref name="element"/>: <c>?T</c>, by the rule
-    /// <see cref="LowerOptional"/> has, so a pointer's is the bare nullable pointer.</summary>
-    private static CType ListOptional(CType element) => IsNullablePointer(element) ? element : new CType.Optional(element);
-
     /// <summary>Lower <c>list.pop()</c> (a registry row): <c>?T</c>.</summary>
     internal CExpr LowerListPop(CuratedMemberCall c)
     {
         RequireListArgs(c.Member, c.Args, 0, "()");
-        return new ZigListCall(ListRecv(c), "Pop", new List<CExpr>()) { Type = ListOptional(ListOf(c).Element) };
+        return new ZigListCall(ListRecv(c), "Pop", new List<CExpr>()) { Type = OptionalOf(ListOf(c).Element) };
     }
 
     /// <summary>Lower <c>list.deinit(alloc)</c> (a registry row).</summary>
@@ -377,7 +373,7 @@ internal sealed partial class ZigLowering
     internal CExpr LowerListGetLast(CuratedMemberCall c)
     {
         RequireListArgs(c.Member, c.Args, 0, "()");
-        return new ZigListCall(ListRecv(c), "GetLast", new List<CExpr>()) { Type = ListOptional(ListOf(c).Element) };
+        return new ZigListCall(ListRecv(c), "GetLast", new List<CExpr>()) { Type = OptionalOf(ListOf(c).Element) };
     }
 
     /// <summary>Lower <c>list.ensureTotalCapacity(alloc, n)</c> or <c>ensureUnusedCapacity</c> (a registry row).</summary>

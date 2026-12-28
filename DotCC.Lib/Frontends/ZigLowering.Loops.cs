@@ -451,7 +451,7 @@ internal sealed partial class ZigLowering
             if (!isContinue && _labeledBlocks.FirstOrDefault(b => b.Label == label) is { } voidBlock
                 && (voidBlock.ResultType is null || voidBlock.ResultType.Unqualified is CType.VoidType))
             {
-                voidBlock.Meet(CType.Void);
+                voidBlock.Meet(new Supplier(CType.Void));
                 return new Goto(voidBlock.EndLabel);
             }
             var what = isContinue ? "continue" : "break";

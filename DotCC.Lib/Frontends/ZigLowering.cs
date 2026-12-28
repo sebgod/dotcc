@@ -588,10 +588,6 @@ internal sealed partial class ZigLowering
     {
         public required string Label { get; init; }
         public required string EndLabel { get; init; }
-
-        /// <summary>Whether a <c>break</c> of an error makes the block's value an error union (GH #433): a <c>catch</c> or
-        /// <c>orelse</c> fallback with no declared type, whose sink here is the payload.</summary>
-        public bool MayBecomeErrorUnion { get; init; }
     }
 
     /// <summary>Active labeled value-blocks, innermost on top — see <see cref="LabeledBlockTarget"/>.</summary>

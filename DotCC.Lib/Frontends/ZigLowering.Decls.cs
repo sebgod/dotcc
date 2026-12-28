@@ -1885,9 +1885,6 @@ internal sealed partial class ZigLowering
         return lowered;
     }
 
-    /// <summary>The <c>orelse</c> fallback being lowered at its payload type (<see cref="LowerOrElseFallback"/>).</summary>
-    private Item? _orElseFallback;
-
     /// <summary>An enum literal <c>.name</c> at <paramref name="sink"/>: the enum's member, an optional enum's payload,
     /// or a tagged union's void variant; null when the sink is none of those (the literal then stays loud).</summary>
     private CExpr? CoerceEnumLiteral(string name, CType? sink) => sink?.Unqualified switch
@@ -1913,17 +1910,18 @@ internal sealed partial class ZigLowering
         }
         switch (expr.Content)
         {
-            // `a orelse return …` / `a catch |e| switch (e) {…}` at an error-union place: the arms take the place's type.
-            case Zig.OrElse or Zig.CatchOp or Zig.CatchCapture or Zig.OrElseArm or Zig.CatchArm or Zig.CatchCaptureArm
-                when unionPlace is not null && IsControlFlowFallback(expr, out _, out _, out _, out _):
-                return CoerceToUnionPlace(LowerControlFlowFallbackExpr(expr, unionPlace), unionPlace);
-            case Zig.OrElse valueOrElse when unionPlace is not null:
-                return CoerceToUnionPlace(LowerOrElse(valueOrElse, unionPlace), unionPlace);
-            case Zig.CatchOp or Zig.CatchCapture when unionPlace is not null:
-                return CoerceToUnionPlace(LowerCatchExpr(expr, unionPlace), unionPlace);
-            // A parenthesized value passes an error-union place inward.
-            case Zig.Grouped g when unionPlace is not null && !IsValueControlFlowStmt(g.Arg1):
-                return LowerExprSink(g.Arg1, sink);
+            // `a orelse b`, `a catch b`, `a catch |e| switch (e) {…}`: the payload and the fallback, or its arms, each take the type
+            // of the place, and neither has to fit the other's (`const n: u32 = small() orelse 70000;`).
+            case Zig.OrElse or Zig.CatchOp or Zig.CatchCapture or Zig.OrElseArm or Zig.CatchArm or Zig.CatchCaptureArm when sink is not null:
+            {
+                var chosen = IsControlFlowFallback(expr, out _, out _, out _, out _) ? LowerControlFlowFallbackExpr(expr, sink)
+                    : expr.Content is Zig.OrElse valueOrElse ? LowerOrElse(valueOrElse, sink)
+                    : LowerCatchExpr(expr, sink);
+                return unionPlace is not null ? CoerceToUnionPlace(chosen, unionPlace) : CoerceValueAtSink(chosen, sink, expr);
+            }
+            // A parenthesized value passes an error-union place inward, and a choice among values any place.
+            case Zig.Grouped g when unionPlace is not null && !IsValueControlFlowStmt(g.Arg1) || sink is not null && IsChoice(g.Arg1):
+                return IsLabeledValue(g.Arg1) || IsValueControlFlowStmt(g.Arg1) ? HoistChoice(g.Arg1, sink) : LowerExprSink(g.Arg1, sink);
             // A lazy module's UNTYPED top-level const read at a sink (`alignment: Alignment = default_alignment`
             // with `const default_alignment = .right;`): the reader's type is the const's.
             case Zig.Ident lid when sink is not null && _lazy && _symbols.Resolve(Tok(lid.Arg0)) is null
@@ -1979,14 +1977,11 @@ internal sealed partial class ZigLowering
             // `.{ 1, 5, 9, 5 }` at a SIMD-vector sink: one lane per element (T5).
             case Zig.AnonStructInit vecInit when sink?.Unqualified is CType.Vector vecSink:
                 return LowerVectorLiteral(Flatten(vecInit.Arg2), vecSink);
-            // `.{ .key = …, .value = … }` at an OPTIONAL struct sink (std.StaticStringMap.getLongestPrefix's `return .{ … }`
-            // from a `?KV` function, task #100): the literal is the payload, as zig result-locates it through the optional.
-            case Zig.AnonStructInit when sink?.Unqualified is CType.Optional { Inner.Unqualified: CType.Named optPayload }:
-                return LowerStructInit(expr, optPayload);
-            // `.{ 1, 2, 3 }` at an optional ARRAY sink (`?[3]u16`, task #151): the list is the array payload; the optional
-            // array's value type takes the array in by copying its elements.
-            case Zig.AnonStructInit when sink?.Unqualified is CType.Optional { Inner.Unqualified: CType.Array optArrayPayload }:
-                return LowerStructInit(expr, optArrayPayload);
+            // `.{ … }` at an OPTIONAL sink (std.StaticStringMap.getLongestPrefix's `return .{ .key = …, .value = … }` from a `?KV`
+            // function, task #100; `.{ 1, 2, 3 }` at a `?[3]u16`, task #151, or at an optional vector): the literal is the
+            // payload, as zig result-locates it through the optional.
+            case Zig.AnonStructInit when sink?.Unqualified is CType.Optional { Inner: var literalPayload }:
+                return LowerExprSink(expr, literalPayload);
             case Zig.AnonStructInit:
             case Zig.AnonStructInitEmpty:
                 return LowerStructInit(expr, sink);
@@ -2033,7 +2028,9 @@ internal sealed partial class ZigLowering
                 var (otherwise, elsePre) = LowerArmIsolated(() => LowerExprSink(ie.Arg8, sink));
                 // `var acc: T = if (does_one_overflow) unreachable else 1;` (std.math.powi): an `unreachable` arm has
                 // no value type, so the ternary is the sink's type and the literal arm is cast to it.
-                var condType = IsUnreachableCallExpr(then) || IsUnreachableCallExpr(otherwise)
+                var nullable = MayBeNull(then) || MayBeNull(otherwise);
+                var condType = nullable ? sink
+                    : IsUnreachableCallExpr(then) || IsUnreachableCallExpr(otherwise)
                     ? sink.IsArithmetic ? sink : IsUnreachableCallExpr(then) ? otherwise.Type : then.Type
                     : then.Type;
                 if (thenPre.Count > 0 || elsePre.Count > 0)
@@ -2041,7 +2038,9 @@ internal sealed partial class ZigLowering
                     return HoistedValueIf(ifCond, ifImpure, then, thenPre, otherwise, elsePre,
                         HoistedResultType(sink, condType, (ie.Arg5, then), (ie.Arg8, otherwise)));
                 }
-                return new CondExpr(ifCond, then, otherwise) { Type = condType };
+                return nullable
+                    ? new CondExpr(ifCond, AtPeerType(then, sink), AtPeerType(otherwise, sink)) { Type = sink }
+                    : new CondExpr(ifCond, then, otherwise) { Type = condType };
             }
             case Zig.SwitchExpr s:         return LowerSwitchExpr(s.Arg2, s.Arg5, sink);
             // `comptime switch` / `comptime if` in value position: the inner form, whose comptime-known
@@ -2092,12 +2091,7 @@ internal sealed partial class ZigLowering
                 return LowerAddressOfStructLiteral(pa.Arg1, pointee);
             // `var x: T = undefined;` (scalar) → `default(T)` (Zig's uninitialized; a zeroed
             // over-approximation). An array sink is handled earlier in DeclOf (stackalloc).
-            case Zig.UndefinedLit:
-                // An array is its storage, which a `default` (a null pointer) is not (GH #480). One past `std.mem.zeroes`'s limit
-                // is not written out.
-                return sink?.Unqualified is CType.Array { Count: not null } blank && FlatElementCount(blank) <= MaxZeroElements
-                    ? new StackArray(blank.FlatElement, ZeroElements(blank)) { Type = blank }
-                    : new DefaultLit { Type = sink ?? CType.Int };
+            case Zig.UndefinedLit when sink is not null: return UndefinedAt(sink);
             default:
             {
                 var lowered = LowerExpr(expr);
@@ -2108,6 +2102,12 @@ internal sealed partial class ZigLowering
             }
         }
     }
+
+    /// <summary><c>undefined</c> at a place of type <paramref name="type"/>. An array is its storage, which a <c>default</c>, a
+    /// null pointer, is not (GH #480); one past <c>std.mem.zeroes</c>'s limit is not written out.</summary>
+    private CExpr UndefinedAt(CType type) => type.Unqualified is CType.Array { Count: not null } blank && FlatElementCount(blank) <= MaxZeroElements
+        ? new StackArray(blank.FlatElement, ZeroElements(blank)) { Type = blank }
+        : new DefaultLit { Type = type };
 
     /// <summary>The conversions a lowered value takes at a place of type <paramref name="sink"/> that C#'s own store
     /// coercion does not make: an array or a pointer to one as a slice, a slice as a pointer to its array, a vector load,
@@ -2146,11 +2146,6 @@ internal sealed partial class ZigLowering
         // A value already of slice type passes through (e.g. forwarding a `[]const u8`).
         if (sink?.Unqualified is CType.Slice slc && lowered.Type?.Unqualified is not CType.Slice)
         {
-            // `q(0) orelse q(1)`: an optional slice as the fallback of an `orelse` stays optional.
-            if (source is not null && ReferenceEquals(source, _orElseFallback) && lowered.Type?.Unqualified is CType.Optional { Inner.Unqualified: CType.Slice })
-            {
-                return lowered;
-            }
             return CoerceToSlice(lowered, slc);
         }
         // `&[_]u8{ 1, 2 }` or `&arr` at a `?[]const T` sink: the slice is the payload.

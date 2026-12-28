@@ -1465,7 +1465,7 @@ internal sealed partial class ZigLowering
     /// <summary>Lower the two operands of an <c>==</c> / <c>!=</c> comparison, result-locating a
     /// bare enum literal <c>.member</c> against the OTHER operand's enum type — Zig's
     /// <c>self == .red</c> (the idiomatic enum-method test). The concrete side is lowered first; if
-    /// it is enum-typed, the <c>.member</c> resolves to that enum's tag constant. When neither side
+    /// it is an enum or an optional one, the <c>.member</c> resolves to that enum's tag constant. When neither side
     /// is a bare <c>.member</c> (or the concrete side isn't an enum), both lower normally — so a
     /// bare literal with no enum partner still hits <see cref="LowerExpr"/>'s loud rejection.</summary>
     private (CExpr left, CExpr right) LowerComparisonOperands(Item l, Item r)
@@ -1473,14 +1473,14 @@ internal sealed partial class ZigLowering
         if (r.Content is Zig.EnumLit rel && l.Content is not Zig.EnumLit)
         {
             var left = UnionTagOrSelf(LowerExpr(l));
-            return left.Type.Unqualified is CType.Enum en
+            return PayloadOf(left.Type).Unqualified is CType.Enum en
                 ? (left, ResolveEnumLit(Tok(rel.Arg1), en))
                 : (left, LowerExpr(r));
         }
         if (l.Content is Zig.EnumLit lel && r.Content is not Zig.EnumLit)
         {
             var right = UnionTagOrSelf(LowerExpr(r));
-            return right.Type.Unqualified is CType.Enum en
+            return PayloadOf(right.Type).Unqualified is CType.Enum en
                 ? (ResolveEnumLit(Tok(lel.Arg1), en), right)
                 : (LowerExpr(l), right);
         }

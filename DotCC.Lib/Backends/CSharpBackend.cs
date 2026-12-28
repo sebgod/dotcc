@@ -539,6 +539,12 @@ internal sealed partial class CSharpBackend
             ? new Cast(en.Underlying, e) { Type = en.Underlying, Pos = e.Pos }
             : e;
 
+    /// <summary>A binary operator over the integers that its enum operands are (<see cref="DecayEnum"/>). A zig optional enum
+    /// is none, and C# compares it with the enum itself.</summary>
+    private static Binary DecayOperands(Binary b) => b.Left.Type.Unqualified is CType.Optional || b.Right.Type.Unqualified is CType.Optional
+        ? b
+        : b with { Left = DecayEnum(b.Left), Right = DecayEnum(b.Right) };
+
     /// <summary>Pack a maximal run of consecutive bit-fields into MSVC-style storage
     /// units and emit them. A unit is a single private backing field of the declared
     /// integer type's size (so <c>sizeof</c> + member offsets match C's layout);
@@ -2472,9 +2478,7 @@ internal sealed partial class CSharpBackend
             // is `a ?? (byte)0`, not a `byte?`/`int` mismatch. Parenthesized → safe anywhere.
             case NullCoalesce nc:
             {
-                // zig's `x orelse unreachable`: a throw expression is legal on the right of `??` whatever the payload.
-                var right = IsUnreachableCall(nc.Right) ? UnreachableThrow(nc.Right) : Coerced(nc.Right, nc.Type);
-                return ($"({Sub(nc.Left, PUnary)} ?? {right})", PPrimary);
+                return (Coalesced(Sub(nc.Left, PUnary), ((CType.Optional)nc.Left.Type.Unqualified).Inner, nc.Right, nc.Type), PPrimary);
             }
             // Zig error unions (Milestone B2). `return e;` in a `!T` fn → ErrUnion<P>.Ok(e);
             // a `!void` success carries no payload (`return;` / fall-off) → Ok(default). The
@@ -2509,6 +2513,11 @@ internal sealed partial class CSharpBackend
                 if (c.Union.Type.Unqualified is CType.ErrorUnion { Payload.Unqualified: CType.Pointer or CType.Func } words)
                 {
                     return ErrPayloadRead($"ErrUnion.Catch<nint>({Expr(c.Union)}, {StandWord(c.Fallback, c.Type)})", words);
+                }
+                // Where the whole is an optional, or another number or slice than the payload, the payload is an optional first.
+                if (c.Union.Type.Unqualified is CType.ErrorUnion { Payload: var caught and not CType.VoidType } && Cs(caught) != Cs(c.Type))
+                {
+                    return (Coalesced($"ErrUnion.OrNull({Expr(c.Union)})", caught, c.Fallback, c.Type), PPrimary);
                 }
                 var cts = c.Type is CType.VoidType ? "Unit" : Cs(c.Type);
                 return ($"ErrUnion.Catch<{cts}>({Expr(c.Union)}, {Coerced(c.Fallback, c.Type)})", PPrimary);
@@ -2918,6 +2927,8 @@ internal sealed partial class CSharpBackend
                     string ArmValue(CExpr a) =>
                         IsUnreachableCall(a)
                             ? UnreachableThrow(a)
+                            : t.Type.Unqualified is CType.Optional or CType.ErrorSetType
+                            ? TypedArm(a, t.Type, t.Then, t.Else)
                             : cboolMismatch && CBoolRendered(a)
                             ? CoercionCast(a, Cs(t.Type))
                             : t.Type.IsArithmetic && a.Type.IsArithmetic && Cs(a.Type.Unqualified) != Cs(t.Type)
@@ -2969,6 +2980,8 @@ internal sealed partial class CSharpBackend
                         // the void call has no value of the switch's type, as in the ternary's arms.
                         var val = IsUnreachableCall(a.Value)
                             ? UnreachableThrow(a.Value)
+                            : sw.Type.Unqualified is CType.Optional or CType.ErrorSetType
+                            ? TypedArm(a.Value, sw.Type, sw.Arms.Select(arm => arm.Value))
                             : Coerced(a.Value, sw.Type);
                         return a.Labels is null
                             ? $"_ => {val}"
@@ -3199,7 +3212,7 @@ internal sealed partial class CSharpBackend
     {
         // C treats an enum operand as its underlying integer in every binary
         // context; C# allows few enum operators, so decay each operand first.
-        b = b with { Left = DecayEnum(b.Left), Right = DecayEnum(b.Right) };
+        b = DecayOperands(b);
         if (b.Op is BinOp.Shl or BinOp.Shr) { b = b with { Left = Promoted(b.Left), Right = Promoted(b.Right) }; }
         switch (b.Op)
         {
@@ -3276,7 +3289,7 @@ internal sealed partial class CSharpBackend
                 // Inverting equality is exact, NaN included: !(a == b) is a != b.
                 return Truth(eq with { Op = eq.Op == BinOp.Eq ? BinOp.Ne : BinOp.Eq });
             case Binary { Op: BinOp.Eq or BinOp.Ne or BinOp.Lt or BinOp.Gt or BinOp.Le or BinOp.Ge } rel:
-                return Not((RelationalText(rel with { Left = DecayEnum(rel.Left), Right = DecayEnum(rel.Right) }), Prec(rel.Op)));
+                return Not((RelationalText(DecayOperands(rel)), Prec(rel.Op)));
             case Binary { Op: BinOp.LogAnd or BinOp.LogOr } lg:
             {
                 // The right operand is short-circuited: rendered WITHOUT hoisting, so a
@@ -4549,6 +4562,27 @@ internal sealed partial class CSharpBackend
         };
         return !overloaded || CSharpTarget.PtrSliceTarget(call.Element.Unqualified) is null;
     }
+
+    /// <summary>zig's <c>a orelse b</c> as C#'s <c>??</c>, which takes <paramref name="right"/> only when it is wanted.
+    /// <paramref name="left"/> is an optional of <paramref name="payload"/>, converted as such where the whole, of type
+    /// <paramref name="type"/>, is or holds another number or slice.</summary>
+    private string Coalesced(string left, CType payload, CExpr right, CType type)
+    {
+        var wanted = type.Unqualified is CType.Optional { Inner: var inner } ? inner : type;
+        if (Cs(wanted) != Cs(payload)) { left = $"({Cs(new CType.Optional(wanted.Unqualified))}){left}"; }
+        if (IsNullPtr(right)) { return left; }
+        // zig's `x orelse unreachable`: a throw expression is legal on the right of `??` whatever the payload.
+        return $"({left} ?? {(IsUnreachableCall(right) ? UnreachableThrow(right) : Coerced(right, type))})";
+    }
+
+    /// <summary>One arm of a conditional or a switch expression of the zig optional or error value <paramref name="type"/>. C#
+    /// goes by the arms alone for the type of the whole, so a plain value says that it is an optional (<c>(byte?)k</c>), and so
+    /// does a <c>null</c> when none of the <paramref name="arms"/> has a type. An error's code, a bare number, says what it
+    /// is.</summary>
+    private string TypedArm(CExpr arm, CType type, params IEnumerable<CExpr> arms)
+        => IsNullPtr(arm) && !arms.All(a => IsNullPtr(a) || IsUnreachableCall(a)) ? "null"
+            : arm is not LitInt && Cs(arm.Type.Unqualified) == Cs(type.Unqualified) ? Expr(arm)
+            : $"({Cs(type.Unqualified)}){Sub(arm, PUnary)}";
 
     /// <summary>A pointer or function pointer <paramref name="value"/> as the <c>nint</c> word standing for it. It is
     /// written at its own type first, which a <c>&amp;function</c> needs (C# converts no method group to <c>nint</c>).</summary>

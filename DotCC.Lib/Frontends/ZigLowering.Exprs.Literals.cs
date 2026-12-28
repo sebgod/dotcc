@@ -74,7 +74,7 @@ internal sealed partial class ZigLowering
             // `default` (an over-approximation of Zig's "any value"; a correct program writes
             // before reading). At a typed sink LowerExprSink types it precisely; an array local
             // takes the dedicated stackalloc path in DeclOf.
-            case Zig.UndefinedLit: return new DefaultLit { Type = CType.Int };
+            case Zig.UndefinedLit: return new DefaultLit { Type = UndefinedType };
             // `{}` — zig's void value. It has no runtime representation: the C# backend erases void
             // parameters and their arguments, and a discarded one emits nothing.
             case Zig.VoidArg or Zig.VoidValue: return new DefaultLit { Type = CType.Void };
