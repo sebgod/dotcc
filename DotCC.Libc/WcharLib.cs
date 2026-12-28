@@ -381,7 +381,7 @@ public static unsafe partial class Libc
     // goes through the stream's TextWriter (WriterFor) — the same unbuffered
     // UTF-8 writer fprintf uses, so wide and narrow writes on one handle stay
     // ordered. Input assembles UTF-8 off the byte reader (ReadWideFrom),
-    // byte-stream-consistent with fgetc/fgets (shared bytes + ungetc pushback).
+    // byte-stream-consistent with fgetc/fgets (shared bytes and one pushback buffer).
     // Wide FORMATTED I/O (wprintf / w*scanf) is handled by the emitter — see
     // the printf/scanf fluent lowering — not here.
     // ---------------------------------------------------------------------
@@ -425,8 +425,8 @@ public static unsafe partial class Libc
     public static int getwchar() => fgetwc(stdin);
 
     /// <summary><c>ungetwc(c, stream)</c> — push one wide character back so the next
-    /// <see cref="fgetwc"/> returns it. One pushback only; <c>WEOF</c> can't be
-    /// pushed. Returns <paramref name="c"/> or <c>WEOF</c> on failure.</summary>
+    /// <see cref="fgetwc"/> returns it. Several may be pushed, read last one first;
+    /// <c>WEOF</c> can't be. Returns <paramref name="c"/> or <c>WEOF</c> on failure.</summary>
     public static int ungetwc(int c, FILE* stream) => UngetWideTo(stream, c);
 
     /// <summary><c>fgetws(s, n, stream)</c> — read at most <c><paramref name="n"/>-1</c>

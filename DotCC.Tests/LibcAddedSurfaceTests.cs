@@ -78,7 +78,7 @@ public sealed unsafe class LibcAddedSurfaceTests
     }
 
     [Fact]
-    public void ungetc_rejects_eof_and_a_second_pushback()
+    public void ungetc_rejects_eof_and_takes_a_second_pushback()
     {
         FILE* f = tmpfile();
         try
@@ -86,7 +86,9 @@ public sealed unsafe class LibcAddedSurfaceTests
             fputc('Z', f); rewind(f);
             ungetc(-1, f).ShouldBe(-1);       // can't push EOF
             ungetc((int)'Q', f).ShouldBe((int)'Q');
-            ungetc((int)'R', f).ShouldBe(-1); // only one char of pushback
+            ungetc((int)'R', f).ShouldBe((int)'R'); // as gcc: no one-byte limit
+            fgetc(f).ShouldBe((int)'R');
+            fgetc(f).ShouldBe((int)'Q');
         }
         finally { fclose(f); }
     }
