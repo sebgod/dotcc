@@ -728,6 +728,42 @@ public static class ZigPlacePrograms
                 return verdict();
             }
             """),
+        // C# has a `bool` of its own, which is no number, and what the runtime answers is one (GH #535).
+        ("place_bool_beside_a_bool", "const std = @import(\"std\");\n" + That + """
+            const on = true;
+            fn odd(n: u8) bool {
+                return n % 2 == 1;
+            }
+            fn maybe(n: u8) ?bool {
+                return if (n > 5) null else n > 2;
+            }
+            pub fn main() u8 {
+                var k: u8 = 3;
+                _ = &k;
+                var a = k == 3;
+                const n: ?u8 = if (k == 3) null else k;
+                that(a == true and a != false and true == a and (a == on));
+                that(@intFromBool(true) == 1 and @intFromBool(false) == 0 and @intFromBool(on) == 1);
+                that(@as(u8, @intFromBool(k == 3)) + 1 == 2 and @intFromBool(n == null) == 1);
+                that((k == 3) == (k > 2) and (k == 3) != (k > 3) and (k == 4) == false);
+                that(std.mem.eql(u8, "ab", "ab") == true and std.mem.eql(u8, "ab", "ac") == false);
+                that(std.mem.eql(u8, "ab", "ab") == odd(k) and odd(k) != std.mem.eql(u8, "a", "b"));
+                that(@intFromBool(std.mem.eql(u8, "ab", "ab")) == 1);
+                that((n == null) == true and (n != null) == false and (n == null) == a);
+                that(maybe(3) == true and maybe(1) == false and maybe(9) != true and (maybe(9) == null) == true);
+                a ^= true;
+                that(!a);
+                a = a != true;
+                that(a);
+                a &= false;
+                that(a == false);
+                a |= std.mem.eql(u8, "x", "x");
+                that(a);
+                a ^= n == null;
+                that(!a and a == !true);
+                return verdict();
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>

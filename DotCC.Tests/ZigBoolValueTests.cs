@@ -10,7 +10,7 @@ namespace DotCC.Tests;
 /// <summary>
 /// What an operator makes of bools, and what compares, is a <c>bool</c> in zig, where C has an <c>int</c>: also for what takes the
 /// type of its value, an <c>anytype</c> parameter, a tuple, <c>@TypeOf</c> and a name without a type. That the values are right
-/// is the job of the program <c>place_bool_of_an_operator</c>.
+/// is the job of the programs <c>place_bool_of_an_operator</c> and <c>place_bool_beside_a_bool</c>.
 /// </summary>
 [Collection("ZigFrontend")]
 public sealed class ZigBoolValueTests
@@ -43,6 +43,16 @@ public sealed class ZigBoolValueTests
     [InlineData("const t = .{ k == 1, k }; is(t[0]); first(t); first(.{ a | (k == 2), k });")]
     [InlineData("const b = a & (k < 3); var c = ~a; c ^= b; is(b); is(c); if (@TypeOf(!c) != bool or @TypeOf(k == 1) != bool) @compileError(\"no bool\");")]
     public void What_an_operator_makes_of_bools_is_a_bool(string main) => Should.NotThrow(() => EmitZig(main));
+
+    /// <summary>C# has a <c>bool</c> of its own, which is no number: a literal, and what the runtime answers (GH #535).</summary>
+    [Theory]
+    [InlineData("const b = a == true; _ = b;", "CBool b = ((CBool)((int)(a) == 1));")]
+    [InlineData("const b = false != a; _ = b;", "CBool b = ((CBool)(0 != (int)(a)));")]
+    [InlineData("var b = a; b ^= true; _ = b;", "b ^= (CBool)(1);")]
+    [InlineData("const o: ?bool = a; const b = o == true; _ = b;", "CBool b = ((CBool)(o == 1));")]
+    [InlineData("const o: ?u8 = k; const b = (o == null) == true; _ = b;", "CBool b = ((CBool)(((CBool)(o == null)) == 1));")]
+    [InlineData("const n: u8 = @intFromBool(a); _ = n;", "byte n = (byte)(int)a;")]
+    public void A_bool_beside_an_operator_is_the_number_that_C_counts_with(string main, string emitted) => EmitZig(main).ShouldContain(emitted);
 
     [Fact]
     public void The_complement_of_a_bool_is_its_negation()
