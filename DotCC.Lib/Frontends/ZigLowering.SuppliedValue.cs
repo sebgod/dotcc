@@ -134,7 +134,9 @@ internal sealed partial class ZigLowering
     private bool Converts(Supplier supplier, CType met)
     {
         if (supplier.Type is not { } type) { return true; }
-        var held = HeldBy(met);
+        var (own, held) = (HeldBy(type), HeldBy(met));
+        // A pointer forgets what it leads to where an `*anyopaque` is wanted, but does not meet one.
+        if (IsOpaquePointer(held) && !IsOpaquePointer(own) && own.Unqualified is CType.Pointer or CType.Func) { return false; }
         if (Coerces(AsPeerElement(type), AsPeerElement(met))) { return true; }
         if (supplier.Elements is { } parts && met.Unqualified is CType.Tuple { Elements: var elements })
         {
@@ -144,6 +146,9 @@ internal sealed partial class ZigLowering
         // A `1.5` meets no integer.
         return supplier.Untyped ? IntegerTypeOf(type) is not null || IntegerTypeOf(held) is null : supplier.Known;
     }
+
+    /// <summary>Whether a type is an <c>*anyopaque</c> or an <c>*const anyopaque</c>.</summary>
+    private static bool IsOpaquePointer(CType type) => type.Unqualified is CType.Pointer { Pointee.Unqualified: CType.VoidType };
 
     /// <summary>A supplied value that statements store in a temp: a block's and a loop's <c>break</c>s, and the arms of an
     /// <c>if</c> or a <c>switch</c> that is a statement.</summary>

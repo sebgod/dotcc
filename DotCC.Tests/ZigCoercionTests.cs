@@ -36,7 +36,7 @@ public sealed class ZigCoercionTests
     private static readonly string[] Types =
     [
         "bool", "u8", "i8", "u16", "f32", "E", "S", "U", "[]u8", "[]const u8", "[:0]const u8", "[2]u8", "[3]u8",
-        "*[2]u8", "*const [2]u8", "*u8", "*const u8", "?u8", "anyerror", "anyerror!u8", "Pair",
+        "*[2]u8", "*const [2]u8", "*u8", "*const u8", "*anyopaque", "?u8", "anyerror", "anyerror!u8", "Pair",
     ];
 
     /// <summary>What zig takes at a place, besides a value of its own type.</summary>
@@ -49,6 +49,7 @@ public sealed class ZigCoercionTests
         [2]u8 <- Pair
         *const [2]u8 <- *[2]u8
         *const u8 <- *u8
+        *anyopaque <- *u8 | *[2]u8
         ?u8 <- u8
         anyerror!u8 <- u8 | anyerror
         """;
@@ -73,6 +74,7 @@ public sealed class ZigCoercionTests
         *const [2]u8 + anyerror = ?
         *u8 + *const u8 = *const u8 | anyerror = ?
         *const u8 + anyerror = ?
+        *anyopaque + anyerror = ?
         ?u8 + anyerror = ?
         anyerror + anyerror!u8 = anyerror!u8 | Pair = ?
         """;
