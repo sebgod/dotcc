@@ -6,9 +6,10 @@ using System.Linq;
 namespace DotCC.FunctionalTests;
 
 /// <summary>The zig programs of which type a value has, and as what a place takes one of another type: a number beside an
-/// <c>f32</c>, which is an <c>f32</c>. Run by <see cref="ZigOptionalRunTests"/> and compared with zig by the <c>place_*</c>
-/// rows of <see cref="ZigOracleTests"/>. Each checks many values, in the order they are written, and returns 200 when all are
-/// right, else the number of the first wrong one.</summary>
+/// <c>f32</c>, which is an <c>f32</c>; what an operator makes of bools, which is a <c>bool</c>. Run by
+/// <see cref="ZigOptionalRunTests"/> and compared with zig by the <c>place_*</c> rows of <see cref="ZigOracleTests"/>. Each
+/// checks many values, in the order they are written, and returns 200 when all are right, else the number of the first wrong
+/// one.</summary>
 public static class ZigPlacePrograms
 {
     /// <summary>What every program checks a value with.</summary>
@@ -138,6 +139,45 @@ public static class ZigPlacePrograms
                 // An integer beside a float is one too, however large.
                 that(d == 1 << 53 and d + 1 == 1 << 53 and x < 1 << 40 and d < 1 << 60);
                 that(q == 0.1 and q != @as(f64, 0.1) and q * 3 > (0.1 + 0.1));
+                return verdict();
+            }
+            """),
+        ("place_bool_of_an_operator", That + """
+            fn is(x: anytype) bool {
+                return @TypeOf(x) == bool and x;
+            }
+            fn same(x: anytype) @TypeOf(x) {
+                return x;
+            }
+            fn all(k: u8) bool {
+                return (k == 1) & (k < 3) | (k == 5);
+            }
+            fn first(t: anytype) u8 {
+                return if (@TypeOf(t[0]) == bool and t[0]) t[1] else 0;
+            }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                const a = k == 1;
+                that(is(a) and is(k == 1) and is(!(k == 2)) and is(k == 1 and k < 3) and is((k < 5)) and same(k == 1));
+                that(is(a & (k < 3)) and is(a | (k == 9)) and is(a ^ (k == 2)) and is(~(k == 2)));
+                const b: bool = a & (k < 3);
+                const c: bool = a ^ (k == 1);
+                const d: ?bool = a | c;
+                that(b and !c and d.? and all(k) and !all(4));
+                var e = k == 1;
+                e &= k < 3;
+                e ^= k == 9;
+                e |= k == 7;
+                that(e and @TypeOf(e) == bool and @TypeOf(!e) == bool and @TypeOf(~e) == bool);
+                const t = .{ k == 1, k + 4 };
+                that(@TypeOf(t[0]) == bool and t[0] and first(t) == 5 and first(.{ k < 3, k }) == 1);
+                that(is(if (k == 1) k == 1 else k == 2) and is(switch (k) {
+                    1 => k < 3,
+                    else => false,
+                }));
+                that(@intFromBool((k == 1) & (k < 3)) == 1 and @intFromBool(a) + @as(u8, @intFromBool(k == 2)) == 1);
+                if ((k == 1) & (k < 3)) that(true) else that(false);
                 return verdict();
             }
             """),

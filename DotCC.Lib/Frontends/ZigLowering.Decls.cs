@@ -1356,7 +1356,7 @@ internal sealed partial class ZigLowering
                 // coercion of the field (`{s}` in std.fmt) gets zig's `.len`.
                 types.Add(IsStringLiteralValue(e) && e.Type.Unqualified is CType.Array { Count: > 0 and var n } lit
                     ? lit with { Count = n - 1 }
-                    : e.Type);
+                    : IsZigBoolValue(e) ? CType.Bool : e.Type);
             }
         }
         var tt = sink ?? new CType.Tuple(types);
