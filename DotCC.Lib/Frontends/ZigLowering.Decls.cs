@@ -2003,7 +2003,7 @@ internal sealed partial class ZigLowering
                 }
                 // `@as(E!u8, error.A)` is already the union; an `@as(u8, 3)` or `@errorCast` wraps.
                 if (unionPlace is not null) { return CoerceToUnionPlace(builtinValue, unionPlace); }
-                return WidenToOptionalPayload(builtinValue, sink) ?? builtinValue;
+                return NumberAtOptional(builtinValue, sink) ?? builtinValue;
             }
             // A switch EXPRESSION at a typed sink (`const x: T = switch (y) { … }`) — each arm's
             // value lowers at `sink`, so a result-located arm (`.member` / `.{…}` / a cast) resolves.
@@ -2154,22 +2154,22 @@ internal sealed partial class ZigLowering
         {
             return CoerceToSlice(lowered, optionalSlice);
         }
-        if (WidenToOptionalPayload(lowered, sink) is { } widened) { return widened; }
         // C# reaches an `f128` from these integers through a double, which drops bits, or not at all.
         if (place?.Unqualified is CType.Float128Type && IntegerTypeOf(lowered.Type) is { Bytes: 8, Signed: false } or { Bytes: 16 })
         {
             return new Cast(CType.Float128, lowered) { Type = CType.Float128 };
         }
-        // An untyped float literal (zig's comptime_float) takes the float type it lands at, so an `f32` one renders
-        // as a C# float literal, even where no store coercion follows (a stackalloc'd `[_]f32{ 1e0, … }`).
-        if (sink?.Unqualified == CType.Float && lowered is LitFloat { } floatLit && floatLit.Type?.Unqualified != CType.Float)
+        // An untyped float literal (zig's comptime_float) takes the float type it lands at, also in an optional, so an `f32`
+        // one renders as a C# float literal, even where no store coercion follows (a stackalloc'd `[_]f32{ 1e0, … }`).
+        if (place?.Unqualified == CType.Float && lowered is LitFloat { } floatLit && floatLit.Type?.Unqualified != CType.Float)
         {
             return floatLit with { Type = CType.Float };
         }
-        if (sink?.Unqualified is CType.Float128Type && RetypeFloatLiteralTree(lowered, CType.Float128, _comptimeFloatConsts) is { } quadLit)
+        if (place?.Unqualified is CType.Float128Type && RetypeFloatLiteralTree(lowered, CType.Float128, _comptimeFloatConsts) is { } quadLit)
         {
             return quadLit;
         }
+        if (NumberAtOptional(lowered, sink) is { } converted) { return converted; }
         // `*[N]T` → `[*]T` at a many-pointer sink (`.marks = &self.marks` in hash_map's
         // FieldIterator): the address of an array is its first element's, which is what the array
         // itself already renders as (a local's element pointer, a field's fixed buffer or inline-array
@@ -2196,14 +2196,13 @@ internal sealed partial class ZigLowering
         _ => false,
     };
 
-    /// <summary>An integer of another width at an optional integer sink (std.bit_set's <c>return @ctz(mask);</c> in a
-    /// <c>?usize</c> method), cast to the payload type, since C# has no implicit <c>int</c> → <c>ulong?</c>; null for
-    /// anything else.</summary>
-    private static CExpr? WidenToOptionalPayload(CExpr value, CType? sink)
-        => sink?.Unqualified is CType.Optional { Inner: var optInner }
-           && optInner.Unqualified is CType.Prim { Integer: true } optPrim
-           && value.Type?.Unqualified is CType.Prim { Integer: true } valuePrim && !valuePrim.Equals(optPrim)
-            ? new Cast(optInner, value) { Type = optInner }
+    /// <summary>A number of another type at an optional number's place (std.bit_set's <c>return @ctz(mask);</c> in a
+    /// <c>?usize</c> method, <c>-0.5</c> at a <c>?f32</c>), cast to the payload type, since C# makes no <c>ulong?</c> of an
+    /// <c>int</c> and no <c>float?</c> of a <c>double</c> by itself; null for anything else.</summary>
+    private static CExpr? NumberAtOptional(CExpr value, CType? sink)
+        => sink?.Unqualified is CType.Optional { Inner: var payload } && payload.Unqualified is CType.Prim or CType.Float128Type
+           && value.Type?.Unqualified is CType.Prim or CType.Float128Type && !value.Type.Unqualified.Equals(payload.Unqualified)
+            ? new Cast(payload, value) { Type = payload }
             : null;
 
     /// <summary>An untyped float literal tree (a literal, a negated one, or literal-only <c>+ - * /</c>) retyped to the
@@ -2848,7 +2847,7 @@ internal sealed partial class ZigLowering
                 {
                     throw new IrUnsupportedException($"zig `{bname}` expects (float); got {bargs.Count} argument(s)");
                 }
-                var floatArg = sink?.Unqualified == CType.Float ? LowerExprSink(bargs[0], CType.Float) : LowerExpr(bargs[0]);
+                var floatArg = PayloadOf(sink)?.Unqualified == CType.Float ? LowerExprSink(bargs[0], CType.Float) : LowerExpr(bargs[0]);
                 return FloatMathBuiltin(bname, floatArg);
             }
             case "@abs":
