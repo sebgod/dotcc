@@ -366,10 +366,18 @@ internal sealed partial class CSharpBackend
         // with trailing padding to that alignment (C11 6.7.2.1p18). The layout model has
         // that size; `Size =` gives the C# struct the same one (never smaller than the
         // fields it keeps).
-        var size = !t.IsUnion && t.Fields.Any(LeavesASize)
+        var size = SizedPastItsFields(t)
             && _module?.SizeOfConst(new CType.Named(t.Name)) is long n and > 0
             ? $", Size = {n}" : "";
-        if (t.Pack > 0)
+        var plan = GnuPlan(t.Name);
+        // The offsets an explicit struct gives its fields and, in order, its bit-field units.
+        var places = plan is { Explicit: true } && !t.IsUnion ? _module?.FieldPlaces(t.Name) : null;
+        var unitOffsets = places?.Where(p => p.Field.BitWidth > 0 && p.BitOffset == 0).Select(p => p.Offset).ToList();
+        if (plan is not null)
+        {
+            sb.Append(PlanAttribute(plan));
+        }
+        else if (t.Pack > 0)
         {
             // C's `#pragma pack(N)`: no member aligned beyond N, nor the aggregate. The
             // layout model sizes it the same way, and `Size =` pins that size (a union's
@@ -395,7 +403,8 @@ internal sealed partial class CSharpBackend
         var tn = CSharpTarget.TypeName(t.Name);
         sb.Append("struct ").Append(tn).Append("\n{\n");
         var bitUnitCounter = 0;
-        var padding = PaddedPlaces(t);
+        // A planned struct needs no padding fields: its plan already puts every field at the model's offset.
+        var padding = plan is null ? PaddedPlaces(t) : null;
         var end = 0;   // the offset C# gives the end of the fields emitted so far, kept for the padding
         var pads = 0;
         for (var fi = 0; fi < t.Fields.Count; )
@@ -418,7 +427,7 @@ internal sealed partial class CSharpBackend
                     else if (_module?.LeavesBitUnitOpen(next) is true) { between.Add(next); }
                     else { break; }
                 }
-                sb.Append(PackBitFieldRun(run, t.IsUnion, ref bitUnitCounter));
+                sb.Append(PackBitFieldRun(run, t.IsUnion, ref bitUnitCounter, unitOffsets));
                 foreach (var zero in between) { AppendZeroSizeField(sb, t.Name, zero); }
                 fi = fj;
                 continue;
@@ -445,6 +454,11 @@ internal sealed partial class CSharpBackend
                 end = place.Offset + (int)(_module?.SizeOfConst(f.Type) ?? 0);
             }
             if (t.IsUnion) { sb.Append("    [System.Runtime.InteropServices.FieldOffset(0)]\n"); }
+            else if (places is not null)
+            {
+                var offset = places.First(p => p.Field.Name == f.Name && !p.Field.IsBitField).Offset;
+                sb.Append($"    [System.Runtime.InteropServices.FieldOffset({offset})]\n");
+            }
             // An array member is C-inline storage, not a pointer field. A primitive
             // element lowers to a C# `fixed` buffer (inline, indexable, decays to a
             // pointer with no bounds check — both for free, matching C). A
@@ -506,6 +520,10 @@ internal sealed partial class CSharpBackend
     /// flexible or zero-length array member, or any other field of size zero whose type is aligned (GH #483).</summary>
     private bool LeavesASize(StructField f) => f.Type.Unqualified is CType.Array za && FlatCount(za) == 0
         || f.Type.Unqualified is not CType.VoidType && IsZeroSize(f.Type) && _module?.AlignOfConst(f.Type) > 1;
+
+    /// <summary>Whether <paramref name="t"/> is a struct with a left-out field that can make it larger than the fields it keeps,
+    /// and so is emitted with the model's size.</summary>
+    private bool SizedPastItsFields(StructTypeDef t) => !t.IsUnion && t.Fields.Any(LeavesASize);
 
     /// <summary>The layout model's places of the fields of <paramref name="t"/>, for a struct in which a left-out field
     /// aligns what follows it (<c>struct { char b; long z[0]; char c; }</c> has <c>c</c> at 8), so that the emitted struct
@@ -636,7 +654,8 @@ internal sealed partial class CSharpBackend
     /// semantics (modular store, signed sign-extension on read). Anonymous members
     /// reserve bits but get no accessor. A union puts every unit at
     /// <c>[FieldOffset(0)]</c> (all members overlay).</summary>
-    private string PackBitFieldRun(IReadOnlyList<StructField> run, bool isUnion, ref int unitCounter)
+    private string PackBitFieldRun(IReadOnlyList<StructField> run, bool isUnion, ref int unitCounter,
+        IReadOnlyList<int>? unitOffsets)
     {
         var units = new List<(int Bytes, List<(StructField F, int Off)> Members)>();
         int curBytes = -1; List<(StructField, int)>? curMembers = null; var used = 0;
@@ -650,7 +669,8 @@ internal sealed partial class CSharpBackend
             var bytes = BitUnitBytes(f.Type);
             var w = f.BitWidth!.Value;
             if (w == 0) { Close(); continue; }       // zero-width → storage-unit boundary
-            if (curMembers is null || curBytes != bytes || used + w > bytes * 8)
+            // One with an alignment of its own starts its unit there, as the layout model places it.
+            if (curMembers is null || curBytes != bytes || used + w > bytes * 8 || f.Align > 0)
             {
                 Close();
                 curMembers = new List<(StructField, int)>();
@@ -658,15 +678,18 @@ internal sealed partial class CSharpBackend
             }
             curMembers.Add((f, used));
             used += w;
+            if (isUnion) { Close(); }   // every member of a union starts at bit 0
         }
         Close();
 
         var sb = new StringBuilder();
         foreach (var (bytes, members) in units)
         {
-            var id = "__bf" + unitCounter++;
+            var unit = unitCounter++;
+            var id = "__bf" + unit;
             var (ut, _) = BitStorage(bytes);
             if (isUnion) { sb.Append("    [System.Runtime.InteropServices.FieldOffset(0)]\n"); }
+            else if (unitOffsets is not null) { sb.Append($"    [System.Runtime.InteropServices.FieldOffset({unitOffsets[unit]})]\n"); }
             sb.Append("    private ").Append(ut).Append(' ').Append(id).Append(";\n");
             foreach (var (f, off) in members)
             {
@@ -2986,7 +3009,8 @@ internal sealed partial class CSharpBackend
                 var m = string.Join(".", o.Path.Select(DotCC.EmitHelpers.Id));
                 // A member that lowers to a C# `fixed` buffer (primitive-element
                 // array) already yields its own address — no `&` (would be CS0211).
-                var decays = o.MemberType?.Unqualified is CType.Array fa && IsFixedBufferType(Cs(fa.Element));
+                // A multi-dimensional one is a flat buffer of its innermost element.
+                var decays = o.MemberType?.Unqualified is CType.Array fa && IsFixedBufferType(Cs(fa.FlatElement));
                 var st = Cs(o.StructType);
                 var memberAddr = decays ? $"(byte*)(({st}*)Libc.OffsetOfBase)->{m}" : $"(byte*)&(({st}*)Libc.OffsetOfBase)->{m}";
                 return ($"((ulong)({memberAddr} - (byte*)Libc.OffsetOfBase))", PPrimary);

@@ -74,7 +74,8 @@ public static partial class Compiler
         bool testMode = false,
         string? objectKey = null,
         Frontends.SourceLibrary? library = null,
-        IReadOnlyDictionary<string, UnitFlags>? units = null)
+        IReadOnlyDictionary<string, UnitFlags>? units = null,
+        IReadOnlyDictionary<string, (int Size, int Align)>? opaqueObjects = null)
     {
         // clang's shape (`clang: error: no such file or directory: 'x.c'`), checked before any frontend
         // opens the file, so a missing input is a diagnostic rather than an unhandled IO exception.
@@ -86,7 +87,10 @@ public static partial class Compiler
             }
         }
         var request = new Frontends.FrontendRequest(
-            inputPaths, includeDirs, defines, dialect, names, warnings, testMode, objectKey, library, units);
+            inputPaths, includeDirs, defines, dialect, names, warnings, testMode, objectKey, library, units)
+        {
+            OpaqueObjects = opaqueObjects,
+        };
         var anyZig = inputPaths.Any(IsZigSource);
         var anyC = inputPaths.Any(p => !IsZigSource(p));
         if (anyZig && anyC) { return BuildMixedIr(request); }
@@ -249,7 +253,8 @@ public static partial class Compiler
         IReadOnlyDictionary<string, UnitFlags>? units = null)
     {
         var irBuilder = BuildIr(inputPaths, includeDirs, WatDefines(defines), dialect,
-            new Backends.WatNameLegalizer(), warnings, library: WatLibc, units: units);
+            new Backends.WatNameLegalizer(), warnings, library: WatLibc, units: units,
+            opaqueObjects: Backends.WatBackend.RuntimeObjects);
         return Backends.WatBackend.Run(irBuilder);
     }
 
@@ -267,7 +272,8 @@ public static partial class Compiler
         WarningFlags warnings = WarningFlags.Default)
     {
         var irBuilder = BuildIr([inputPath], includeDirs, WatDefines(defines), dialect,
-            new Backends.WatNameLegalizer(), warnings, library: WatLibc);
+            new Backends.WatNameLegalizer(), warnings, library: WatLibc,
+            opaqueObjects: Backends.WatBackend.RuntimeObjects);
         return Backends.WatBackend.RunUnit(irBuilder);
     }
 

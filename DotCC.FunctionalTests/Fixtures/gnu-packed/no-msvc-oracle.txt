@@ -1,0 +1,2 @@
+MSVC's C front end has no GNU `__attribute__((...))` (its packing is `#pragma pack`, its
+alignment `__declspec(align(N))`), so the gcc oracle validates this fixture instead.

@@ -260,17 +260,20 @@ public sealed class AttributeTests
     public void A_namespaced_standard_name_is_a_vendor_attribute()
     {
         // An attribute is a name (bare or `ns::name`) and an optional argument
-        // clause. The namespace is part of the name: `gnu::deprecated("x")` is a
-        // vendor attribute and stays inert, while the bare `deprecated("y")` lowers.
+        // clause. The namespace is part of the name: another vendor's `deprecated`
+        // stays inert, GNU's means what `__attribute__((deprecated))` does, and the
+        // bare `deprecated("y")` is the standard one.
         var src = WriteTemp("""
-            [[gnu::deprecated("x")]] int vendor(void) { return 1; }
+            [[vendor::deprecated("x")]] int vendor(void) { return 1; }
             [[deprecated("y")]] int standard(void) { return 2; }
+            [[gnu::deprecated("z")]] int gnu_one(void) { return 3; }
             int main(void) { return 0; }
             """);
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src }, dialect: CDialect.Parse("c23"));
             emitted.ShouldContain("[System.Obsolete(\"y\")]");
+            emitted.ShouldContain("[System.Obsolete(\"z\")]");
             emitted.ShouldNotContain("[System.Obsolete(\"x\")]");
             emitted.ShouldContain("static int vendor()");
         }

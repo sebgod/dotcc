@@ -795,6 +795,15 @@ public sealed record LocalDecl(Symbol Sym, CExpr? Init);
 /// <see cref="StructTypeDef.IsUnion"/>).</summary>
 public enum AggregateLayout { Default, Sequential, Packed }
 
+/// <summary>What GNU <c>packed</c> and <c>aligned(N)</c> say of a struct or union as a whole:
+/// every member of a <see cref="Packed"/> one is aligned to 1 (unless it asks for more), and
+/// the aggregate is aligned to at least <see cref="Align"/> (0 for none).</summary>
+public readonly record struct GnuLayout(bool Packed, int Align)
+{
+    /// <summary>True when neither attribute is there.</summary>
+    public bool IsDefault => !Packed && Align == 0;
+}
+
 /// <summary>A struct or union type definition. Codegen renders it into the
 /// top-level type-declarations section (a plain <c>unsafe struct</c>, or an
 /// explicit-layout one for a union). Field types are also registered in the
@@ -816,8 +825,11 @@ public sealed record StructTypeDef(string Name, IReadOnlyList<StructField> Field
 /// backend packs consecutive same-size bit-fields into one shared backing field
 /// (MSVC storage-unit layout) + masked/sign-extended accessor properties — so
 /// <c>sizeof</c> and member offsets match C's layout while reads/writes keep C's
-/// exact value semantics (modular truncation, signed sign-extension).</summary>
-public readonly record struct StructField(string Name, CType Type, int? BitWidth = null)
+/// exact value semantics (modular truncation, signed sign-extension).
+/// <see cref="Packed"/> is GNU <c>__attribute__((packed))</c> on the member (its alignment is 1)
+/// and <see cref="Align"/> the minimum alignment <c>aligned(N)</c> or <c>_Alignas</c> gave it
+/// (0 for none).</summary>
+public readonly record struct StructField(string Name, CType Type, int? BitWidth = null, bool Packed = false, int Align = 0)
 {
     /// <summary>True for any bit-field — named, anonymous, or zero-width.</summary>
     public bool IsBitField => BitWidth is not null;

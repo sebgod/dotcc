@@ -1,0 +1,2 @@
+MSVC's C front end has no GNU `__attribute__((...))`. gcc -std=c17 takes every form here,
+so the gcc oracle validates this fixture instead.

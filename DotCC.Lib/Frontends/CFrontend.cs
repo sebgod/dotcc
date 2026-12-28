@@ -144,11 +144,13 @@ internal sealed class CFrontend : IFrontend
             ObjectKey = req.ObjectKey,
             Dialect = activeDialect,
         };
+        if (req.OpaqueObjects is { } opaque) { irBuilder.Module.OpaqueObjects = opaque; }
         var irParser = fingerprints.Wrap(C.BuildParser(C.IdentityVisitor.Instance));
         foreach (var unitPath in inputPaths)
         {
             var root = ParseUnit(unitPath, irParser, quiet: false, gate);
             irBuilder.AddUnit(root, Path.GetFileName(unitPath));
+            irBuilder.ReportUnloweredAttributes(fingerprints.Attributes);
             fingerprints.Clear();
         }
         // A library (the wat target's libc): each function the program calls, and each extern
@@ -173,6 +175,7 @@ internal sealed class CFrontend : IFrontend
                     if (library.Unit(name) is not { } text || !bound.Add(text)) { continue; }
                     var root = ParseUnitText($"{Compiler.IncludeResolver.LibraryDir}/{name}.c", text, irParser, quiet: true);
                     irBuilder.AddUnit(root, $"{name}.c", library: true);
+                    irBuilder.ReportUnloweredAttributes(fingerprints.Attributes);
                     libraryFiles.Add($"{name}.c");
                     fingerprints.Clear();
                 }

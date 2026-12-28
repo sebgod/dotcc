@@ -37,6 +37,11 @@ internal sealed class ParseFingerprints
     /// <summary>Fingerprints for a parse, remembering those of the nodes <paramref name="keep"/> selects.</summary>
     public ParseFingerprints(Func<object, bool> keep) => _keep = keep;
 
+    /// <summary>The attribute specifiers of the parse so far (<c>__attribute__((...))</c> and
+    /// <c>[[...]]</c>), in the order they were built, which the binder reads for those it
+    /// ignores: wherever one stands, its reduction passes here.</summary>
+    public List<object> Attributes { get; } = new();
+
     /// <summary>
     /// A parser for the same grammar and tables as <paramref name="parser"/> whose every reduction also computes the
     /// fingerprint of the node it builds. It must be run trimming single-nonterminal reductions, as the C front end
@@ -79,6 +84,7 @@ internal sealed class ParseFingerprints
             var fp = Reduce((ulong)production, children);
             var node = p.HasRewriter ? p.Rewrite(children) : new Reduction(production, children);
             _pending.Add(fp);
+            if (node is C.GnuAttr or C.AttrFn or C.AttrStmt) { Attributes.Add(node); }
             if (node is not null && _keep(node)) { _kept[node] = fp; }
             return node;
         }, p.Right);
@@ -136,6 +142,7 @@ internal sealed class ParseFingerprints
     {
         _pending.Clear();
         _kept.Clear();
+        Attributes.Clear();
     }
 
     /// <summary>A token's fingerprint: its symbol and text (FNV-1a in two seeds).</summary>

@@ -34,7 +34,13 @@ internal sealed partial class IrBuilder
     /// when one is not an integer constant expression (the type then has a null outer
     /// extent); block scope lowers a one-dimensional one VLA-style, every other scope
     /// rejects it.</param>
-    private sealed record Declarator(string Name, CType Type, Item? Init, Item At, IReadOnlyList<Item>? VlaDims = null);
+    /// <param name="Attrs">The GNU attribute runs that apply to this declarator alone:
+    /// the one after its list's comma, the one after it, and those inside its grouping
+    /// parentheses.</param>
+    /// <param name="PointerLayout">The <c>packed</c> / <c>aligned</c> among the qualifiers
+    /// after its <c>*</c>s.</param>
+    private sealed record Declarator(string Name, CType Type, Item? Init, Item At, IReadOnlyList<Item>? VlaDims = null,
+        IReadOnlyList<Item>? Attrs = null, GnuLayout PointerLayout = default);
 
     /// <summary>What a declarator (C11 6.7.6) or an abstract declarator (6.7.7) gives
     /// over a base type.</summary>
@@ -67,7 +73,7 @@ internal sealed partial class IrBuilder
         {
             case C.Declarator d: return DeclaratorType(PointerOver(t, d.Arg0), d.Arg1);
             case C.DeclaratorName n: return new(n.Arg0, t);
-            case C.DeclaratorParen p: return DeclaratorType(t, p.Arg1);
+            case C.DeclaratorParen p: return DeclaratorType(t, p.Arg2);
             case C.DeclaratorFunction f:
             {
                 var fn = FunctionOver(t, f.Arg2, out var ps, out var variadic);
@@ -90,7 +96,7 @@ internal sealed partial class IrBuilder
             }
             case C.AbstractPointer a: return new(null, PointerOver(t, a.Arg0));
             case C.AbstractDeclarator a: return DeclaratorType(PointerOver(t, a.Arg0), a.Arg1);
-            case C.AbstractParen p: return DeclaratorType(t, p.Arg1);
+            case C.AbstractParen p: return DeclaratorType(t, p.Arg2);
             case C.AbstractFunction f:
             {
                 var fn = FunctionOver(t, f.Arg2, out _, out _);
@@ -135,7 +141,7 @@ internal sealed partial class IrBuilder
     {
         null => false,
         C.TypeQualConst => true,
-        C.TypeQualVolatile or C.TypeQualRestrict => false,
+        C.TypeQualVolatile or C.TypeQualRestrict or C.GnuAttr => false,
         C.TypeQualListCons q => QualsHaveConst(q.Arg0) || QualsHaveConst(q.Arg1),
         { } other => throw new IrUnsupportedException(TypeName(other)),
     };
@@ -223,7 +229,7 @@ internal sealed partial class IrBuilder
     {
         C.Declarator d => DeclaredName(d.Arg1),
         C.DeclaratorName n => n.Arg0,
-        C.DeclaratorParen p => DeclaredName(p.Arg1),
+        C.DeclaratorParen p => DeclaredName(p.Arg2),
         C.DeclaratorArray a => DeclaredName(a.Arg0),
         C.DeclaratorFunction f => DeclaredName(f.Arg0),
         _ => null,
@@ -235,7 +241,7 @@ internal sealed partial class IrBuilder
     private static bool IsBareName(Item direct) => direct.Content switch
     {
         C.DeclaratorName => true,
-        C.DeclaratorParen { Arg1.Content: C.Declarator { Arg0: null } d } => IsBareName(d.Arg1),
+        C.DeclaratorParen { Arg2.Content: C.Declarator { Arg0: null } d } => IsBareName(d.Arg1),
         _ => false,
     };
 
@@ -246,11 +252,50 @@ internal sealed partial class IrBuilder
     private static bool IsFunctionDeclarator(Item declarator) => declarator.Content switch
     {
         C.Declarator d => IsFunctionDeclarator(d.Arg1),
-        C.DeclaratorParen p => IsFunctionDeclarator(p.Arg1),
+        C.DeclaratorParen p => IsFunctionDeclarator(p.Arg2),
         C.DeclaratorArray a => IsFunctionDeclarator(a.Arg0),
         C.DeclaratorFunction f => IsBareName(f.Arg0) || IsFunctionDeclarator(f.Arg0),
         _ => false,
     };
+
+    /// <summary>The GNU attribute runs written inside a declarator: in its grouping
+    /// parentheses (<c>void (__attribute__((noreturn)) die)(void)</c>) and among the
+    /// qualifiers after a <c>*</c>. They belong to what it declares.</summary>
+    private static List<Item> ParenAttributes(Item declarator)
+    {
+        var acc = new List<Item>();
+        void Quals(Item? quals)
+        {
+            switch (quals?.Content)
+            {
+                case C.GnuAttr: acc.Add(quals); break;
+                case C.TypeQualListCons q: Quals(q.Arg0); Quals(q.Arg1); break;
+            }
+        }
+        void Stars(Item? pointer)
+        {
+            switch (pointer?.Content)
+            {
+                case C.Pointer p: Quals(p.Arg1); break;
+                case C.PointerCons p: Stars(p.Arg0); Quals(p.Arg2); break;
+            }
+        }
+        var it = declarator;
+        while (true)
+        {
+            switch (it.Content)
+            {
+                case C.Declarator d: Stars(d.Arg0); it = d.Arg1; break;
+                case C.DeclaratorParen p:
+                    if (p.Arg1 is { } attrs) { acc.Add(attrs); }
+                    it = p.Arg2;
+                    break;
+                case C.DeclaratorArray a: it = a.Arg0; break;
+                case C.DeclaratorFunction f: it = f.Arg0; break;
+                default: return acc;
+            }
+        }
+    }
 
     /// <summary>
     /// Walk a comma-separated init-declarator list, invoking <paramref name="add"/>
@@ -258,18 +303,22 @@ internal sealed partial class IrBuilder
     /// array bounds and parameters to the declaration's specifiers (so
     /// <c>int *a, b;</c> declares a:int*, b:int). Shared by block-scope, file-scope and
     /// <c>static</c>-local declarations and by struct / union member lists, which alone
-    /// pass <paramref name="addBitField"/> (name, type, width item; the name is empty
-    /// for an unnamed bit-field): a bit-field declarator anywhere else is an error.
+    /// pass <paramref name="addBitField"/> (name, type, width item and attribute runs; the name
+    /// is empty for an unnamed bit-field): a bit-field declarator anywhere else is an error.
     /// </summary>
     private void WalkDeclList(Item typeItem, Item listItem, Action<Declarator> add,
-        Action<string, CType, Item>? addBitField = null)
+        Action<string, CType, Item, IReadOnlyList<Item>?>? addBitField = null)
     {
         var baseType = ResolveType(typeItem);
         // A typedef's naming hint belongs to its own type specifier only, never to
         // a type its declarators resolve (a parameter's anonymous struct).
         _anonTagHint = null;
 
-        void BitField(string name, Item width, CType type, Item at)
+        // A declaration that is no member list: `packed` does nothing there, and `aligned` is
+        // only checked.
+        if (addBitField is null) { WarnPackedIgnored(SpecifierLayout(typeItem), typeItem); }
+
+        void BitField(string name, Item width, CType type, Item at, IReadOnlyList<Item>? attrs)
         {
             if (addBitField is null)
             {
@@ -278,29 +327,37 @@ internal sealed partial class IrBuilder
                     SrcPos.From(at), _file));
                 return;
             }
-            addBitField(name, type, width);
+            addBitField(name, type, width, attrs);
         }
 
-        Declarator Declared(Item declarator, Item? init)
+        Declarator Declared(Item declarator, Item? init, Item? leading, Item? trailing)
         {
             var p = DeclaratorType(baseType, declarator);
             var name = p.Name ?? throw new IrUnsupportedException(TypeName(declarator.Content));
-            return new(Tok(name), p.Type, init, name, p.VlaDims);
+            var attrs = ParenAttributes(declarator);
+            if (leading is not null) { attrs.Add(leading); }
+            if (trailing is not null) { attrs.Add(trailing); }
+            var pointer = PointerLayout(declarator);
+            if (addBitField is null) { WarnPackedIgnored(Merge(LayoutOfRuns(attrs), pointer), name); }
+            return new(Tok(name), p.Type, init, name, p.VlaDims, attrs, pointer);
         }
 
-        void Declare(Item it)
+        // `leading` is the attribute run after the list's comma, this declarator's own.
+        void Declare(Item it, Item? leading)
         {
             switch (it.Content)
             {
-                case C.InitDeclarator d: add(Declared(d.Arg0, null)); break;
-                // An Initializer (Arg2) is an expression item or a BraceInit item.
-                case C.InitDeclaratorInit d: add(Declared(d.Arg0, d.Arg2)); break;
+                case C.InitDeclarator d: add(Declared(d.Arg0, null, leading, d.Arg1)); break;
+                // An Initializer (Arg3) is an expression item or a BraceInit item.
+                case C.InitDeclaratorInit d: add(Declared(d.Arg0, d.Arg3, leading, d.Arg1)); break;
                 // An unnamed bit-field `: width` has a null Declarator.
-                case C.BitFieldDeclarator { Arg0: null } bf: BitField("", bf.Arg2, baseType, bf.Arg1); break;
+                case C.BitFieldDeclarator { Arg0: null } bf:
+                    BitField("", bf.Arg2, baseType, bf.Arg1, bf.Arg3 is { } unnamed ? [unnamed] : null);
+                    break;
                 case C.BitFieldDeclarator { Arg0: { } declarator } bf:
                 {
-                    var d = Declared(declarator, null);
-                    BitField(d.Name, bf.Arg2, d.Type, d.At);
+                    var d = Declared(declarator, null, leading, bf.Arg3);
+                    BitField(d.Name, bf.Arg2, d.Type, d.At, d.Attrs);
                     break;
                 }
                 default: throw new IrUnsupportedException(TypeName(it.Content));
@@ -311,9 +368,9 @@ internal sealed partial class IrBuilder
         {
             switch (it.Content)
             {
-                case C.InitDeclaratorListCons c: Walk(c.Arg0); Declare(c.Arg2); break;
-                case C.InitDeclaratorListOne o: Declare(o.Arg0); break;
-                default: Declare(it); break;
+                case C.InitDeclaratorListCons c: Walk(c.Arg0); Declare(c.Arg3, c.Arg2); break;
+                case C.InitDeclaratorListOne o: Declare(o.Arg0, null); break;
+                default: Declare(it, null); break;
             }
         }
         Walk(listItem);
@@ -324,7 +381,7 @@ internal sealed partial class IrBuilder
     /// deduplicated as a header-defined variable is).</summary>
     private static bool DeclaresFunction(Item listItem) => listItem.Content switch
     {
-        C.InitDeclaratorListCons c => DeclaresFunction(c.Arg0) || DeclaresFunction(c.Arg2),
+        C.InitDeclaratorListCons c => DeclaresFunction(c.Arg0) || DeclaresFunction(c.Arg3),
         C.InitDeclaratorListOne o => DeclaresFunction(o.Arg0),
         C.InitDeclarator d => IsFunctionDeclarator(d.Arg0),
         C.InitDeclaratorInit d => IsFunctionDeclarator(d.Arg0),
@@ -344,6 +401,9 @@ internal sealed partial class IrBuilder
         // one file, so the system-header band check is reliable.
         var sym = DeclareFunc(sig, fromSystemHeader: d.At.Position.Line >= SrcPos.SyntheticLineBase);
         ApplyFnMarkers(sym);
+        ApplyGnuAttrs(sym, d.Attrs);
+        // gcc also takes `constructor` from a prototype after the definition.
+        if (_fnDefSites.ContainsKey(sig.Name)) { RegisterConstructor(sym, ps.Count, sig.Name, SrcPos.From(d.At)); }
         // Import-mode candidate tracking: a prototype not (yet) defined in any TU is a
         // potential native `-l` import; a later definition retracts it (BuildFuncDef).
         if (!_fnDefSites.ContainsKey(sig.Name)) { _protoOnlyFuncs[sig.Name] = sym; }
@@ -355,8 +415,7 @@ internal sealed partial class IrBuilder
     /// yet). Nothing is emitted.</summary>
     private void BuildBlockExternDecls(Item typeItem, Item listItem, bool forInit)
     {
-        _sawNoreturnSpec = false;
-        _sawInlineSpec = false;
+        _specAttrs = default;
         WalkDeclList(typeItem, listItem, d =>
         {
             if (d.Type is CType.Func { IsFunctionType: true } fnType)
@@ -582,20 +641,21 @@ internal sealed partial class IrBuilder
         var hint = TakeAnonTagHint();
         var synthetic = typeItem.Position.Line >= SrcPos.SyntheticLineBase;
         var pack = PackOfDefinition(typeItem);
+        var layout = TagLayout(typeItem);
         CType type;
         if (tag is not null)
         {
-            BuildStructDef(tag, members, null, isUnion, synthetic, pack);
+            BuildStructDef(tag, members, null, isUnion, synthetic, pack, layout);
             type = new CType.Named(tag);
         }
         else if (hint is { } alias)
         {
-            BuildStructDef(null, members, alias, isUnion, synthetic, pack);
+            BuildStructDef(null, members, alias, isUnion, synthetic, pack, layout);
             type = new CType.Named(alias);
         }
         else
         {
-            type = ResolveAnonAggregate(members, isUnion, pack);
+            type = ResolveAnonAggregate(members, isUnion, pack, layout);
         }
         _tagDefs[typeItem] = type;
         return type;
@@ -618,7 +678,9 @@ internal sealed partial class IrBuilder
     {
         if (_tagDefs.TryGetValue(typeItem, out var done)) { return done; }
         var hint = TakeAnonTagHint();
-        var type = RegisterEnum(tag, baseType, list, tag is null ? hint : null);
+        var layout = TagLayout(typeItem);
+        if (layout.Align > 0) { WarnLayout(typeItem, "'aligned' attribute on an enum is ignored"); }
+        var type = RegisterEnum(tag, baseType, list, tag is null ? hint : null, layout.Packed);
         _tagDefs[typeItem] = type;
         return type;
     }
@@ -629,7 +691,7 @@ internal sealed partial class IrBuilder
     private static bool DeclaresTag(Item typeItem) => typeItem.Content switch
     {
         C.TypeStruct or C.TypeUnion or C.TypeEnum
-            or C.TypeStructDef { Arg1: not null } or C.TypeUnionDef { Arg1: not null }
+            or C.TypeStructDef { Arg2: not null } or C.TypeUnionDef { Arg2: not null }
             or C.EnumSpecifier => true,
         C.TypeDeclSpec q => DeclaresTag(q.Arg1),
         C.TypeDeclSpecPost q => DeclaresTag(q.Arg0),
@@ -647,12 +709,16 @@ internal sealed partial class IrBuilder
     {
         CheckDeclSpecs(typeItem);
         ResolveType(typeItem);
+        // Attributes before the keyword belong to the declared objects, and there are none.
+        var specs = Merge(SpecifierLayout(typeItem), _pendingLayout);
+        WarnPackedIgnored(specs, typeItem);
+        if (specs.Align > 0) { WarnLayout(typeItem, "'aligned' attribute ignored"); }
         var core = typeItem;
         while (core.Content is C.TypeDeclSpec or C.TypeDeclSpecPost)
         {
             core = core.Content switch { C.TypeDeclSpec pre => pre.Arg1, C.TypeDeclSpecPost post => post.Arg0, _ => core };
         }
-        if (core.Content is C.TypeStructDef { Arg1: null } or C.TypeUnionDef { Arg1: null })
+        if (core.Content is C.TypeStructDef { Arg2: null } or C.TypeUnionDef { Arg2: null })
         {
             Diagnostics.Add(new Diagnostic(Severity.Warning, "unnamed struct/union that defines no instances", SrcPos.From(typeItem), _file));
             return;
@@ -684,16 +750,54 @@ internal sealed partial class IrBuilder
         switch (typeItem.Content)
         {
             // An untagged definition (a null tag) is a C11 anonymous member.
-            case C.TypeStructDef { Arg1: null } a:
+            case C.TypeStructDef { Arg2: null } a:
                 Gate(2011, "anonymous struct/union member", member);
-                AddAnonMember(a.Arg3, owner, fields, isUnion: false, PackedTagKeyword.Of(a.Arg0));
+                AddAnonMember(a.Arg4, owner, fields, isUnion: false, PackedTagKeyword.Of(a.Arg0), TagLayout(typeItem), default, TypeQual.None);
                 return;
-            case C.TypeUnionDef { Arg1: null } a:
+            case C.TypeUnionDef { Arg2: null } a:
                 Gate(2011, "anonymous struct/union member", member);
-                AddAnonMember(a.Arg3, owner, fields, isUnion: true, PackedTagKeyword.Of(a.Arg0));
+                AddAnonMember(a.Arg4, owner, fields, isUnion: true, PackedTagKeyword.Of(a.Arg0), TagLayout(typeItem), default, TypeQual.None);
                 return;
         }
+        // Specifiers around an anonymous aggregate are its member's.
+        var core = typeItem;
+        var quals = TypeQual.None;
+        for (var peeling = true; peeling; )
+        {
+            switch (core.Content)
+            {
+                case C.TypeDeclSpec t: core = t.Arg1; break;
+                case C.TypeDeclSpecPost t: core = t.Arg0; break;
+                case C.TypeAlignasType t: core = t.Arg4; break;
+                case C.TypeAlignasExpr t: core = t.Arg4; break;
+                case C.TypeConstPre t: core = t.Arg1; quals |= TypeQual.Const; break;
+                case C.TypeConstPost t: core = t.Arg0; quals |= TypeQual.Const; break;
+                case C.TypeVolatile t: core = t.Arg1; quals |= TypeQual.Volatile; break;
+                case C.TypeVolatilePost t: core = t.Arg0; quals |= TypeQual.Volatile; break;
+                default: peeling = false; break;
+            }
+        }
+        // By reference: two Items of one grammar symbol compare equal.
+        if (!ReferenceEquals(core, typeItem) && core.Content is C.TypeStructDef { Arg2: null } or C.TypeUnionDef { Arg2: null })
+        {
+            Gate(2011, "anonymous struct/union member", member);
+            ResolveAlignas(typeItem);
+            var (list, isUnion, keyword) = core.Content is C.TypeStructDef s
+                ? (s.Arg4, false, s.Arg0)
+                : (((C.TypeUnionDef)core.Content).Arg4, true, ((C.TypeUnionDef)core.Content).Arg0);
+            // As in gcc, `_Alignas` aligns the member, and a GNU attribute among its specifiers
+            // does nothing (one after the `}` is the aggregate's own).
+            var own = SpecifierLayout(typeItem, gnu: false);
+            var asked = SpecifierLayout(typeItem);
+            WarnPackedIgnored(asked, typeItem);
+            if (asked.Align > own.Align) { WarnLayout(typeItem, "'aligned' attribute ignored"); }
+            AddAnonMember(list, owner, fields, isUnion, PackedTagKeyword.Of(keyword), TagLayout(core), own, quals);
+            return;
+        }
         ResolveType(typeItem);
+        var ignored = SpecifierLayout(typeItem);
+        WarnPackedIgnored(ignored, typeItem);
+        if (ignored.Align > 0) { WarnLayout(typeItem, "'aligned' attribute ignored"); }
         if (!DeclaresTag(typeItem))
         {
             Diagnostics.Add(new Diagnostic(Severity.Warning, "declaration does not declare anything", SrcPos.From(typeItem), _file));
@@ -713,6 +817,11 @@ internal sealed partial class IrBuilder
                 if (forInit) { ForInitNonVariable(d); }
                 if (d.Init is not null) { throw new IrUnsupportedException($"typedef '{d.Name}' is initialized"); }
                 if (d.VlaDims is not null) { throw new IrUnsupportedException($"typedef '{d.Name}': a variably modified typedef is not supported"); }
+                var aligned = Merge(Merge(_pendingLayout, SpecifierLayout(typeItem)), Merge(LayoutOfRuns(d.Attrs), d.PointerLayout)).Align;
+                if (aligned > AlignOfConst(d.Type))
+                {
+                    WarnLayout(d.At, $"'aligned' attribute on typedef '{d.Name}' ignored: a typedef with a stricter alignment than its type is not supported");
+                }
                 DeclareTypedef(d.Name, d.Type);
             });
         }

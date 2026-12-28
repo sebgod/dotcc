@@ -5863,7 +5863,7 @@ internal sealed partial class WatBackend
     private int WasmSizeOf(CType t) => t.Unqualified switch
     {
         CType.Pointer or CType.Func => 8,
-        CType.Named { Name: var opaque } when RuntimeObjectBytes.TryGetValue(opaque, out var bytes) => bytes,
+        CType.Named { Name: var opaque } when RuntimeObjects.TryGetValue(opaque, out var runtime) => runtime.Size,
         CType.ComplexType => 16,
         CType.Array a => (a.Slots ?? 0) * WasmSizeOf(a.Element),
         CType.Named => checked((int)(Unit.SizeOfConst(t) ?? 0)),
@@ -5878,7 +5878,7 @@ internal sealed partial class WatBackend
     private int SlotAlign(CType t)
     {
         var u = t.Unqualified is CType.Array a ? a.FlatElement.Unqualified : t.Unqualified;
-        var align = u is CType.Named { Name: var opaque } && RuntimeObjectBytes.ContainsKey(opaque) || u is CType.ComplexType
+        var align = u is CType.Named { Name: var opaque } && RuntimeObjects.ContainsKey(opaque) || u is CType.ComplexType
             ? 8
             : u is CType.Named ? Unit.AlignOfConst(u) : WasmSizeOf(u);
         return Math.Min(8, Math.Max(1, align));
@@ -5907,15 +5907,16 @@ internal sealed partial class WatBackend
     /// <c>va_list</c> and <c>jmp_buf</c> above, and <c>&lt;threads.h&gt;</c>'s, whose insides
     /// the libc's <c>threads_impl.h</c> defines (a thread or a key is a pointer's or an int's
     /// eight bytes, a mutex or a condition four ints).</summary>
-    private static readonly Dictionary<string, int> RuntimeObjectBytes = new(StringComparer.Ordinal)
-    {
-        [VaListName] = 8,
-        [JmpBufName] = 8,
-        ["thrd_t"] = 8,
-        ["tss_t"] = 8,
-        ["mtx_t"] = 16,
-        ["cnd_t"] = 16,
-    };
+    internal static readonly IReadOnlyDictionary<string, (int Size, int Align)> RuntimeObjects =
+        new Dictionary<string, (int Size, int Align)>(StringComparer.Ordinal)
+        {
+            [VaListName] = (8, 8),
+            [JmpBufName] = (8, 8),
+            ["thrd_t"] = (8, 8),
+            ["tss_t"] = (8, 8),
+            ["mtx_t"] = (16, 8),
+            ["cnd_t"] = (16, 8),
+        };
 
     /// <summary>True when an expression of type <paramref name="t"/> evaluates to an
     /// address rather than a loaded value: an array (it decays) or an aggregate.</summary>
