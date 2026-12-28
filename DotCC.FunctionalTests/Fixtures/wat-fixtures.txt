@@ -176,6 +176,7 @@ malloc-stack-promote
 malloc-stackalloc
 math-basic
 math-float-args
+math-fmin-fmax-nan
 multi-decl
 multi-declarator
 multi-tu-struct

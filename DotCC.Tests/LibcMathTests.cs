@@ -156,6 +156,39 @@ public sealed class LibcMathTests
     [Fact]
     public void fmax_double_picks_larger() => fmax(3.0, 5.0).ShouldBe(5.0);
 
+    /// <summary>C99 F.10.9.2: a NaN argument is missing data, so the other argument is the result.</summary>
+    [Theory]
+    [InlineData(double.NaN, 1.0, 1.0, 1.0)]
+    [InlineData(2.0, double.NaN, 2.0, 2.0)]
+    [InlineData(double.NaN, double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity)]
+    [InlineData(double.PositiveInfinity, double.NaN, double.PositiveInfinity, double.PositiveInfinity)]
+    [InlineData(double.NaN, double.NegativeInfinity, double.NegativeInfinity, double.NegativeInfinity)]
+    [InlineData(double.NegativeInfinity, double.NaN, double.NegativeInfinity, double.NegativeInfinity)]
+    [InlineData(double.NaN, double.NaN, double.NaN, double.NaN)]
+    public void fmin_and_fmax_treat_nan_as_missing(double x, double y, double min, double max)
+    {
+        fmin(x, y).ShouldBe(min);
+        fmax(x, y).ShouldBe(max);
+        fminl(x, y).ShouldBe(min);
+        fmaxl(x, y).ShouldBe(max);
+        fminf((float)x, (float)y).ShouldBe((float)min);
+        fmaxf((float)x, (float)y).ShouldBe((float)max);
+    }
+
+    /// <summary>-0.0 equals 0.0, so only the sign bit tells which one came back.</summary>
+    [Theory]
+    [InlineData(-0.0, 0.0)]
+    [InlineData(0.0, -0.0)]
+    public void fmin_and_fmax_order_signed_zeros(double x, double y)
+    {
+        double.IsNegative(fmin(x, y)).ShouldBeTrue();
+        double.IsNegative(fmax(x, y)).ShouldBeFalse();
+        double.IsNegative(fminl(x, y)).ShouldBeTrue();
+        double.IsNegative(fmaxl(x, y)).ShouldBeFalse();
+        float.IsNegative(fminf((float)x, (float)y)).ShouldBeTrue();
+        float.IsNegative(fmaxf((float)x, (float)y)).ShouldBeFalse();
+    }
+
     // -----------------------------------------------------------------
     // Classification
     // -----------------------------------------------------------------
