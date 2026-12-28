@@ -321,19 +321,23 @@ public static unsafe partial class Libc
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float fmodf(float x, float y) => (float)fmod((double)x, (double)y);
 
-    /// <summary><c>fmin(x, y)</c> (C99): minimum, IEEE-754-aware (treats NaN as "missing").</summary>
+    /// <summary><c>fmin(x, y)</c> (C99): the smaller argument. A NaN argument is missing data and the
+    /// other one is returned (F.10.9.2); the result is NaN only when both are.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double fmin(double x, double y) => Math.Min(x, y);
-    /// <summary><c>fminf(x, y)</c>: single-precision <see cref="fmin(double, double)"/>.</summary>
+    public static double fmin(double x, double y) => double.MinNumber(x, y);
+    /// <summary><c>fminf(x, y)</c>: single-precision <see cref="fmin(double, double)"/>. A NaN argument is
+    /// missing and the other one is returned (F.10.9.2).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float fminf(float x, float y) => MathF.Min(x, y);
+    public static float fminf(float x, float y) => float.MinNumber(x, y);
 
-    /// <summary><c>fmax(x, y)</c> (C99): maximum, IEEE-754-aware.</summary>
+    /// <summary><c>fmax(x, y)</c> (C99): the larger argument. A NaN argument is missing data and the
+    /// other one is returned (F.10.9.2); the result is NaN only when both are.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static double fmax(double x, double y) => Math.Max(x, y);
-    /// <summary><c>fmaxf(x, y)</c>: single-precision <see cref="fmax(double, double)"/>.</summary>
+    public static double fmax(double x, double y) => double.MaxNumber(x, y);
+    /// <summary><c>fmaxf(x, y)</c>: single-precision <see cref="fmax(double, double)"/>. A NaN argument is
+    /// missing and the other one is returned (F.10.9.2).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static float fmaxf(float x, float y) => MathF.Max(x, y);
+    public static float fmaxf(float x, float y) => float.MaxNumber(x, y);
 
     // -----------------------------------------------------------------
     // IEEE-754 classification: isnan / isinf / isfinite

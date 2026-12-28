@@ -1,0 +1,10 @@
+1.0 2.0
+fmin  3.0 3.0
+fmax  3.0 3.0
+fminf 4.0 4.0
+fmaxf 4.0 4.0
+fmin  inf  inf inf
+fmax  inf  inf inf
+fminf inf  inf inf
+fmaxf inf  inf inf
+both 1 1 1 1
