@@ -147,4 +147,60 @@ public sealed class ZigNestedContainerTests
             """));
         ex.Message.ShouldContain("Mode");
     }
+
+    private const string VarPaths = """
+        const C = struct { const Inner = struct { var s: u8 = 4; }; const I = Inner; };
+        fn G(comptime T: type) type { return struct { const Inner = struct { var s: T = 4; }; }; }
+
+        """;
+
+    [Fact]
+    public void A_container_var_is_written_through_its_path_and_its_alias()
+    {
+        // GH #453: the path and the alias name one global.
+        var cs = EmitZig(VarPaths + """
+            pub fn main() u8 {
+                C.Inner.s += 1;
+                C.I.s += 2;
+                return C.Inner.s;
+            }
+            """);
+        cs.ShouldContain("C__Inner_s += (byte)(1)");
+        cs.ShouldContain("C__Inner_s += (byte)(2)");
+    }
+
+    [Fact]
+    public void The_address_of_a_container_var_through_its_path_points_at_the_global()
+    {
+        var cs = EmitZig(VarPaths + """
+            pub fn main() u8 {
+                const p = &C.Inner.s;
+                p.* += 1;
+                return p.*;
+            }
+            """);
+        cs.ShouldContain("Unsafe.AsPointer(ref C__Inner_s)");
+    }
+
+    [Fact]
+    public void Each_instance_of_a_generic_has_its_own_nested_var()
+    {
+        var cs = EmitZig(VarPaths + """
+            pub fn main() u8 {
+                G(u8).Inner.s += 1;
+                G(u16).Inner.s += 3;
+                return G(u8).Inner.s;
+            }
+            """);
+        cs.ShouldContain("G__u8__Inner_s += (byte)(1)");
+        cs.ShouldContain("G__u16__Inner_s += (ushort)(3)");
+    }
+
+    [Fact]
+    public void A_name_the_container_does_not_declare_is_still_refused()
+    {
+        Should.Throw<CompileException>(() => EmitZig(VarPaths + """
+            pub fn main() u8 { return C.Inner.nope; }
+            """));
+    }
 }

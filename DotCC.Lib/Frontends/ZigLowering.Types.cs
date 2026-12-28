@@ -500,6 +500,10 @@ internal sealed partial class ZigLowering
         || (_deferredTypeCalls.ContainsKey(name) && TryDeferredTypeAlias(name, out _))
         || _containerTypes.ContainsKey(name)
         || ResolveSelfAlias(name) is not null
+        // A sibling named by its plain name inside a container: a nested container or a type const of it, so
+        // `const I = Inner;` is a type alias (GH #453).
+        || ResolveNestedType(name) is not null
+        || ResolveContainerTypeConst(name) is not null
         || _errorSets.ContainsKey(name)
         || name == "anyerror"
         || TryLowerPrim(name, out _);

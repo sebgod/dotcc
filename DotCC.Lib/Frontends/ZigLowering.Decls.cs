@@ -1813,6 +1813,17 @@ internal sealed partial class ZigLowering
             : null;
     }
 
+    /// <summary>The <c>var</c> <paramref name="name"/> of <paramref name="container"/> as an lvalue
+    /// <see cref="VarRef"/>, lowered by the module that declares the container (a lazy module or a generic's instance
+    /// lowers it on this first use, <see cref="EnsureContainerVar"/>), or null when it declares no such var.</summary>
+    private CExpr? TryLowerContainerVarAnywhere(string container, string name)
+    {
+        var owner = _moduleGraph?.OwnerOfContainer(container) ?? this;
+        return owner.EnsureContainerVar(container, name) is { } sym
+            ? new VarRef(sym) { Type = sym.Type, IsLValue = true }
+            : null;
+    }
+
     /// <summary>Lower a decl-literal VALUE <c>.name</c> at a sink of container type
     /// <paramref name="container"/> — the container's <c>const name</c>, re-lowered like a
     /// <c>Container.name</c> read (<see cref="LowerContainerConst"/>). A container another module declares
