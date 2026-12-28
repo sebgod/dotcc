@@ -1395,20 +1395,10 @@ internal sealed partial class ZigLowering
     /// the backend hoists it to a block-local pointer temp when used outside an initializer). Each
     /// element lowers at the array's element type as its sink (so a nested `.{…}` / `.member`
     /// resolves). A fixed extent must match the element count; an inferred `[_]T` (Count null) takes
-    /// the element count. An empty literal is a zero-length array (<c>&amp;[0]u8{}</c>, std.mem.join's empty result, or
-    /// <c>[_]T{}</c>); at a non-zero extent it is rejected, since a zeroed array uses `undefined`.</summary>
+    /// the element count, which is zero for <c>[_]T{}</c>.</summary>
     private CExpr BuildArrayInit(IReadOnlyList<Item> posItems, CType.Array arr)
     {
-        if (posItems.Count == 0 && arr.Count is not (null or 0))
-        {
-            throw new IrUnsupportedException(
-                "zig empty array literal is not supported — initialize a `[N]T` with `undefined` for a zeroed array");
-        }
-        if (arr.Count is { } n && posItems.Count != n)
-        {
-            throw new IrUnsupportedException(
-                $"zig array literal has {posItems.Count} element(s) but the target array `[{n}]…` expects {n}");
-        }
+        if (arr.Count is { } n && posItems.Count != n) { throw new CompileException($"zig: expected {n} array elements; found {posItems.Count}"); }
         var elems = LowerArrayElems(posItems, arr.Element);
         var arrType = arr.Count is null ? new CType.Array(arr.Element, posItems.Count) : arr;
         // A multi-dimensional literal (`.{ .{ 1, 2, 3 }, .{ 4, 5, 6 } }` at a `[2][3]u8`, task #152) is one flat run of the
@@ -1942,8 +1932,9 @@ internal sealed partial class ZigLowering
                     : LowerCatchExpr(expr, sink);
                 return AtSink(chosen);
             }
-            // A parenthesized value passes an error-union place inward, and a choice among values any place.
-            case Zig.Grouped g when unionPlace is not null && !IsValueControlFlowStmt(g.Arg1) || sink is not null && IsChoice(g.Arg1):
+            // A parenthesized value passes an error-union place inward, and a choice among values or a form without a type of its
+            // own any place.
+            case Zig.Grouped g when unionPlace is not null && !IsValueControlFlowStmt(g.Arg1) || sink is not null && (IsChoice(g.Arg1) || TakesTypeFromPlace(g.Arg1)):
                 return IsLabeledValue(g.Arg1) || IsValueControlFlowStmt(g.Arg1) ? HoistChoice(g.Arg1, sink) : LowerExprSink(g.Arg1, sink);
             // A lazy module's UNTYPED top-level const read at a sink (`alignment: Alignment = default_alignment`
             // with `const default_alignment = .right;`): the reader's type is the const's.
@@ -2055,24 +2046,22 @@ internal sealed partial class ZigLowering
                 return fold;
             }
             // The address of a literal is that of a constant: `&.{ 1, 2 }` is no `[]u8`, and `&.{ .x = 1 }` no `*S`.
-            case Zig.PreAddrOf { Arg1.Content: Zig.AnonStructInit { Arg2: var written } } when AddressedLiteral(sink, Flatten(written).Count) is { } literalAddress
-                                                                                           && !Coerces(literalAddress, sink!):
+            case Zig.PreAddrOf { Arg1: var literal } when PartsOfLiteral(literal) is { Count: var written } && AddressedLiteral(sink, written) is { } literalAddress
+                                                          && !Coerces(literalAddress, sink!):
                 throw Mismatch(sink!, literalAddress);
             // `&.{ … }` at a `?[]const T` / `![]const T` / `?*const S` sink: result-located through the wrapper, as zig does.
             case Zig.PreAddrOf { Arg1.Content: Zig.AnonStructInit or Zig.AnonStructInitEmpty }
                 when sink?.Unqualified is CType.Optional { Inner: var optionalTarget } && optionalTarget.Unqualified is CType.Slice or CType.Pointer:
                 return LowerExprSink(expr, optionalTarget);
             // `&.{ 1, 2, 3 }` at a `*const [3]u8` sink: the array literal, which renders as the pointer to its elements.
-            case Zig.PreAddrOf arrayAddr when arrayAddr.Arg1.Content is Zig.AnonStructInit
+            case Zig.PreAddrOf arrayAddr when PartsOfLiteral(arrayAddr.Arg1) is not null
                                            && sink?.Unqualified is CType.Pointer { Pointee.Unqualified: CType.Array pointedArray }:
                 return InStaticStorage(LowerExprSink(arrayAddr.Arg1, pointedArray)) with { Type = sink };
             // `&.{}` / `&[_]T{}` at a slice sink is the EMPTY slice (array_list's `pub const empty: Self =
-            // .{ .items = &.{}, .capacity = 0 }`, AlignedManaged's `.items = &[_]T{}`): the address of a
-            // zero-length array, a null pointer with length 0.
+            // .{ .items = &.{}, .capacity = 0 }`, AlignedManaged's `.items = &[_]T{}`).
             case Zig.PreAddrOf emptyAddr when sink?.Unqualified is CType.Slice emptySlice && IsEmptyArrayLiteral(emptyAddr.Arg1):
-                return new SliceNew(new NullPtr { Type = new CType.Pointer(emptySlice.Element.Unqualified) },
-                    new LitInt("0", 0) { Type = CType.ULong }, emptySlice.Element.Unqualified, emptySlice.Element.IsConst)
-                { Type = emptySlice };
+                if (emptyAddr.Arg1.Content is Zig.TypedStructInit) { RejectOtherType(LowerExpr(expr), sink, expr); }
+                return EmptySlice(emptySlice);
             // `&.{}` at a pointer to many leads to nothing, or to the sentinel. The type does not say which that is, so it is taken
             // for the usual one, a zero or a null.
             case Zig.PreAddrOf emptyMany when sink?.Unqualified is CType.Pointer { Pointee: { Unqualified: not (CType.Array or CType.VoidType) } nothing }
@@ -2085,7 +2074,7 @@ internal sealed partial class ZigLowering
                 return CoerceToSlice(InStaticStorage(LowerExprSink(listAddr.Arg1, new CType.Array(listSlice.Element, null))), listSlice);
             // `&.{ … }` at a `*const S` sink (std.Io.Writer.fixed's `.vtable = &.{ .drain = fixedDrain, … }`):
             // the literal is result-located at `S`, and a comptime-known one lives in static storage.
-            case Zig.PreAddrOf pa when pa.Arg1.Content is Zig.AnonStructInit
+            case Zig.PreAddrOf pa when PartsOfLiteral(pa.Arg1) is not null
                                     && sink?.Unqualified is CType.Pointer { Pointee: var pointee }
                                     && pointee.Unqualified is CType.Named:
                 return LowerAddressOfStructLiteral(pa.Arg1, pointee);
@@ -2100,6 +2089,25 @@ internal sealed partial class ZigLowering
             : unionPlace is not null ? CoerceToUnionPlace(lowered, unionPlace, expr) : CoerceValueAtSink(lowered, sink, expr);
     }
 
+    /// <summary>The parts of a literal without a type of its own, <c>.{ … }</c>: none for <c>.{}</c>. Null for any other
+    /// expression.</summary>
+    private static IReadOnlyList<Item>? PartsOfLiteral(Item item) => item.Content switch
+    {
+        Zig.AnonStructInit literal => Flatten(literal.Arg2),
+        Zig.AnonStructInitEmpty => [],
+        _ => null,
+    };
+
+    /// <summary>The empty slice of type <paramref name="type"/>, the address of an array without elements: a null pointer with
+    /// length 0. One that ends in a sentinel leads to that.</summary>
+    private CExpr EmptySlice(CType.Slice type)
+    {
+        var element = type.Element.Unqualified;
+        var nothing = new CType.Array(element, 0) { Sentinel = type.Sentinel };
+        var start = type.Sentinel is null ? new NullPtr { Type = new CType.Pointer(element) } : InStaticStorage(new StackArray(element, Terminated(nothing, [])) { Type = nothing });
+        return new SliceNew(start, new LitInt("0", 0) { Type = CType.ULong }, element, type.Element.IsConst) { Type = type };
+    }
+
     /// <summary>The type of <c>&amp;.{ … }</c> with <paramref name="count"/> parts at a place of type <paramref name="sink"/>, which gives
     /// the literal its type: a pointer to a constant array or to a constant. Null at any other place, and at a pointer to many,
     /// whose type does not say whether a sentinel has to follow the elements.</summary>
@@ -2107,7 +2115,7 @@ internal sealed partial class ZigLowering
     {
         CType.Slice s => new CType.Pointer(new CType.Array(s.Element.Unqualified, count) { Sentinel = s.Sentinel }.WithQuals(TypeQual.Const)),
         CType.Pointer { Pointee: var pointee } when pointee.Unqualified is CType.Array or CType.Named or CType.Tuple => new CType.Pointer(pointee.WithQuals(TypeQual.Const)),
-        CType.Pointer { Pointee.Unqualified: not CType.VoidType } => throw new IrUnsupportedException(
+        CType.Pointer { Pointee.Unqualified: not CType.VoidType } when count > 0 => throw new IrUnsupportedException(
             "zig: `&.{ … }` at the place of a pointer to many is not supported yet; write `&[_]T{ … }`, or `&[_:s]T{ … }` with the sentinel"),
         _ => null,
     };
@@ -2370,6 +2378,7 @@ internal sealed partial class ZigLowering
         // count comes from the array type. (A bare `*[N]T` pointer VALUE that isn't a literal `&arr`
         // is rarer; it falls through to the array check below and reports a clear coercion error.)
         if (PointedArray(value) is ({ } arr, _)) { value = arr; }
+        if (IsEmptyLiteralAddress(value.Type)) { return EmptySlice(sliceType); }
         // `&copy` of a slice's array copy (see the `.*` lowering): the slice itself.
         if (value is Unary { Op: UnOp.AddrOf, Operand: { Type: var copyType } copy }
             && copyType.Unqualified is CType.Slice copySlice

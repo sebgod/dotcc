@@ -157,9 +157,18 @@ internal sealed partial class ZigLowering
     /// <summary>A value that no type is wanted of, but that meets others, which have the type <paramref name="hint"/> so far. It
     /// does not have to fit that type, so it is lowered on its own, unless it is of a form that has no type of its own
     /// (<see cref="TakesTypeFromPlace"/>). A pointer to an array is no hint: the value would take on a length or a sentinel that
-    /// it does not have.</summary>
+    /// it does not have. Nor does the address of a literal need one, which is that of a tuple.</summary>
     private CExpr LowerBeside(CType? hint, Item item)
-        => hint is not null && !HoldsArrayPointer(hint) && TakesTypeFromPlace(item) ? LowerExprSink(item, hint) : LowerExpr(item);
+        => hint is not null && !HoldsArrayPointer(hint) && TakesTypeFromPlace(item) && !IsLiteralAddress(item) ? LowerExprSink(item, hint) : LowerExpr(item);
+
+    /// <summary>Whether an expression is <c>&amp;.{ … }</c>.</summary>
+    private static bool IsLiteralAddress(Item item) => item.Content switch
+    {
+        Zig.Grouped g => IsLiteralAddress(g.Arg1),
+        Zig.PreComptime c => IsLiteralAddress(c.Arg1),
+        Zig.PreAddrOf p => PartsOfLiteral(p.Arg1) is not null,
+        _ => false,
+    };
 
     /// <summary>Whether an expression has no type of its own, and takes the one of the place it stands at.</summary>
     private bool TakesTypeFromPlace(Item item) => item.Content switch
@@ -342,15 +351,17 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>The type two values meet at that are neither both numbers nor optional: the one of them that the other converts
-    /// to. Pointers to arrays meet as <see cref="PeerOfArrayPointers"/> says, slices as <see cref="PeerSentinel"/> does, and tuples
-    /// element by element. Two that do not meet leave the <paramref name="left"/> one, which <see cref="RejectOtherPeers"/>
-    /// refuses.</summary>
+    /// to. Pointers to arrays meet as <see cref="PeerOfArrayPointers"/> says, slices as <see cref="PeerSentinel"/> does,
+    /// and tuples element by element. A <c>&amp;.{}</c> meets what leads to elements at a slice of constant ones. Two that do not meet leave the
+    /// <paramref name="left"/> one, which <see cref="RejectOtherPeers"/> refuses.</summary>
     private CType PeerType(CType left, CType right) => (left.Unqualified, right.Unqualified) switch
     {
         (CType.EnumLiteral a, CType.EnumLiteral b) when a.Name != b.Name => throw new CompileException(
             $"zig: value with comptime-only type '@EnumLiteral()' depends on runtime control flow (`.{a.Name}` or `.{b.Name}`): declare its type"),
         (CType.Enum tag, CType.Named union) when IsTagOf(tag, union) => right,
         (CType.Tuple tuple, CType.Array array) when tuple.Elements.Count == array.Count => right,
+        _ when IsEmptyLiteralAddress(left) && ElementsOf(right) is { } elements => new CType.Slice(elements.WithQuals(TypeQual.Const)),
+        _ when IsEmptyLiteralAddress(right) && ElementsOf(left) is { } elements => new CType.Slice(elements.WithQuals(TypeQual.Const)),
         _ => PeerOfArrayPointers(left, right) ?? PeerOfTuples(left, right)
             ?? (left.Unqualified is not CType.Slice && !Coerces(right, left) && Coerces(left, right) ? right : PeerSentinel(left, right)),
     };
@@ -400,6 +411,9 @@ internal sealed partial class ZigLowering
             _ => null,
         };
     }
+
+    /// <summary>The type of the elements that a slice or a pointer to an array leads to, or null for any other type.</summary>
+    private static CType? ElementsOf(CType type) => (type.Unqualified as CType.Slice ?? SliceOfPointee(type))?.Element;
 
     /// <summary>Whether a type is that of a pointer to an array, as a string literal is, or of a tuple with one.</summary>
     private static bool HoldsArrayPointer(CType? type) => type is not null && (SliceOfPointee(type) is not null

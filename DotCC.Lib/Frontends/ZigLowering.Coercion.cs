@@ -28,9 +28,10 @@ internal sealed partial class ZigLowering
         (CType.Enum tag, CType.Named union) => IsTagOf(tag, union),
         (CType.Pointer p, CType.Pointer q) => PointerCoerces(p.Pointee, q.Pointee),
         (CType.Func, CType.Pointer { Pointee: var opaque }) => opaque.Unqualified is CType.VoidType && opaque.IsConst,
-        // Nothing can be stored through a pointer to an array of no elements, so it may lose its `const`: `""` is a `[]u8`.
-        (CType.Pointer { Pointee: var pointee }, CType.Slice slice) => pointee.Unqualified is CType.Array array
-            && ElementsCoerce(array.Count == 0 ? array.Element : ElementOf(pointee, array), slice.Element) && KeepsSentinel(array.Sentinel, slice.Sentinel),
+        // Nothing can be stored through a pointer to an array of no elements, so it may lose its `const`: `""` is a `[]u8`. It
+        // may not when it keeps its sentinel, which can.
+        (CType.Pointer { Pointee: var pointee }, CType.Slice slice) => IsEmptyLiteralAddress(from) || pointee.Unqualified is CType.Array array
+            && ElementsCoerce(array.Count == 0 && slice.Sentinel is null ? array.Element : ElementOf(pointee, array), slice.Element) && KeepsSentinel(array.Sentinel, slice.Sentinel),
         (CType.Slice slice, CType.Pointer { Pointee: var pointee }) => slice.Sentinel is not null && pointee.Unqualified is not CType.Array
             && ElementsCoerce(slice.Element, pointee),
         // An array whose length is open (`[_]T`) takes that of the value.
@@ -43,18 +44,28 @@ internal sealed partial class ZigLowering
         _ => IsNumber(from) && IsNumber(to) && WidensNumber(from, to),
     };
 
+    /// <summary>Whether a type is the one of <c>&amp;.{}</c> where no place gives it another: a pointer to a tuple without
+    /// elements, which is an empty slice of anything.</summary>
+    private static bool IsEmptyLiteralAddress(CType type) => type.Unqualified is CType.Pointer { Pointee.Unqualified: CType.Tuple { Elements.Count: 0 } };
+
     /// <summary>Whether the enum <paramref name="tag"/> is the tag of the <paramref name="union"/>.</summary>
     private bool IsTagOf(CType.Enum tag, CType.Named union) => _unions.TryGetValue(union.Name, out var info) && info.TagType.Name == tag.Name;
 
-    /// <summary>Whether zig converts a pointer to <paramref name="from"/> into one to <paramref name="to"/>.</summary>
-    private static bool PointerCoerces(CType from, CType to) => (to.IsConst || !from.IsConst) && (from.Unqualified, to.Unqualified) switch
+    /// <summary>Whether zig converts a pointer to <paramref name="from"/> into one to <paramref name="to"/>. It may not lose a
+    /// <c>const</c>, unless it points to an array or a tuple without elements and becomes an <c>*anyopaque</c>.</summary>
+    private static bool PointerCoerces(CType from, CType to)
     {
-        (var pointee, CType.VoidType) => pointee is not (CType.Pointer or CType.Slice),
-        (CType.Array a, CType.Array b) => a.Count == b.Count && ElementsCoerce(ElementOf(from, a), ElementOf(to, b)) && KeepsSentinel(a.Sentinel, b.Sentinel),
-        (CType.Array a, _) => ElementsCoerce(ElementOf(from, a), to),
-        (_, CType.Array { Count: 1 } b) => ElementsCoerce(from, ElementOf(to, b)),
-        _ => ElementsCoerce(from, to),
-    };
+        var holdsNothing = from.Unqualified is CType.Array { Count: 0 } or CType.Tuple { Elements.Count: 0 };
+        if (from.IsConst && !to.IsConst && !(holdsNothing && to.Unqualified is CType.VoidType)) { return false; }
+        return (from.Unqualified, to.Unqualified) switch
+        {
+            (var pointee, CType.VoidType) => pointee is not (CType.Pointer or CType.Slice),
+            (CType.Array a, CType.Array b) => a.Count == b.Count && ElementsCoerce(ElementOf(from, a), ElementOf(to, b)) && KeepsSentinel(a.Sentinel, b.Sentinel),
+            (CType.Array a, _) => ElementsCoerce(ElementOf(from, a), to),
+            (_, CType.Array { Count: 1 } b) => ElementsCoerce(from, ElementOf(to, b)),
+            _ => ElementsCoerce(from, to),
+        };
+    }
 
     /// <summary>The element of an <paramref name="array"/> behind a pointer to <paramref name="pointee"/>: const when the array
     /// is.</summary>
