@@ -1,0 +1,4 @@
+This fixture pushes several bytes back, and pushes one back right after a read. UCRT's `ungetc`
+returns EOF when the read pointer is at the start of a buffer that still holds bytes, which C allows
+(it promises one byte), so MSVC prints other values than glibc and dotcc. The gcc oracle validates
+this fixture instead.

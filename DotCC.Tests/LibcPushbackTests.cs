@@ -291,6 +291,69 @@ public sealed unsafe class LibcPushbackTests
     }
 
     [Fact]
+    public void ungetwc_beside_a_waiting_low_half_is_read_first()
+    {
+        FILE* f = FileOf("😀b");
+        fgetwc(f).ShouldBe(0xD83D);
+        ungetwc('x', f).ShouldBe('x');
+        fgetwc(f).ShouldBe('x');
+        fgetwc(f).ShouldBe(0xDE00);
+        fgetwc(f).ShouldBe('b');
+        fclose(f);
+    }
+
+    [Fact]
+    public void ungetwc_after_a_low_half_was_pushed_is_read_first()
+    {
+        FILE* f = FileOf("😀b");
+        fgetwc(f);
+        fgetwc(f);
+        ungetwc(0xDE00, f).ShouldBe(0xDE00);
+        ungetwc('x', f).ShouldBe('x');
+        fgetwc(f).ShouldBe('x');
+        fgetwc(f).ShouldBe(0xDE00);
+        fgetwc(f).ShouldBe('b');
+        fclose(f);
+    }
+
+    [Fact]
+    public void fgetc_sees_a_low_half_that_was_pushed_as_its_three_bytes()
+    {
+        FILE* f = FileOf("😀b");
+        fgetwc(f);
+        fgetwc(f);
+        ungetwc(0xDE00, f).ShouldBe(0xDE00);
+        ftell(f).ShouldBe(1);
+        fgetc(f).ShouldBe(0xED);
+        fgetc(f).ShouldBe(0xB8);
+        fgetc(f).ShouldBe(0x80);
+        fgetc(f).ShouldBe('b');
+        fclose(f);
+    }
+
+    [Fact]
+    public void ungetc_beside_a_waiting_low_half_is_read_first()
+    {
+        FILE* f = FileOf("😀b");
+        fgetwc(f).ShouldBe(0xD83D);
+        ungetc('x', f).ShouldBe('x');
+        fgetwc(f).ShouldBe('x');
+        fgetwc(f).ShouldBe(0xDE00);
+        fgetwc(f).ShouldBe('b');
+        fclose(f);
+    }
+
+    [Fact]
+    public void a_seek_that_fails_keeps_the_pushed_byte()
+    {
+        FILE* f = FileOf("12 34");
+        ungetc('x', f);
+        fseek(f, 0, SEEK_CUR).ShouldBe(-1);
+        fgetc(f).ShouldBe('x');
+        fclose(f);
+    }
+
+    [Fact]
     public void a_seek_between_the_halves_drops_the_low_one()
     {
         FILE* f = FileOf("😀b");

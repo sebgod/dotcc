@@ -64,7 +64,7 @@ public static unsafe partial class Libc
         public bool Eof;
         public bool Err;
         public int PendingLowSurrogate = -1; // the low half of a surrogate pair whose high half the wide
-                                        // reader has handed out, read before the pushback; -1 = none.
+                                        // reader has handed out, the next wide character; -1 = none.
         public System.Text.Decoder? ConsoleOut; // console output kinds: assembles the
                                         // UTF-8 bytes written, a sequence split
                                         // across writes included. See ConsoleWrite.
@@ -87,6 +87,33 @@ public static unsafe partial class Libc
                 Array.Resize(ref _pushed, Math.Max(PushedCount + bytes.Length, Math.Max(8, _pushed.Length * 2)));
             }
             for (int i = bytes.Length - 1; i >= 0; i--) { _pushed[PushedCount++] = bytes[i]; }
+        }
+
+        /// <summary>Put a surrogate half onto the pushback in its own three-byte form, which the wide
+        /// reader decodes back to the half.</summary>
+        public void PushBackSurrogate(int half) => PushBack(
+            [(byte)(0xE0 | (half >> 12)), (byte)(0x80 | ((half >> 6) & 0x3F)), (byte)(0x80 | (half & 0x3F))]);
+
+        /// <summary>Move a waiting low half into the pushback. The program is about to push something on
+        /// top of it, and what was pushed last is read first.</summary>
+        public void SpillLowSurrogate()
+        {
+            if (PendingLowSurrogate < 0) { return; }
+            PushBackSurrogate(PendingLowSurrogate);
+            PendingLowSurrogate = -1;
+        }
+
+        /// <summary>Take the next pushed byte if it starts the three-byte form of a low surrogate, and
+        /// that whole form with it.</summary>
+        public bool TryTakePushedLowSurrogate(out char low)
+        {
+            low = default;
+            if (PushedCount < 3) { return false; }
+            int b0 = _pushed[PushedCount - 1], b1 = _pushed[PushedCount - 2], b2 = _pushed[PushedCount - 3];
+            if (b0 != 0xED || (b1 & 0xF0) != 0xB0 || (b2 & 0xC0) != 0x80) { return false; }
+            low = (char)(0xD000 | ((b1 & 0x3F) << 6) | (b2 & 0x3F));
+            PushedCount -= 3;
+            return true;
         }
 
         /// <summary>Take the next pushed byte. <see cref="PushedCount"/> must not be zero.</summary>
@@ -354,39 +381,33 @@ public static unsafe partial class Libc
 
     /// <summary>Push one <c>wchar_t</c> back so the next <see cref="ReadWideFrom"/>
     /// returns it (the wide <c>ungetc</c>): its UTF-8 bytes go onto the stream's pushback, so
-    /// <c>fgetc</c> sees them too. A surrogate half goes back to its pair where it can: a high half
-    /// pushed while its low half waits puts the pair's four bytes back, and a low half with nothing
-    /// waiting waits again. A half on its own takes its own three-byte form. Pushing <c>WEOF</c>
-    /// fails. Clears the slot's EOF flag.</summary>
+    /// <c>fgetc</c> sees them too. A high half pushed where its low half is next (waiting, or pushed
+    /// just before) puts the pair's four bytes back. A half on its own takes its own three-byte
+    /// form. Pushing <c>WEOF</c> fails. Clears the slot's EOF flag.</summary>
     internal static int UngetWideTo(FILE* f, int c)
     {
         if (c < 0 || Slot(f) is not { } s) { return -1; }
         char unit = (char)c;
         s.Eof = false;
-        if (char.IsLowSurrogate(unit) && s.PendingLowSurrogate < 0)
+        if (char.IsHighSurrogate(unit))
         {
-            s.PendingLowSurrogate = unit;
+            char low;
+            if (s.PendingLowSurrogate >= 0) { low = (char)s.PendingLowSurrogate; s.PendingLowSurrogate = -1; }
+            else if (!s.TryTakePushedLowSurrogate(out low)) { s.PushBackSurrogate(unit); return unit; }
+            Span<byte> pair = stackalloc byte[4];
+            s.PushBack(pair[..new System.Text.Rune(unit, low).EncodeToUtf8(pair)]);
             return unit;
         }
-        Span<byte> utf8 = stackalloc byte[4];
-        int length;
-        if (char.IsHighSurrogate(unit) && s.PendingLowSurrogate >= 0)
+        s.SpillLowSurrogate();
+        if (System.Text.Rune.TryCreate(unit, out var rune))
         {
-            length = new System.Text.Rune(unit, (char)s.PendingLowSurrogate).EncodeToUtf8(utf8);
-            s.PendingLowSurrogate = -1;
-        }
-        else if (System.Text.Rune.TryCreate(unit, out var rune))
-        {
-            length = rune.EncodeToUtf8(utf8);
+            Span<byte> utf8 = stackalloc byte[4];
+            s.PushBack(utf8[..rune.EncodeToUtf8(utf8)]);
         }
         else
         {
-            utf8[0] = (byte)(0xE0 | (unit >> 12));
-            utf8[1] = (byte)(0x80 | ((unit >> 6) & 0x3F));
-            utf8[2] = (byte)(0x80 | (unit & 0x3F));
-            length = 3;
+            s.PushBackSurrogate(unit);
         }
-        s.PushBack(utf8[..length]);
         return unit;
     }
 
@@ -556,7 +577,8 @@ public static unsafe partial class Libc
     }
 
     /// <summary>POSIX <c>read(fd, buf, count)</c> — byte-level fd read over the
-    /// slot's backing (file stream, or Console.In for fd 0).</summary>
+    /// slot's backing (file stream, or Console.In for fd 0). A socket fd is received from directly, past
+    /// what <c>ungetc</c> pushed on a stream over it: POSIX keeps <c>read</c> apart from stdio.</summary>
     public static long read(int fd, void* buf, ulong count)
     {
         var s = SlotByFd(fd);
@@ -793,6 +815,7 @@ public static unsafe partial class Libc
         var slot = Slot(stream);
         if (slot == null || c == -1) { return -1; }
         byte b = (byte)c;
+        slot.SpillLowSurrogate();
         slot.PushBack(new ReadOnlySpan<byte>(in b));
         slot.Eof = false;
         return b;
