@@ -379,7 +379,7 @@ internal sealed partial class ZigLowering
             string? capName = initExpr.Content is Zig.CatchCapture cc ? Tok(cc.Arg3) : null;
             var unionIt = initExpr.Content switch { Zig.CatchOp co => co.Arg0, Zig.CatchCapture c2 => c2.Arg0, _ => initExpr };
             var fbIt = initExpr.Content switch { Zig.CatchOp co => co.Arg2, Zig.CatchCapture c2 => c2.Arg5, _ => initExpr };
-            var (pre, value) = LowerCatchValue(unionIt, capName, fbIt, UnionPlace(declared));
+            var (pre, value) = LowerCatchValue(unionIt, capName, fbIt, declared);
             // Capture always lowers structurally; a no-capture catch only when it hoisted (i.e. the
             // fallback was side-effecting). A simple no-capture catch (empty pre) falls through.
             if (capName is not null || pre.Count > 0)

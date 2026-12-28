@@ -365,8 +365,9 @@ public sealed record NullPtr : CExpr;
 /// <summary>A Zig <c>a orelse b</c> over a VALUE optional (<c>?T</c> → C# <c>T?</c>):
 /// lowers to C#'s null-coalescing <c>a ?? b</c> — single-evaluation of the left, lazy
 /// right, exactly Zig's <c>orelse</c> semantics. (An optional-POINTER <c>orelse</c> uses
-/// a <see cref="CondExpr"/> instead — C# <c>??</c> doesn't apply to pointer types.) The C
-/// front-end never produces this; it is a Zig-lowering / C#-target construct.</summary>
+/// a <see cref="CondExpr"/> instead — C# <c>??</c> doesn't apply to pointer types.) The whole may be
+/// an optional too, or hold another number or slice than <paramref name="Left"/> does, which is then
+/// converted. The C front-end never produces this; it is a Zig-lowering / C#-target construct.</summary>
 public sealed record NullCoalesce(CExpr Left, CExpr Right) : CExpr;
 
 /// <summary>A Zig <c>return e;</c> in a <c>!T</c> function, lowered to a success error
@@ -393,9 +394,11 @@ public sealed record ZigTry(CExpr Inner) : CExpr;
 
 /// <summary>A Zig <c>u catch fallback</c> — the payload of the error union
 /// <see cref="Union"/> on success, else <see cref="Fallback"/> (no propagation). Lowers to
-/// <c>ErrUnion.Catch(union, fallback)</c>; <see cref="CExpr.Type"/> is the payload type. The
-/// lowering only builds this when <see cref="Fallback"/> is side-effect-free, so the eager
-/// helper matches Zig's lazy semantics. Zig-lowering / C#-target only (Milestone B2).</summary>
+/// <c>ErrUnion.Catch(union, fallback)</c> where <see cref="CExpr.Type"/> is the payload type. The
+/// lowering only builds that when <see cref="Fallback"/> is side-effect-free, so the eager
+/// helper matches Zig's lazy semantics. Where the type is an optional, or another number or slice,
+/// it lowers to <c>ErrUnion.OrNull(union) ?? fallback</c>, which is lazy.
+/// Zig-lowering / C#-target only (Milestone B2).</summary>
 public sealed record ZigCatch(CExpr Union, CExpr Fallback) : CExpr;
 
 /// <summary>A Zig slice value constructed from a <c>{ ptr, len }</c> pair — the result of an

@@ -122,9 +122,9 @@ internal sealed partial class ZigLowering
         }
     }
 
-    /// <summary>Lower <c>a orelse b</c> with a value fallback. <paramref name="place"/> is the type of the place it lands at,
-    /// when that takes an error union (<see cref="UnionPlace"/>): an arm that may be an error, or none, then makes the result
-    /// that type, and otherwise the result is the plain payload, which the caller wraps.</summary>
+    /// <summary>Lower <c>a orelse b</c> with a value fallback. The payload and the fallback are each brought to the type of the
+    /// <paramref name="place"/> that the whole lands at; with none they meet at a type, as the arms of an <c>if</c> do
+    /// (<see cref="TypeOfFallback"/>). The left operand is evaluated once, the fallback only when it is taken.</summary>
     private CExpr LowerOrElse(Zig.OrElse o, CType? place)
     {
         CExpr Fallback() => place is null ? LowerExpr(o.Arg2) : LowerExprSink(o.Arg2, place);
@@ -146,109 +146,67 @@ internal sealed partial class ZigLowering
         {
             return foldedOptional is DefaultLit ? Fallback() : foldedOptional;
         }
-        // `opt orelse error.E` is an ERROR UNION (zig peer-resolves the payload with the error): the payload when
-        // there is one, else the error. Lowered at the payload type instead, the error's flat CODE was the value
-        // (std.fmt.parseFloat's `parseInfOrNan(…) orelse error.InvalidCharacter` returned 10.0 for "abc").
-        if (o.Arg2.Content is Zig.ErrorLit orErr && left.Type.Unqualified is CType.Optional { Inner: var orPayload }
-            && (ErrorUnionSink(place) is not { } declared || SamePayload(orPayload, declared.Payload)))
-        {
-            // An optional ARRAY is a generated value type the runtime helper does not take (GH #482): the union of
-            // its elements when it has them, else the error.
-            if (orPayload.Unqualified is CType.Array)
-            {
-                if (!IsPureReread(left))
-                {
-                    if (_hoist is null || impureBeforeLeft)
-                    {
-                        throw new IrUnsupportedException(
-                            "zig `orelse error.X` on an optional array with a non-trivial left operand not lowered yet (it would be double-evaluated)");
-                    }
-                    left = HoistLowered("orelse", new List<CStmt>(), left, impureBeforeLeft);
-                }
-                var union = new CType.ErrorUnion(orPayload);
-                var some = new Member(left, "Value", false) { Type = orPayload };
-                return new CondExpr(new Member(left, "HasValue", false) { Type = CType.Bool },
-                    new ErrUnionOk(some) { Type = union },
-                    new ErrUnionErr(LowerErrorLit(Tok(orErr.Arg2))) { Type = union }) { Type = union };
-            }
-            var unionType = new CType.ErrorUnion(orPayload);
-            return new Call("ErrUnion.OrError", new List<CExpr> { left, LowerErrorLit(Tok(orErr.Arg2)) }) { Type = unionType };
-        }
-        // A fallback that yields an error makes the whole `orelse` an error union (GH #433): `o orelse E.A`,
-        // `o orelse e`. The literal `error.X` over a value optional is the runtime helper's (above).
-        var errorPayload = left.Type.Unqualified switch
-        {
-            CType.Optional optionalPayload => optionalPayload.Inner,
-            var other => IsNullablePointer(other) ? other : null,
-        };
-        var errorPossible = errorPayload is { Unqualified: not (CType.ErrorUnion or CType.ErrorSetType or CType.Array) };
-        if (place is null && errorPossible && errorPayload is not null && YieldsError(o.Arg2, null))
-        {
-            var (failure, failureHoisted) = LowerArmIsolated(() => LowerExprSink(o.Arg2, new CType.ErrorUnion(errorPayload)));
-            return OrElseErrorUnion(left, impureBeforeLeft, failure.Type.Unqualified as CType.ErrorUnion ?? new CType.ErrorUnion(errorPayload), failure, failureHoisted);
-        }
-        // An optional POINTER or ARRAY lowers to a conditional that reads the left operand twice, so one that is not
-        // a pure reread (`get(1) orelse &fallback`, a call) is bound to a temp first where the statement can hoist it
+        var optional = left.Type.Unqualified as CType.Optional;
+        if (optional is null && !IsNullablePointer(left.Type)) { throw new IrUnsupportedException("zig `orelse` requires an optional left operand"); }
+        var payload = optional?.Inner ?? left.Type;
+        // `opt orelse null` is `opt`.
+        if (o.Arg2.Content is Zig.NullLit && (place is null || UnionPlace(place) is null && (place.Unqualified is CType.Optional || IsNullablePointer(place)))) { return left; }
+        // C#'s `??` reads an optional once. An optional pointer and an optional array are read twice (PresentOr), so one that
+        // is not a pure reread (`get(1) orelse &fallback`, a call) is bound to a temp first where the statement can hoist it
         // (task #193). The fallback is lowered after, so any hoist of its own is sequenced behind the temp.
-        if ((IsNullablePointer(left.Type) || left.Type.Unqualified is CType.Optional { Inner.Unqualified: CType.Array })
-            && !IsPureReread(left) && _hoist is not null && !impureBeforeLeft)
+        var readsOnce = optional is not null && payload.Unqualified is not CType.Array;
+        if (!readsOnce && !IsPureReread(left) && _hoist is not null && !impureBeforeLeft)
         {
             left = HoistLowered("orelse", new List<CStmt>(), left, impureBeforeLeft);
         }
-        // At a place that takes an error union the fallback is lowered at that place, whatever the payload of the left operand
-        // (GH #433): an error, a call that yields one, a `null` that is none at a `?E!T`, or a value the left's payload type
-        // cannot hold brings each side to the place by itself.
-        CExpr? plainFallback = null;
-        if (place is not null && errorPayload is not null)
+        // The fallback runs only when the left is null, so what it hoists stays with it (task #203).
+        var (right, rightHoisted) = LowerArmIsolated(() => LowerFallback(o.Arg2, payload, place));
+        var type = TypeOfFallback(payload, o.Arg2, right, place);
+        // A plain fallback at an error union's place: the payload, which the caller wraps once.
+        if (UnionPlace(type) is { } union && PlainFallback(right, payload, union) is { } plain) { (right, type) = (plain, payload); }
+        if (readsOnce && rightHoisted.Count == 0)
         {
-            var (arm, armHoisted) = LowerArmIsolated(() => LowerExprSink(o.Arg2, place));
-            plainFallback = armHoisted.Count == 0 ? PlainFallback(arm, errorPayload, place) : null;
-            if (plainFallback is null) { return OrElseErrorUnion(left, impureBeforeLeft, place, arm, armHoisted); }
-        }
-        // The fallback is at the payload's result type (`alignment orelse default_alignment`, an enum literal). It
-        // runs only when the left is null, so what it hoists stays with it (task #203).
-        var (right, rightHoisted) = plainFallback is { } plain
-            ? (plain, new List<CStmt>())
-            : LowerArmIsolated(() => left.Type.Unqualified is CType.Optional { Inner: var fallbackSink }
-                ? LowerOrElseFallback(o.Arg2, fallbackSink)
-                : LowerExpr(o.Arg2));
-        if (place is null && errorPossible && errorPayload is not null && right.Type.Unqualified is CType.ErrorUnion or CType.ErrorSetType)
-        {
-            return OrElseErrorUnion(left, impureBeforeLeft, right.Type.Unqualified as CType.ErrorUnion ?? new CType.ErrorUnion(errorPayload), right, rightHoisted);
-        }
-        if (rightHoisted.Count > 0) { return OrElseHoistedFallback(left, impureBeforeLeft, right, rightHoisted); }
-        // An optional ARRAY (task #151) is a generated value type, which C#'s `??` does not apply to: its payload
-        // (the element pointer) when it has one, else the fallback array.
-        if (left.Type.Unqualified is CType.Optional { Inner.Unqualified: CType.Array } optArray)
-        {
-            if (!IsPureReread(left))
+            // `opt orelse error.E` is an ERROR UNION (zig peer-resolves the payload with the error): the payload when
+            // there is one, else the error. Lowered at the payload type instead, the error's flat CODE was the value
+            // (std.fmt.parseFloat's `parseInfOrNan(…) orelse error.InvalidCharacter` returned 10.0 for "abc").
+            if (o.Arg2.Content is Zig.ErrorLit error && type.Unqualified is CType.ErrorUnion { Payload: var success } && SamePayload(payload, success))
             {
-                throw new IrUnsupportedException(
-                    "zig `orelse` on an optional array with a non-trivial left operand not lowered yet (it would be double-evaluated)");
+                return new Call("ErrUnion.OrError", new List<CExpr> { left, LowerErrorLit(Tok(error.Arg2)) }) { Type = type };
             }
-            var hasValue = new Member(left, "HasValue", false) { Type = CType.Bool };
-            return IsOptionalFallback(right)
-                ? new CondExpr(hasValue, left, right) { Type = left.Type }
-                : new CondExpr(hasValue, new Member(left, "Value", false) { Type = optArray.Inner }, right) { Type = optArray.Inner };
+            if (UnionPlace(type) is null && ConvertsInOptional(payload, PayloadOf(type))) { return new NullCoalesce(left, AtPeerType(right, type)) { Type = type }; }
         }
-        if (left.Type.Unqualified is CType.Optional opt)
-        {
-            // zig: an `orelse` whose fallback is itself an optional (`a() orelse b()`) is that optional.
-            return new NullCoalesce(left, right) { Type = PeerSentinel(IsOptionalFallback(right) ? left.Type : opt.Inner, right.Type) };
-        }
-        if (IsNullablePointer(left.Type))
-        {
-            if (!IsPureReread(left))
-            {
-                throw new IrUnsupportedException(
-                    "zig `orelse` on a pointer with a non-trivial left operand not lowered yet (it would be double-evaluated)");
-            }
-            var notNull = new Binary(BinOp.Ne, left, new NullPtr { Type = new CType.Pointer(CType.Void) }) { Type = CType.Int };
-            var peer = PeerOfFallback(left.Type, right);
-            return new CondExpr(notNull, AtPeerType(left, peer), AtPeerType(right, peer)) { Type = peer };
-        }
-        throw new IrUnsupportedException("zig `orelse` requires an optional left operand");
+        return PresentOr(left, impureBeforeLeft, right, rightHoisted, type);
     }
+
+    /// <summary>Whether an optional's payload of type <paramref name="own"/> becomes one of type <paramref name="wanted"/>
+    /// while it is still in the optional: it is one already, or C# converts the one optional into the other, as it does for
+    /// numbers and slices.</summary>
+    private static bool ConvertsInOptional(CType own, CType wanted) => SamePayload(own, wanted)
+        || IsNumber(own) && IsNumber(wanted)
+        || own.Unqualified is CType.Slice from && wanted.Unqualified is CType.Slice to && from.Element.SameLayout(to.Element);
+
+    /// <summary>The value of the optional <paramref name="left"/> when it has one, else <paramref name="right"/>, each at
+    /// <paramref name="type"/>. The left operand is read twice, so it is bound to a temp unless it is a pure reread; the right
+    /// one, with the statements it hoisted, is evaluated only when it is taken. <paramref name="impureBeforeLeft"/> is the
+    /// watermark before the left operand was lowered.</summary>
+    private CExpr PresentOr(CExpr left, bool impureBeforeLeft, CExpr right, List<CStmt> rightHoisted, CType type)
+    {
+        if (!IsPureReread(left)) { left = HoistLowered("orelse", new List<CStmt>(), left, impureBeforeLeft); }
+        var optional = left.Type.Unqualified as CType.Optional;
+        CExpr present = optional is null
+            ? new Binary(BinOp.Ne, left, new NullPtr { Type = NullType }) { Type = CType.Int }
+            : new Member(left, "HasValue", false) { Type = CType.Bool };
+        // An optional that the whole stays is taken as it is.
+        var some = optional is null ? UnwrappedAt(left, type)
+            : type.Unqualified is CType.Optional { Inner: var payload } && SamePayload(optional.Inner, payload) ? left
+            : UnwrappedAt(new Member(left, "Value", false) { Type = optional.Inner }, type);
+        return rightHoisted.Count > 0
+            ? HoistedValueIf(present, impureBeforeLeft, some, new List<CStmt>(), right, rightHoisted, type)
+            : new CondExpr(present, some, AtPeerType(right, type)) { Type = type };
+    }
+
+    /// <summary>The payload that an <c>orelse</c> or a <c>catch</c> takes out of its operand, at the type of the whole.</summary>
+    private CExpr UnwrappedAt(CExpr unwrapped, CType type) => UnionPlace(type) is { } place ? UnwrappedAtUnion(unwrapped, place) : AtPeerType(unwrapped, type);
 
     /// <summary>Lower <c>a catch b</c> or <c>a catch |e| b</c> with a value fallback as an expression, hoisting what has to run
     /// before the enclosing statement. <paramref name="place"/> is as for <see cref="LowerOrElse"/>.</summary>
@@ -265,36 +223,4 @@ internal sealed partial class ZigLowering
         var (pre, value) = LowerCatchValue(caught, capture, fallback, place);
         return pre.Count == 0 && capture is null ? value : HoistLowered(what, pre, value, savedImpure);
     }
-
-    /// <summary><c>a orelse b</c> where <c>b</c> yields an error (GH #433): the value of <paramref name="left"/> wrapped when it
-    /// has one, else <paramref name="failure"/>, each at <paramref name="place"/>, the union or the optional of it. The left
-    /// operand is evaluated once, the failure only when it is taken.</summary>
-    private CExpr OrElseErrorUnion(CExpr left, bool impureBeforeLeft, CType place, CExpr failure, List<CStmt> failureHoisted)
-    {
-        failure = CoerceToUnionPlace(failure, place);
-        if (!IsPureReread(left)) { left = HoistLowered("orelse", new List<CStmt>(), left, impureBeforeLeft); }
-        var optional = left.Type.Unqualified as CType.Optional;
-        CExpr present = optional is null
-            ? new Binary(BinOp.Ne, left, new NullPtr { Type = new CType.Pointer(CType.Void) }) { Type = CType.Int }
-            : new Member(left, "HasValue", false) { Type = CType.Bool };
-        CExpr some = optional is null ? left : new Member(left, "Value", false) { Type = optional.Inner };
-        var success = UnwrappedAtUnion(some, place);
-        return failureHoisted.Count > 0
-            ? HoistedValueIf(present, impureBeforeLeft, success, new List<CStmt>(), failure, failureHoisted, place)
-            : new CondExpr(present, success, failure) { Type = place };
-    }
-
-    /// <summary>The fallback of an <c>orelse</c> over a value optional, lowered at the payload type, except that a value
-    /// that is itself an optional stays one (<see cref="_orElseFallback"/>).</summary>
-    private CExpr LowerOrElseFallback(Item fallback, CType payload)
-    {
-        var saved = _orElseFallback;
-        _orElseFallback = fallback;
-        try { return LowerExprSink(fallback, payload); }
-        finally { _orElseFallback = saved; }
-    }
-
-    /// <summary>True for the fallback of an <c>orelse</c> over a value optional that is an optional too (or a bare
-    /// <c>null</c>), so the whole <c>orelse</c> is one.</summary>
-    private static bool IsOptionalFallback(CExpr fallback) => fallback is NullPtr || fallback.Type.Unqualified is CType.Optional;
 }

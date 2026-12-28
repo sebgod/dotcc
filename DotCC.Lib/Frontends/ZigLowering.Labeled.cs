@@ -24,18 +24,18 @@ internal sealed partial class ZigLowering
     /// the ENCLOSING scope (before the body's), so a <c>break</c> inside can assign it and the
     /// consumer outside can read it. The end label wraps an empty block (<c>__blkN_end: { }</c>) so a
     /// following declaration is legal — a C# label can't directly precede a declaration (CS1023).</summary>
-    private CStmt LowerLabeledValueBlock(string label, Item blockItem, CType? sink, Func<Symbol, CStmt> consume,
-        bool errorMayWiden = false)
-        => LowerLabeledValueBody(label, () => LowerBlock(blockItem), sink, consume, errorMayWiden);
+    /// <param name="beside">The type of what the value meets (<see cref="SuppliedValue.Beside"/>).</param>
+    private CStmt LowerLabeledValueBlock(string label, Item blockItem, CType? sink, Func<Symbol, CStmt> consume, CType? beside)
+        => LowerLabeledValueBody(label, () => LowerBlock(blockItem), sink, consume, beside);
     /// <summary>True for a labeled value: a labeled block (<c>blk: { … }</c>) or a labeled switch
     /// (<c>sw: switch (x) { … break :sw v; … }</c>, std.math.shl).</summary>
     private static bool IsLabeledValue(Item item) => item.Content is Zig.LabeledBlock or Zig.LabeledSwitch;
     /// <summary><see cref="LowerLabeledValueBlock"/> for either labeled value form (<see cref="IsLabeledValue"/>): a
     /// labeled switch's body is the switch as a STATEMENT, each prong's <c>break :label v</c> filling the result temp.</summary>
-    private CStmt LowerLabeledValue(Item labeled, CType? sink, Func<Symbol, CStmt> consume, bool errorMayWiden = false) => labeled.Content switch
+    private CStmt LowerLabeledValue(Item labeled, CType? sink, Func<Symbol, CStmt> consume, CType? beside = null) => labeled.Content switch
     {
-        Zig.LabeledBlock lb => LowerLabeledValueBlock(Tok(lb.Arg0), lb.Arg2, sink, consume, errorMayWiden),
-        Zig.LabeledSwitch { Arg2.Content: Zig.SwitchExpr sw } ls => LowerLabeledValueBody(Tok(ls.Arg0), () => LowerContinuableSwitchBody(Tok(ls.Arg0), sw.Arg2, sw.Arg5), sink, consume, errorMayWiden),
+        Zig.LabeledBlock lb => LowerLabeledValueBlock(Tok(lb.Arg0), lb.Arg2, sink, consume, beside),
+        Zig.LabeledSwitch { Arg2.Content: Zig.SwitchExpr sw } ls => LowerLabeledValueBody(Tok(ls.Arg0), () => LowerContinuableSwitchBody(Tok(ls.Arg0), sw.Arg2, sw.Arg5), sink, consume, beside),
         _ => throw new IrUnsupportedException("internal: not a labeled value: " + (labeled.Content?.GetType().Name ?? "null")),
     };
     /// <summary>A labeled switch's own body as a value (<see cref="LowerLabeledSwitchBody"/>), which a <c>continue
@@ -54,6 +54,15 @@ internal sealed partial class ZigLowering
     /// <summary>Whether an expression is a value that only statements can yield: a labeled block or switch, or a loop.</summary>
     private static bool IsStatementValue(Item item) => IsLabeledValue(item)
         || item.Content is Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr;
+
+    /// <summary>Whether an expression is a choice among values, each of which takes the type that the whole is wanted at.</summary>
+    private static bool IsChoice(Item item) => item.Content switch
+    {
+        Zig.IfElseExpr or Zig.SwitchExpr or Zig.OrElse or Zig.OrElseArm or Zig.CatchOp or Zig.CatchCapture or Zig.CatchArm or Zig.CatchCaptureArm => true,
+        Zig.Grouped g => IsChoice(g.Arg1),
+        Zig.PreComptime c => IsChoice(c.Arg1),
+        _ => IsStatementValue(item),
+    };
 
     /// <summary>A value that takes statements to yield (<see cref="IsStatementValue"/>, or an <c>if</c> or a <c>switch</c> with
     /// such an arm) in a sub-expression (std.hash.XxHash3.final's `acc.digest(len, last_block: { … })`, a call argument, task
@@ -77,36 +86,20 @@ internal sealed partial class ZigLowering
     }
     /// <summary>The core of <see cref="LowerLabeledValueBlock"/>: <paramref name="lowerBody"/> lowers the body while the
     /// label's break target is pushed.</summary>
-    private CStmt LowerLabeledValueBody(string label, Func<CStmt> lowerBody, CType? sink, Func<Symbol, CStmt> consume,
-        bool errorMayWiden = false)
+    private CStmt LowerLabeledValueBody(string label, Func<CStmt> lowerBody, CType? sink, Func<Symbol, CStmt> consume, CType? beside)
     {
         var n = _blockLabelCounter++;
         var endLabel = "__blk" + n + "_end";
         // Declared with a provisional type; retyped below once the result type is resolved. The
         // counter-unique name never collides, so declaring it up front is safe.
         var temp = _symbols.Declare(new Symbol { Name = "__blk" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var target = new LabeledBlockTarget
-        {
-            Label = label, Temp = temp, EndLabel = endLabel, Sink = sink, MayBecomeErrorUnion = errorMayWiden,
-        };
+        var target = new LabeledBlockTarget { Label = label, Temp = temp, EndLabel = endLabel, Sink = sink, Beside = beside };
         _labeledBlocks.Push(target);
         var body = lowerBody();   // each `break :label v` reads `target` via LowerLabeledBreak
         _labeledBlocks.Pop();
         var resultType = Settle(target)
             ?? throw new IrUnsupportedException(
                 $"labeled block ':{label}' must yield a value via `break :{label} <value>;`");
-        // A fallback with no declared type that broke with an error is an error union of the payload (GH #433).
-        if (target.MayBecomeErrorUnion && resultType.Unqualified is not (CType.ErrorUnion or CType.ErrorSetType)
-            && target.Stores.Any(s => s.Value.Type.Unqualified is CType.ErrorSetType))
-        {
-            var widened = new CType.ErrorUnion(resultType);
-            resultType = widened;
-            temp.Type = widened;
-            foreach (var (store, value) in target.Stores)
-            {
-                store.Expr = new Assign(null, new VarRef(temp) { Type = widened, IsLValue = true }, CoerceToErrorUnion(value, widened)) { Type = widened };
-            }
-        }
         // The one value a block yields is what its temp holds, so a `const` copy of an array out of it may be a static (GH #434).
         if (resultType.Unqualified is CType.Array or CType.Pointer or CType.Slice && target.Stores is [(_, var only)]) { _constLocalValues[temp] = only; }
         var stmts = new List<CStmt>
@@ -175,9 +168,7 @@ internal sealed partial class ZigLowering
         var target = _labeledBlocks.FirstOrDefault(t => t.Label == label)
             ?? throw new IrUnsupportedException(
                 $"`break :{label}` has no enclosing labeled block ':{label}'");
-        // An error where the block may widen to a union lowers untyped, so it is not coerced to the payload.
-        var value = target.Hint is { } sk && !(target.MayBecomeErrorUnion && YieldsError(valueItem, null))
-            ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
+        var value = LowerSupplier(target, valueItem);
         if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
         // A `Block` (not a brace-less `Seq`): this pair is a single statement, and as an `if`/`while`
         // body the backend braces a Block but renders a Seq brace-less — which would leave the `goto`

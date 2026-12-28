@@ -58,11 +58,11 @@ internal sealed partial class ZigLowering
     /// <paramref name="consume"/> (the decl / return / assignment that reads it). Dispatches an
     /// <c>if</c>/<c>switch</c> branch-temp-fill (Milestone Y, part 1) and a <c>while/for … else</c>
     /// value loop (part 2) to their builders.</summary>
-    private CStmt LowerValueControlFlowStmt(Item rhs, CType? sink, Func<Symbol, CStmt> consume) => rhs.Content switch
+    private CStmt LowerValueControlFlowStmt(Item rhs, CType? sink, Func<Symbol, CStmt> consume, CType? beside = null) => rhs.Content switch
     {
-        Zig.IfElseExpr { Arg4: null, Arg7: null } or Zig.SwitchExpr => LowerValueIfSwitch(rhs, sink, consume),
-        Zig.PreComptime { Arg1.Content: Zig.SwitchExpr } c => LowerValueControlFlowStmt(c.Arg1, sink, consume),
-        Zig.PreComptime { Arg1.Content: Zig.IfElseExpr } c => LowerValueControlFlowStmt(c.Arg1, sink, consume),
+        Zig.IfElseExpr { Arg4: null, Arg7: null } or Zig.SwitchExpr => LowerValueIfSwitch(rhs, sink, consume, beside),
+        Zig.PreComptime { Arg1.Content: Zig.SwitchExpr } c => LowerValueControlFlowStmt(c.Arg1, sink, consume, beside),
+        Zig.PreComptime { Arg1.Content: Zig.IfElseExpr } c => LowerValueControlFlowStmt(c.Arg1, sink, consume, beside),
         Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr
             => LowerLoopValue(rhs, sink, consume),
         _ => throw new IrUnsupportedException(
@@ -74,11 +74,11 @@ internal sealed partial class ZigLowering
     /// then the consumer. The temp's type is the <paramref name="sink"/> when known, else the first
     /// branch's value type. (Milestone Y, part 1.) A union-subject value-switch and a <c>|x|</c>
     /// capture in expression position stay clear deferred errors.</summary>
-    private CStmt LowerValueIfSwitch(Item rhs, CType? sink, Func<Symbol, CStmt> consume)
+    private CStmt LowerValueIfSwitch(Item rhs, CType? sink, Func<Symbol, CStmt> consume, CType? beside)
     {
         var n = _blockLabelCounter++;
         var temp = _symbols.Declare(new Symbol { Name = "__vcf" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var rt = new FilledTemp { Temp = temp, Sink = sink };
+        var rt = new FilledTemp { Temp = temp, Sink = sink, Beside = beside };
         // The cond/subject is lowered before the branches (left-to-right C# argument evaluation), and
         // the first branch's FillValueTemp fixes rt.ResultType so a sink-less switch/if still types.
         CStmt filler = rhs.Content switch
@@ -110,7 +110,7 @@ internal sealed partial class ZigLowering
     /// loop never jumps there). The temp's type is the sink when known, else the first <c>break</c> /
     /// the <c>else</c> value type. An <c>else</c> that never completes (a jump, a <c>return</c>, a <c>{ … }</c> block)
     /// runs as a statement, so the loop's value is its <c>break</c>s' alone.</summary>
-    private CStmt LowerLoopValue(Item rhs, CType? sink, Func<Symbol, CStmt> consume)
+    private CStmt LowerLoopValue(Item rhs, CType? sink, Func<Symbol, CStmt> consume, CType? beside = null)
     {
         string? label = null;
         Item condOrIter, blockItem;
@@ -165,7 +165,7 @@ internal sealed partial class ZigLowering
         var n = _loopValueCounter++;
         var endLabel = "__lv" + n + "_end";
         var temp = _symbols.Declare(new Symbol { Name = "__lv" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var target = new LoopValueTarget { Temp = temp, EndLabel = endLabel, Label = label, Sink = sink };
+        var target = new LoopValueTarget { Temp = temp, EndLabel = endLabel, Label = label, Sink = sink, Beside = beside };
 
         // Lower the loop with the value target active so a `break v` inside resolves to it. The cond /
         // iterable is lowered before the body (it can't `break`), so it never references the temp.
@@ -202,7 +202,7 @@ internal sealed partial class ZigLowering
 
         // The `else` value supplies the result on NORMAL completion. A `break v` jumped to `endLabel`,
         // skipping this. A `break` may have fixed the type that a literal here takes.
-        var elseVal = target.Hint is { } sk ? LowerExprSink(elseItem, sk) : LowerExpr(elseItem);
+        var elseVal = LowerSupplier(target, elseItem);
         // An `else unreachable` supplies no type: the `break`s do.
         var elseStmt = Supply(target, elseItem, elseVal);
         var resultType = Settle(target) ?? elseVal.Type;
@@ -232,7 +232,7 @@ internal sealed partial class ZigLowering
     /// keeps both the assign and the goto guarded. (Milestone Y, part 2.)</summary>
     private CStmt BuildLoopBreakValue(LoopValueTarget target, Item valueItem)
     {
-        var value = target.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem);
+        var value = LowerSupplier(target, valueItem);
         if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
         target.BreakUsed = true;
         return new Block(new List<CStmt>
@@ -250,15 +250,15 @@ internal sealed partial class ZigLowering
         // A value loop (`=> for (…) |m| { … break .other; } else .tuple,`, std's zig/Ast/Render.zig) fills its own temp.
         if (valueItem.Content is Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr)
         {
-            return LowerLoopValue(valueItem, rt.Hint, loopTemp => Supply(rt, valueItem, new VarRef(loopTemp) { Type = loopTemp.Type }));
+            return LowerLoopValue(valueItem, rt.Sink, loopTemp => Supply(rt, valueItem, new VarRef(loopTemp) { Type = loopTemp.Type }), rt.Hint);
         }
         if (IsLabeledValue(valueItem))
         {
-            return LowerLabeledValue(valueItem, rt.Hint, blkTemp => Supply(rt, valueItem, new VarRef(blkTemp) { Type = blkTemp.Type }));
+            return LowerLabeledValue(valueItem, rt.Sink, blkTemp => Supply(rt, valueItem, new VarRef(blkTemp) { Type = blkTemp.Type }), rt.Hint);
         }
         // An `unreachable` prong (`error.CodepointTooLarge => unreachable` in std.unicode's utf16LeToUtf8Impl, task #188)
         // supplies no type, and no value to store (assigned, its `void` call was CS0029).
-        return Supply(rt, valueItem, rt.Hint is { } sk ? LowerExprSink(valueItem, sk) : LowerExpr(valueItem));
+        return Supply(rt, valueItem, LowerSupplier(rt, valueItem));
     }
     /// <summary>Build the statement <c>switch</c> that fills a value-control-flow result temp — each
     /// prong assigns the temp (via <see cref="FillValueTemp"/>) then <c>break</c>s (Zig has no
@@ -282,7 +282,7 @@ internal sealed partial class ZigLowering
                 EnterComptimeProng(ctProng, ctPayload);
                 try
                 {
-                    if (rt.ResultType is null) { rt.Meet(CType.Int, untyped: true); }
+                    if (rt.ResultType is null) { rt.Meet(new Supplier(CType.Int, Untyped: true)); }
                     return LowerBlock(ctBlock);
                 }
                 finally { ExitComptimeProng(); }
@@ -370,7 +370,7 @@ internal sealed partial class ZigLowering
         var lowered = LowerBlock(block);
         if (!Terminates(lowered))
         {
-            if (rt.ResultType is null) { rt.Meet(CType.Void); }
+            if (rt.ResultType is null) { rt.Meet(new Supplier(CType.Void)); }
             if (rt.ResultType?.Unqualified is CType.VoidType) { return lowered; }
             if (rt.ResultType is { } place && ErrorUnionSink(place) is { Payload.Unqualified: CType.VoidType } voidUnion)
             {

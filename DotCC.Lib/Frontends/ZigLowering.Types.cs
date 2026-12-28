@@ -1366,14 +1366,17 @@ internal sealed partial class ZigLowering
         return _typeAliases.TryGetValue(name, out type!);
     }
 
-    /// <summary>Lower a Zig optional payload type: a pointer (or function-pointer) payload stays a
-    /// bare nullable pointer (the niche — a `delegate*` / `T*` is null when none); any other payload
-    /// is wrapped in <see cref="CType.Optional"/> (→ C# <c>T?</c>).</summary>
-    private CType LowerOptional(Item innerType)
-    {
-        var inner = LowerDataType(innerType);
-        return inner.Unqualified is CType.Pointer or CType.Func ? inner : new CType.Optional(inner);
-    }
+    /// <summary>Lower a Zig optional type, given its payload's (<see cref="OptionalOf"/>).</summary>
+    private CType LowerOptional(Item innerType) => OptionalOf(LowerDataType(innerType));
+
+    /// <summary>zig's <c>?T</c> over <paramref name="payload"/>: a pointer (or function-pointer) payload stays a bare nullable
+    /// pointer (the niche: a <c>delegate*</c> or <c>T*</c> is null when none), and any other is wrapped in
+    /// <see cref="CType.Optional"/> (C#'s <c>T?</c>).</summary>
+    private static CType OptionalOf(CType payload) => IsNullablePointer(payload) ? payload : new CType.Optional(payload);
+
+    /// <summary>What an optional holds, and any other type itself.</summary>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(type))]
+    private static CType? PayloadOf(CType? type) => type?.Unqualified is CType.Optional { Inner: var payload } ? payload : type;
 
     /// <summary>True for a type whose null is its own "no value": a pointer to data, or a function pointer (the bare
     /// <see cref="CType.Func"/>). <see cref="LowerOptional"/> wraps neither, so <c>orelse</c> and a payload capture test

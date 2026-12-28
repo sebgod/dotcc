@@ -12,51 +12,87 @@ namespace DotCC.Frontends;
 /// <see cref="ZigLowering"/> binder: what that type is, and each supplier's value at it.</summary>
 internal sealed partial class ZigLowering
 {
+    /// <summary>One place that supplies a value, as the others see it.</summary>
+    /// <param name="Type">Its type; null for a <c>null</c>, which has none of its own.</param>
+    /// <param name="Untyped">Whether it is an untyped number, or an optional or error union of one.</param>
+    /// <param name="Literal">The type a string literal is lowered with, its NUL counted. Its <paramref name="Type"/> is then the
+    /// pointer that it is.</param>
+    private readonly record struct Supplier(CType? Type, bool Untyped = false, CType? Literal = null);
+
     /// <summary>The type of a value that several places supply, as far as they have been seen.</summary>
     private class SuppliedValue
     {
         /// <summary>The type the value is wanted at, which it then has whatever supplies it.</summary>
         public CType? Sink { get; init; }
 
+        /// <summary>The type of what the whole meets in its turn, as the arms of a fallback do the payload. It takes that type when
+        /// it has none of its own: every value is an untyped number, or every path leaves without one.</summary>
+        public CType? Beside { get; init; }
+
         /// <summary>The type so far: the sink, or what the suppliers seen meet at. Null before the first.</summary>
-        public CType? ResultType => Sink ?? _literal ?? _met;
+        public CType? ResultType => Sink ?? (_met is { } met ? met.Literal ?? met.Type ?? NullType : null);
 
-        /// <summary>The type to lower the next supplier at: the sink, or the type so far, which a literal may need to know
-        /// (<c>break Kind.big</c>, then <c>else .small</c>). Not a number's, nor that of a pointer to an array, as a string
-        /// literal is, of a tuple with one, or of what one met: none has to fit another's type, and one lowered at it would
-        /// take on a length or a sentinel that it does not have.</summary>
-        public CType? Hint => Sink ?? (_met is { } met && !IsNumber(met) && !_hasArrayPointer ? met : null);
+        /// <summary>The type so far for a supplier that has none of its own (<c>break Kind.big</c>, then <c>else .small</c>), but
+        /// not a number's.</summary>
+        public CType? Hint => Sink ?? (_met is not { Type: { } met } ? Beside
+            : !IsNumber(PayloadOf(met)) && !_suppliers.Any(s => HoldsArrayPointer(s.Type)) ? met : null);
 
-        /// <summary>Whether the value is an untyped number still: no type is wanted, and no supplier had one.</summary>
-        public bool IsUntyped => Sink is null && _untyped;
+        /// <summary>Whether the value is an untyped number still, or holds one: no type is wanted, and no supplier had
+        /// one.</summary>
+        public bool IsUntyped => Sink is null && _met is { Untyped: true };
 
         /// <summary>Whether the value is a string literal's <c>*const [N:0]u8</c>: no type is wanted, and every supplier so far
         /// is a literal of one length.</summary>
-        public bool IsStringLiteral => Sink is null && _literal is not null;
+        public bool IsStringLiteral => Sink is null && _met is { Literal: not null };
 
-        private CType? _met;
-        private bool _untyped;
+        /// <summary>Whether the value can only be <c>null</c>: no type is wanted, and no supplier had one.</summary>
+        public bool IsNull => Sink is null && _met is { Type: null };
 
-        /// <summary>The type a string literal is lowered with, its NUL counted, while the value is one.</summary>
-        private CType? _literal;
-        private bool _hasArrayPointer;
+        private readonly List<Supplier> _suppliers = new();
+        private Supplier? _met;
 
-        /// <summary>Another supplier's type joins in. Integers meet as an operator's operands do, an untyped number takes the
-        /// type of any other, and everything else follows <see cref="PeerType"/>. A string literal comes as the pointer that
-        /// it is, with the type it is lowered with as <paramref name="literal"/>.</summary>
-        public void Meet(CType next, bool untyped = false, CType? literal = null)
+        /// <summary>Another supplier joins in. Where a type is wanted there is none to find.</summary>
+        public void Meet(Supplier next)
         {
-            _hasArrayPointer |= HoldsArrayPointer(next);
-            if (_met is not { } met) { (_met, _untyped, _literal) = (next, untyped, literal); return; }
-            if (literal is null || !literal.Equals(_literal)) { _literal = null; }
-            if (!IsNumber(met) || !IsNumber(next)) { (_met, _untyped) = (PeerType(met, next), false); return; }
-            _met = _untyped == untyped
-                ? !untyped && IntegerTypeOf(met) is { } a && IntegerTypeOf(next) is { } b ? CType.PeerInteger(a, b) ?? met : CType.UsualArithmetic(met, next)
-                : untyped ? met : next;
-            _untyped &= untyped;
+            if (Sink is not null) { return; }
+            _suppliers.Add(next);
+            _met = PeerOfSuppliers(_suppliers);
         }
+    }
 
-        private static bool IsNumber(CType type) => type.Unqualified is CType.Prim { Name: not "_Bool" };
+    /// <summary>The type a <c>null</c> is lowered with. As a type of its own it is that of a value that can only be null.</summary>
+    private static readonly CType NullType = new CType.Pointer(CType.Void);
+
+    /// <summary>What the suppliers of a value meet at, as zig resolves the types of peers. With an error among other values, or an
+    /// error union, it is the error union of what the rest and the payloads meet at. With a <c>null</c> or an optional, it is
+    /// the optional of that. Of the others the first two meet, then the next one with those.</summary>
+    private static Supplier PeerOfSuppliers(IReadOnlyList<Supplier> suppliers)
+    {
+        static bool IsError(Supplier s) => s.Type?.Unqualified is CType.ErrorSetType;
+        if (suppliers.Any(s => s.Type?.Unqualified is CType.ErrorUnion) || suppliers.Any(IsError) && !suppliers.All(IsError))
+        {
+            var payload = PeerOfSuppliers(suppliers.Where(s => !IsError(s))
+                .Select(s => s.Type?.Unqualified is CType.ErrorUnion union ? s with { Type = union.Payload } : s).ToList());
+            return new(new CType.ErrorUnion(payload.Type ?? NullType), payload.Untyped);
+        }
+        if (suppliers.Any(s => s.Type is null || s.Type.Unqualified is CType.Optional))
+        {
+            var payloads = suppliers.Where(s => s.Type is not null).Select(s => s with { Type = PayloadOf(s.Type), Literal = null }).ToList();
+            return payloads.Count > 0 && PeerOfSuppliers(payloads) is { Type: { } payload, Untyped: var untyped } ? new(OptionalOf(payload), untyped) : new(null);
+        }
+        return suppliers.Aggregate(Meet);
+
+        static Supplier Meet(Supplier a, Supplier b)
+        {
+            if (a.Type is not { } left || b.Type is not { } right) { return a; }
+            if (!IsNumber(left) || !IsNumber(right)) { return new(PeerType(left, right), Literal: a.Literal is { } text && text.Equals(b.Literal) ? text : null); }
+            // An untyped number takes the type of any other, and integers meet as an operator's operands do.
+            if (a.Untyped != b.Untyped) { return a.Untyped ? b : a; }
+            return a with
+            {
+                Type = !a.Untyped && IntegerTypeOf(left) is { } x && IntegerTypeOf(right) is { } y ? CType.PeerInteger(x, y) ?? left : CType.UsualArithmetic(left, right),
+            };
+        }
     }
 
     /// <summary>A supplied value that statements store in a temp: a block's and a loop's <c>break</c>s, and the arms of an
@@ -65,8 +101,8 @@ internal sealed partial class ZigLowering
     {
         public required Symbol Temp { get; init; }
 
-        /// <summary>The store of each supplier so far and the value it stores, to be made again when a later one has changed
-        /// the type (<see cref="Settle"/>).</summary>
+        /// <summary>The statement of each supplier so far and the value that it is to store, when the type is known
+        /// (<see cref="Settle"/>).</summary>
         public List<(ExprStmt Store, CExpr Value)> Stores { get; } = new();
     }
 
@@ -78,14 +114,66 @@ internal sealed partial class ZigLowering
     private bool IsUntypedNumber(Item item, CExpr value) => value is LitFloat || value is VarRef { Sym: var temp } && _untypedTemps.Contains(temp)
         || IntegerTypeOf(value.Type) is not null && IsUntypedInteger(item, value);
 
-    /// <summary>One more supplier, lowered from <paramref name="item"/>, joins in. One that does not return supplies
-    /// nothing.</summary>
+    /// <summary>The next supplier of <paramref name="target"/>, lowered at the type that the value is wanted at.</summary>
+    private CExpr LowerSupplier(SuppliedValue target, Item item)
+        => target.Sink is { } sink ? LowerExprSink(item, sink) : LowerBeside(target.Hint, item);
+
+    /// <summary>A value that no type is wanted of, but that meets others, which have the type <paramref name="hint"/> so far. It
+    /// does not have to fit that type, so it is lowered on its own, unless it is of a form that has no type of its own
+    /// (<see cref="TakesTypeFromPlace"/>). A pointer to an array is no hint: the value would take on a length or a sentinel that
+    /// it does not have.</summary>
+    private CExpr LowerBeside(CType? hint, Item item)
+        => hint is not null && !HoldsArrayPointer(hint) && TakesTypeFromPlace(item) ? LowerExprSink(item, hint) : LowerExpr(item);
+
+    /// <summary>Whether an expression has no type of its own, and takes the one of the place it stands at.</summary>
+    private bool TakesTypeFromPlace(Item item) => item.Content switch
+    {
+        Zig.Grouped g => TakesTypeFromPlace(g.Arg1),
+        Zig.PreComptime c => TakesTypeFromPlace(c.Arg1),
+        Zig.UndefinedLit => true,
+        _ => NeedsPayloadResultType(item),
+    };
+
+    /// <summary>One more supplier, lowered from <paramref name="item"/>, joins in. One that does not return supplies nothing, and
+    /// an <c>undefined</c> no type.</summary>
     private void Join(SuppliedValue target, Item item, CExpr value)
     {
-        if (IsUnreachableCallExpr(value)) { return; }
-        if (IsStringLiteralValue(value)) { target.Meet(PeerOperandType(value), literal: value.Type.Unqualified); }
-        else { target.Meet(value.Type, IsUntypedNumber(item, value)); }
+        if (IsUnreachableCallExpr(value) || IsUndefined(value)) { return; }
+        target.Meet(IsNullValue(value) ? new Supplier(null)
+            : IsStringLiteralValue(value) ? new Supplier(PeerOperandType(value), Literal: value.Type.Unqualified)
+            : IsZigBoolValue(value) ? new Supplier(CType.Bool)
+            : new Supplier(value.Type, IsUntypedNumber(item, value)));
     }
+
+    /// <summary>The type an <c>undefined</c> is lowered with where no type is wanted: an <c>int</c> told apart by which one it
+    /// is.</summary>
+    private static readonly CType UndefinedType = CType.Int with { };
+
+    /// <summary>Whether a value is an <c>undefined</c> that has no type yet.</summary>
+    private static bool IsUndefined(CExpr value) => Unparen(value) is DefaultLit { Type: var type } && ReferenceEquals(type, UndefinedType);
+
+    /// <summary>The result temps of blocks and branches whose every value is <c>null</c> (<see cref="SuppliedValue.IsNull"/>):
+    /// <c>catch |err| blk: { log(err); break :blk null; }</c>.</summary>
+    private readonly HashSet<Symbol> _nullTemps = new();
+
+    /// <summary>Whether a value can only be <c>null</c>, which fits every optional: the literal, or a choice in which every arm
+    /// that yields a value is one.</summary>
+    private bool IsNullValue(CExpr value)
+    {
+        bool AllNull(IReadOnlyList<CExpr> arms) => arms.Any(IsNullValue) && arms.All(arm => IsNullValue(arm) || IsUnreachableCallExpr(arm));
+        return Unparen(value) switch
+        {
+            NullPtr => true,
+            VarRef { Sym: var temp } => _nullTemps.Contains(temp),
+            CondExpr c => AllNull([c.Then, c.Else]),
+            SwitchExpr s => AllNull(s.Arms.Select(arm => arm.Value).ToList()),
+            _ => false,
+        };
+    }
+
+    /// <summary>Whether a value may be null: a <c>null</c> or an optional. An optional pointer is told by nothing.</summary>
+    private bool MayBeNull(CExpr value) => IsNullValue(value)
+        || (value is ComptimeFold { Resolved: { } known } ? known : value).Type.Unqualified is CType.Optional;
 
     /// <summary>The zig type of a value that meets another: its own, except that a string literal, which is lowered as the
     /// array it points at, is a <c>*const [N:0]u8</c>.</summary>
@@ -101,28 +189,51 @@ internal sealed partial class ZigLowering
         return result.ResultType ?? CType.Int;
     }
 
-    /// <summary>The type of <c>e orelse b</c> and <c>e catch b</c>: the one that the payload of <c>e</c> and the fallback
-    /// <c>b</c> meet at.</summary>
-    private CType PeerOfFallback(CType payload, CExpr fallback)
-        => IsUnreachableCallExpr(fallback) ? payload : PeerType(payload, PeerOperandType(fallback));
+    /// <summary>The fallback of an <c>orelse</c> or a <c>catch</c>: lowered at the type <paramref name="place"/> that the whole is
+    /// wanted at. The payload has to fit that type as well, and neither has to fit the other's.</summary>
+    private CExpr LowerFallback(Item fallback, CType payload, CType? place)
+        => place is not null ? LowerExprSink(fallback, place) : LowerBeside(payload, fallback);
+
+    /// <summary>The type of <c>e orelse b</c> and <c>e catch b</c>: the one of the place it is wanted at, else what the payload
+    /// of <c>e</c> and the fallback <c>b</c> meet at.</summary>
+    private CType TypeOfFallback(CType payload, Item item, CExpr fallback, CType? place)
+    {
+        if (UnionPlace(place) is { } union) { return union; }
+        if (place is not null)
+        {
+            RejectOtherPayload(payload, place);
+            return ChoiceType(place, payload, fallback);
+        }
+        var result = new SuppliedValue();
+        result.Meet(new Supplier(payload));
+        Join(result, item, fallback);
+        return result.ResultType ?? payload;
+    }
+
+    /// <summary>The type of a value that is one of several, each lowered at the type <paramref name="place"/>: that type, or
+    /// what it holds when it is an optional and neither the <paramref name="payload"/> of the one nor the
+    /// <paramref name="other"/> can be null.</summary>
+    private CType ChoiceType(CType place, CType payload, CExpr other)
+        => payload.Unqualified is CType.Optional || MayBeNull(other) ? place : PayloadOf(place);
 
     /// <summary>The statement that stores one more supplier's value in the temp of <paramref name="target"/>, or only runs it
-    /// when there is nothing to store, as <see cref="FillFromArm"/> does.</summary>
+    /// when there is nothing to store, as <see cref="FillFromArm"/> does. The store itself is made by <see cref="Settle"/>,
+    /// since a value need not fit the type so far.</summary>
     private CStmt Supply(FilledTemp target, Item item, CExpr value)
     {
         if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
         Join(target, item, value);
-        var type = target.ResultType ?? value.Type;
-        if (type.Unqualified is CType.VoidType) { return RunVoid(value); }
-        var store = new ExprStmt(StoreOf(new VarRef(target.Temp) { Type = type, IsLValue = true }, value, type));
+        if (target.ResultType?.Unqualified is CType.VoidType) { return RunVoid(value); }
+        var store = new ExprStmt(value);
         target.Stores.Add((store, value));
         return store;
     }
 
-    /// <summary>The last supplier has been seen: the temp takes the type they all met at, and so does every store. Null when
-    /// nothing supplied a type.</summary>
+    /// <summary>The last supplier has been seen: the temp takes the type they all met at, and every value is stored at it. Null
+    /// when nothing supplied a type.</summary>
     private CType? Settle(FilledTemp target)
     {
+        if (target.Beside is { } beside && (target.ResultType is null || target.IsUntyped)) { target.Meet(new Supplier(beside)); }
         if (target.ResultType is not { } type) { return null; }
         target.Temp.Type = type;
         foreach (var (store, value) in target.Stores)
@@ -130,6 +241,7 @@ internal sealed partial class ZigLowering
             store.Expr = StoreOf(new VarRef(target.Temp) { Type = type, IsLValue = true }, value, type);
         }
         if (target.IsUntyped) { _untypedTemps.Add(target.Temp); }
+        if (target.IsNull) { _nullTemps.Add(target.Temp); }
         if (target.IsStringLiteral) { _stringLiteralSyms.Add(target.Temp); }
         return type;
     }
@@ -137,17 +249,41 @@ internal sealed partial class ZigLowering
     /// <summary>The store of a supplier's value in <paramref name="target"/>, at the type of the whole.</summary>
     private Assign StoreOf(CExpr target, CExpr value, CType type) => new(null, target, AtPeerType(value, type)) { Type = type };
 
-    /// <summary>A supplier's value at the type that all of them met at. A pointer to an array, as a string literal is, becomes
-    /// a slice of it where that is a slice, in a tuple too; C# converts everything else.</summary>
+    /// <summary>A supplier's value at the type that all of them met at. An error, a value beside one, a <c>null</c> and an
+    /// optional are brought to it as such; a pointer to an array, as a string literal is, becomes a slice of it where that is
+    /// a slice, in a tuple too; and every other value converts as at a place of that type.</summary>
     private CExpr AtPeerType(CExpr value, CType type)
     {
         if (IsUnreachableCallExpr(value)) { return value; }
-        return (type.Unqualified is CType.Optional { Inner: var payload } ? payload : type).Unqualified switch
+        if (IsUndefined(value)) { return UndefinedAt(type); }
+        if (UnionPlace(type) is { } place) { return CoerceToUnionPlace(value, place); }
+        if (type.Unqualified is not (CType.Optional or CType.Pointer or CType.Func) && MayBeNull(value))
+        {
+            throw new CompileException($"zig: expected type '{type.Describe()}', found '{(IsNullValue(value) ? "@TypeOf(null)" : value.Type.Describe())}'");
+        }
+        // A choice among `null`s has other arms that do not return; a temp only ever held one.
+        if (IsNullValue(value)) { return Unparen(value) is CondExpr or SwitchExpr ? Unparen(value) with { Type = type } : new NullPtr { Type = NullType }; }
+        if (type.Unqualified is CType.Optional { Inner: var payload })
+        {
+            if (value.Type.Unqualified is CType.Optional { Inner: var own })
+            {
+                // zig converts no number inside an optional.
+                return IsNumber(own) && IsNumber(payload) && !SamePayload(own, payload)
+                    ? throw new CompileException($"zig: expected type '?{NumberName(payload)}', found '?{NumberName(own)}'")
+                    : value;
+            }
+            type = payload;
+        }
+        if (IntegerTypeOf(type) is { IsComptimeInt: false } integer && IntegerTypeOf(value.Type) is not null && _ir.ConstEval128(value) is { } known)
+        {
+            RejectUnfit(integer, known);
+        }
+        return type.Unqualified switch
         {
             CType.Slice slice when value.Type.Unqualified is CType.Array || PointedArray(value) is ({ }, _) => CoerceToSlice(value, slice),
             CType.Pointer when IsStringLiteralValue(value) => value with { Type = type },
             CType.Tuple tuple => TupleAt(value, tuple),
-            _ => value,
+            _ => CoerceValueAtSink(value, type, null),
         };
     }
 
@@ -170,11 +306,16 @@ internal sealed partial class ZigLowering
         }
     }
 
-    /// <summary>The type two values meet at that are not both numbers. Pointers to arrays meet as
-    /// <see cref="PeerOfArrayPointers"/> says, tuples element by element, and of any other two the <paramref name="left"/> one
-    /// stays (<see cref="PeerSentinel"/>).</summary>
-    private static CType PeerType(CType left, CType right)
-        => PeerOfArrayPointers(left, right) ?? PeerOfTuples(left, right) ?? PeerSentinel(left, right);
+    /// <summary>The type two values meet at that are neither both numbers nor optional. Pointers to arrays meet as
+    /// <see cref="PeerOfArrayPointers"/> says, tuples element by element, an enum literal takes the type of the other, and of
+    /// any other two the <paramref name="left"/> one stays (<see cref="PeerSentinel"/>).</summary>
+    private static CType PeerType(CType left, CType right) => (left.Unqualified, right.Unqualified) switch
+    {
+        (CType.EnumLiteral a, CType.EnumLiteral b) when a.Name != b.Name => throw new CompileException(
+            $"zig: value with comptime-only type '@EnumLiteral()' depends on runtime control flow (`.{a.Name}` or `.{b.Name}`): declare its type"),
+        (CType.EnumLiteral, _) => right,
+        _ => PeerOfArrayPointers(left, right) ?? PeerOfTuples(left, right) ?? PeerSentinel(left, right),
+    };
 
     /// <summary>The tuple of what the elements of two tuples meet at, or null when they are not two tuples of one length.</summary>
     private static CType? PeerOfTuples(CType left, CType right)
@@ -183,11 +324,11 @@ internal sealed partial class ZigLowering
         var elements = a.Elements.Zip(b.Elements, (x, y) =>
         {
             if (IntegerTypeOf(x) is { } xi && IntegerTypeOf(y) is { } yi) { return CType.PeerInteger(xi, yi) ?? x; }
-            var own = AsPeerElement(x);
-            var met = PeerType(own, AsPeerElement(y));
-            return met.Equals(own) ? x : met;
+            var own = Element(x);
+            return PeerOfSuppliers([own, Element(y)]).Type is { } met && !met.Equals(own.Type) ? met : x;
         }).ToList();
         return elements.SequenceEqual(a.Elements) ? left : new CType.Tuple(elements);
+        static Supplier Element(CType type) => new(type.Equals(NullType) ? null : AsPeerElement(type));
     }
 
     /// <summary>The zig type of a tuple's element: its own, except that a string literal, whose element type is the
@@ -198,8 +339,8 @@ internal sealed partial class ZigLowering
 
     /// <summary>The type that a pointer to an array, as a string literal is, and another value meet at, or null when neither
     /// is one. Two whose arrays have one length meet at such a pointer, and two of different lengths at a slice. Of one and a
-    /// slice, an optional slice, a pointer to many or <c>null</c>, the other's kind wins. The result is const when either is,
-    /// and it ends in a sentinel when both have that one.</summary>
+    /// slice or a pointer to many, the other's kind wins. The result is const when either is, and it ends in a sentinel when
+    /// both have that one.</summary>
     private static CType? PeerOfArrayPointers(CType left, CType right)
     {
         if (SliceOfPointee(left) is not { } slice) { return SliceOfPointee(right) is null ? null : PeerOfArrayPointers(right, left); }
@@ -214,17 +355,14 @@ internal sealed partial class ZigLowering
         return right.Unqualified switch
         {
             CType.Slice s when s.Element.SameLayout(slice.Element) => PeerSlice(s, slice),
-            CType.Optional { Inner.Unqualified: CType.Slice s } optional when s.Element.SameLayout(slice.Element) => optional with { Inner = PeerSlice(s, slice) },
-            // `null`: dotcc's optional pointer is a pointer that may be null.
-            CType.Pointer { Pointee.Unqualified: CType.VoidType } => left,
             CType.Pointer { Pointee: var pointee } when pointee.SameLayout(slice.Element) => new CType.Pointer(pointee.WithQuals(slice.Element.Quals)),
             _ => null,
         };
     }
 
     /// <summary>Whether a type is that of a pointer to an array, as a string literal is, or of a tuple with one.</summary>
-    private static bool HoldsArrayPointer(CType type) => SliceOfPointee(type) is not null
-        || type.Unqualified is CType.Tuple { Elements: var elements } && elements.Any(e => HoldsArrayPointer(AsPeerElement(e)));
+    private static bool HoldsArrayPointer(CType? type) => type is not null && (SliceOfPointee(type) is not null
+        || type.Unqualified is CType.Tuple { Elements: var elements } && elements.Any(e => HoldsArrayPointer(AsPeerElement(e))));
 
     /// <summary>The slice that a pointer to an array coerces to (<c>[:s]const T</c> for a <c>*const [N:s]T</c>), or null for any
     /// other type.</summary>

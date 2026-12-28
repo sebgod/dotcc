@@ -208,33 +208,6 @@ internal sealed partial class ZigLowering
         return new VarRef(temp) { Type = type };
     }
 
-    /// <summary><c>opt orelse b</c> whose fallback hoisted statements (task #203): the statement <c>if</c> of
-    /// <see cref="HoistedValueIf"/> over the left operand's presence, read once (bound to a temp unless it is a pure
-    /// reread). <paramref name="impureBeforeLeft"/> is the watermark before the left operand was lowered.</summary>
-    private CExpr OrElseHoistedFallback(CExpr left, bool impureBeforeLeft, CExpr right, List<CStmt> rightHoisted)
-    {
-        _hoistImpureSeen = impureBeforeLeft;
-        var buf = RequireHoistable("orelse whose fallback needs a statement");
-        if (!IsPureReread(left))
-        {
-            var leftTemp = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = left.Type });
-            buf.Add(new DeclStmt(new List<LocalDecl> { new(leftTemp, left) }));
-            left = new VarRef(leftTemp) { Type = left.Type };
-        }
-        if (left.Type.Unqualified is CType.Optional opt)
-        {
-            var present = IsOptionalFallback(right) ? left : new Member(left, "Value", false) { Type = opt.Inner };
-            return HoistedValueIf(new Member(left, "HasValue", false) { Type = CType.Bool }, impureBeforeLeft,
-                present, new List<CStmt>(), right, rightHoisted, PeerSentinel(present.Type, right.Type));
-        }
-        if (IsNullablePointer(left.Type))
-        {
-            var notNull = new Binary(BinOp.Ne, left, new NullPtr { Type = new CType.Pointer(CType.Void) }) { Type = CType.Int };
-            return HoistedValueIf(notNull, impureBeforeLeft, left, new List<CStmt>(), right, rightHoisted, PeerOfFallback(left.Type, right));
-        }
-        throw new IrUnsupportedException("zig `orelse` requires an optional left operand");
-    }
-
     /// <summary>A switch expression an arm of which hoisted statements (<see cref="LowerArmIsolated"/>), or whose result is
     /// <c>void</c> (C# has no switch expression of <c>void</c> calls), the switch counterpart of
     /// <see cref="HoistedValueIf"/>: a statement switch hoisted ahead of the enclosing statement, each

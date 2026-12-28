@@ -209,11 +209,11 @@ internal sealed partial class ZigLowering
             : unwrapped, place);
     }
 
-    /// <summary>Refuse, as zig does, an operand's payload that does not convert to the payload <paramref name="wanted"/> of the
-    /// union it lands in: a <c>void</c> for a value, a number for what is none, either of them the other way round, a number
-    /// that the wanted type does not hold every value of (<see cref="WidensNumber"/>), a value of a kind that never converts
-    /// to the wanted one (<see cref="AreUnrelatedKinds"/>), an optional for what is none, or an optional number for one of
-    /// another type, since zig converts nothing inside an optional.</summary>
+    /// <summary>Refuse, as zig does, an operand's payload that does not convert to the type <paramref name="wanted"/> of the
+    /// place it lands at, or to the payload of the union there: a <c>void</c> for a value, a number for what is none, either of
+    /// them the other way round, a number that the wanted type does not hold every value of (<see cref="WidensNumber"/>), a
+    /// value of a kind that never converts to the wanted one (<see cref="AreUnrelatedKinds"/>), an optional for what is none,
+    /// or an optional number for one of another type, since zig converts nothing inside an optional.</summary>
     private void RejectOtherPayload(CType found, CType wanted)
     {
         if (found.Unqualified is CType.ErrorUnion or CType.ErrorSetType || UnionPlace(found) is not null) { return; }
@@ -235,8 +235,9 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Whether the types are of two kinds that zig never converts between, such as a <c>bool</c> and a pointer. A
-    /// pointer to an array becomes a slice, a slice with known bounds is such a pointer in zig, and a tagged union and its
-    /// tag convert both ways. A type of any other kind (an array, a tuple, a vector) is not judged here.</summary>
+    /// pointer to an array becomes a slice, a slice with known bounds is such a pointer in zig, one with a sentinel a pointer to
+    /// many, and a tagged union and its tag convert both ways. A type of any other kind (an array, a tuple, a vector) is not
+    /// judged here.</summary>
     private bool AreUnrelatedKinds(CType from, CType to)
     {
         static string? KindOf(CType type) => type.Unqualified switch
@@ -252,7 +253,7 @@ internal sealed partial class ZigLowering
         return (KindOf(from), KindOf(to)) switch
         {
             (null, _) or (_, null) or ("pointer", "slice") => false,
-            ("slice", "pointer") => to.Unqualified is not CType.Pointer { Pointee.Unqualified: CType.Array },
+            ("slice", "pointer") => to.Unqualified is not CType.Pointer { Pointee.Unqualified: CType.Array } && from.Unqualified is CType.Slice { Sentinel: null },
             ("container", "enum") => !IsUnion(from),
             ("enum", "container") => !IsUnion(to),
             var (a, b) => a != b,
@@ -269,14 +270,14 @@ internal sealed partial class ZigLowering
     /// <paramref name="place"/> that takes an error union (<see cref="UnionPlace"/>), when it is a success of the operand's own
     /// payload type (or <c>unreachable</c>): the whole expression is then the payload, wrapped once. Null when the arm may be
     /// an error or none, or the payloads differ, so that each side has to be brought to the place by itself.</summary>
-    private static CExpr? PlainFallback(CExpr arm, CType payload, CType place)
+    private CExpr? PlainFallback(CExpr arm, CType payload, CType place)
     {
         if (IsUnreachableCallExpr(arm)) { return arm; }
         if (place.Unqualified is CType.Optional && arm is Cast { Operand: var inside }) { arm = inside; }
         if (ErrorUnionSink(place) is not { } eu || arm is not ErrUnionOk { Payload: { } plain }) { return null; }
         return SamePayload(payload, eu.Payload)
                || eu.Payload.Unqualified is CType.Optional { Inner: var inner } && SamePayload(payload, inner)
-                  && plain is not DefaultLit && !IsOptionalFallback(plain)
+                  && plain is not DefaultLit && !MayBeNull(plain)
             ? plain
             : null;
     }
@@ -287,30 +288,4 @@ internal sealed partial class ZigLowering
         => eu.Payload.Unqualified is CType.VoidType && value.Type?.Unqualified is CType.VoidType && Unparen(value) is Call or IndirectCall
             ? new CommaOp(new List<CExpr> { value, new ErrUnionOk(null) { Type = eu } }) { Type = eu }
             : null;
-
-    /// <summary>Whether <paramref name="value"/> spells an error value on some path: an <c>error.X</c> or <c>E.X</c>, a name
-    /// of an error-set type (<paramref name="capture"/> names a <c>catch |e|</c> error not declared yet), or an <c>if</c>
-    /// or <c>switch</c> with such a value in an arm (a labeled block's <c>break</c>s are seen as they are lowered). It tells a <c>catch</c> or <c>orelse</c> fallback that
-    /// makes its whole expression an error union, before it is lowered.</summary>
-    private bool YieldsError(Item value, string? capture) => value.Content switch
-    {
-        Zig.ErrorLit => true,
-        Zig.Field => TryErrorSetMember(value, out _, out _),
-        Zig.Ident id => Tok(id.Arg0) is var name && name != "_"
-                        && (name == capture || _symbols.Resolve(name)?.Type.Unqualified is CType.ErrorSetType),
-        Zig.Grouped g => YieldsError(g.Arg1, capture),
-        Zig.PreComptime pc => YieldsError(pc.Arg1, capture),
-        Zig.IfElseExpr { Arg4: null, Arg7: null } ie => YieldsError(ie.Arg5, capture) || YieldsError(ie.Arg8, capture),
-        Zig.SwitchExpr s => ProngsYieldError(s, capture),
-        _ => false,
-    };
-
-    /// <summary><see cref="YieldsError"/> for the value prongs of a switch; a prong that captures an error subject binds an
-    /// error.</summary>
-    private bool ProngsYieldError(Zig.SwitchExpr s, string? capture)
-    {
-        var errorSubject = YieldsError(s.Arg2, capture);
-        return Flatten(s.Arg5).Any(p => DecomposeProng(p) is { Expr: { } v } view
-            && YieldsError(v, errorSubject && view.CaptureName is { } bound ? bound : capture));
-    }
 }

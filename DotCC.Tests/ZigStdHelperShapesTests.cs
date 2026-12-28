@@ -1324,12 +1324,14 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #96: `if (c) i += 3 else i -= 1;` (an assignment then-arm ended by the `else`) lowers as the statements it
         // spells; a nested `[3][2]u64` const is ONE flat pinned block (its rows had been `stackalloc` pointers inside the
-        // static initializer); a `catch "ERR"` fallback is result-located at the payload slice (it had stayed a `byte*`).
+        // static initializer); the payload and a `catch "ERR"` fallback meet at a slice (it had stayed a `byte*`), const as
+        // the literal is.
         cs.ShouldContain("i += (uint)(3);");
         cs.ShouldContain("j = 7;");
         cs.ShouldContain("j <<= 1;");
         cs.ShouldContain("public static unsafe ulong* TABLE = Libc.GlobalArrayFrom<ulong>(new ulong[]{ 1, 2, 3, 4, 5, 6 });");
-        cs.ShouldContain("? new Slice<byte>(Libc.L(\"ERR\\0\"u8), 3UL) :");
+        cs.ShouldContain("((ConstSlice<byte>?)ErrUnion.OrNull(pick(");
+        cs.ShouldContain("?? new ConstSlice<byte>(Libc.L(\"ERR\\0\"u8), 3UL)");
     }
 
     [Theory]
@@ -6131,7 +6133,7 @@ public sealed class ZigStdHelperShapesTests
             }
             """));
         // Task #193: a loop condition is re-evaluated per iteration, so it has no hoist point for the temp. zig returns 3.
-        ex.Message.ShouldContain("`orelse` on a pointer with a non-trivial left operand");
+        ex.Message.ShouldContain("zig `orelse` is lowered as a `const`/`var` initializer");
     }
 
     [Fact]

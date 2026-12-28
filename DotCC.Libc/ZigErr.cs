@@ -106,6 +106,11 @@ public static class ErrUnion
     public static ErrUnion<T> OrError<T>(T? value, ushort code) where T : struct
         => value is { } payload ? ErrUnion<T>.Ok(payload) : ErrUnion<T>.Err(code);
 
+    /// <summary>The payload as an optional: none on error. <c>u catch null</c> is this, and <c>u catch fallback</c> is
+    /// <c>OrNull(u) ?? fallback</c> where the whole is an optional or another number or slice than the payload.</summary>
+    public static T? OrNull<T>(ErrUnion<T> u) where T : struct
+        => u.IsErr ? null : u.Value;
+
     /// <summary><c>u catch fallback</c> — yield the payload on success, else
     /// <paramref name="fallback"/>. No propagation. The lowering only uses this when
     /// <paramref name="fallback"/> is side-effect-free (a literal / variable), so
