@@ -51,20 +51,29 @@ internal sealed partial class ZigLowering
         _pendingSwitchValueLabel = label;
         return LowerSwitchStmt(subjectItem, prongsItem);
     }
-    /// <summary>A labeled value-block in a sub-expression (std.hash.XxHash3.final's `acc.digest(len, last_block: { … })`, a call
-    /// argument, task #178): its statements run in the statement's hoist, before the expression, and fill a result temp the
-    /// position reads. Refused past an earlier side-effecting operand of the same statement, whose order it would change.</summary>
-    private CExpr HoistLabeledValue(Item labeled, CType? sink)
+    /// <summary>Whether an expression is a value that only statements can yield: a labeled block or switch, or a loop.</summary>
+    private static bool IsStatementValue(Item item) => IsLabeledValue(item)
+        || item.Content is Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr;
+
+    /// <summary>A value that takes statements to yield (<see cref="IsStatementValue"/>, or an <c>if</c> or a <c>switch</c> with
+    /// such an arm) in a sub-expression (std.hash.XxHash3.final's `acc.digest(len, last_block: { … })`, a call argument, task
+    /// #178): the statements run in the statement's hoist, before the expression, and fill a result temp the position reads.
+    /// Refused past an earlier side-effecting operand of the same statement, whose order it would change.</summary>
+    private CExpr HoistChoice(Item item, CType? sink)
     {
-        var buf = RequireHoistable("labeled value-block");
+        var savedImpure = _hoistImpureSeen;
         Symbol? result = null;
-        var stmt = LowerLabeledValue(labeled, sink, temp => { result = temp; return new Seq(new List<CStmt>()); });
-        if (result is not { } resultTemp)
+        CStmt Take(Symbol temp)
         {
-            throw new IrUnsupportedException("internal: a labeled value-block produced no result temp");
+            result = temp;
+            return new Seq(new List<CStmt>());
         }
-        buf.Add(stmt);
-        return new VarRef(resultTemp) { Type = resultTemp.Type };
+        var filled = IsLabeledValue(item) ? LowerLabeledValue(item, sink, Take) : LowerValueControlFlowStmt(item, sink, Take);
+        _hoistImpureSeen = savedImpure;   // what is inside runs in the buffer, in order
+        var buf = RequireHoistable("value if/switch/block/loop in a sub-expression");
+        if (result is not { } temp) { throw new IrUnsupportedException("internal: a value of statements produced no result temp"); }
+        buf.Add(filled);
+        return new VarRef(temp) { Type = temp.Type };
     }
     /// <summary>The core of <see cref="LowerLabeledValueBlock"/>: <paramref name="lowerBody"/> lowers the body while the
     /// label's break target is pushed.</summary>

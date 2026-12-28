@@ -1859,8 +1859,8 @@ internal sealed partial class ZigLowering
     /// sink cannot hold is refused here (<see cref="RejectIntegerNarrowing"/>).</summary>
     private CExpr LowerExprSink(Item expr, CType? sink)
     {
-        // A labeled value-block in a hoistable sub-expression, result-located at the sink (task #178, see HoistLabeledValue).
-        if (_hoist is not null && expr.Content is Zig.LabeledBlock or Zig.LabeledSwitch) { return HoistLabeledValue(expr, sink); }
+        // A labeled block or a loop in a hoistable sub-expression, result-located at the sink (task #178, see HoistChoice).
+        if (_hoist is not null && IsStatementValue(expr)) { return HoistChoice(expr, sink); }
         var lowered = LowerExprSinkCore(expr, sink);
         // A value of zig's enum-literal type (task #113) meeting an enum: `sorted_vals[i] = kv.@"1"` with `kv` an element
         // of `.{ "if", .kw_if }`. The member rides in the type, so the coercion is static whatever carried the value.

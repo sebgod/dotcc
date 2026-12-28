@@ -10,7 +10,8 @@ namespace DotCC.Tests;
 /// <summary>
 /// Pins where a loop's <c>else</c> stands: after the loop, not in it, so a <c>break</c> or <c>continue</c> in it is the
 /// enclosing loop's (GH #436), and a labeled loop with one keeps its <c>continue :label</c> (GH #437). End-to-end in the
-/// <c>loop_else_jumps</c> and <c>labeled_loop_else</c> zig-oracle programs.
+/// <c>loop_else_jumps</c> and <c>labeled_loop_else</c> zig-oracle programs. And that a loop that yields a value is an operand
+/// like any other, without parentheses (GH #537).
 /// </summary>
 [Collection("ZigFrontend")]
 public sealed class ZigLoopElseTests
@@ -76,5 +77,17 @@ public sealed class ZigLoopElseTests
         // The value block's `break :blk` is a goto inside the body: it does not leave the loop, so the else is unguarded.
         EmitZig("export fn f() u32 { while (next()) |v| { const y = blk: { if (v == 3) break :blk v + 1; break :blk v; }; if (y == 4) return 40; } else return 7; }")
             .ShouldNotContain("if (Cond.B(__natural");
+    }
+
+    [Theory]
+    [InlineData("note(for ([_]u32{ 4, 1 }) |x| { if (x == n) break x; } else 9);", "note(__lv0);")]
+    [InlineData("note(while (k < 5) : (k += 1) { if (k == 3) break k; } else 9);", "note(__lv0);")]
+    [InlineData("note(1 + for ([_]u32{ 4, 1 }) |x| { if (x == n) break x; } else 9);", "note((uint)(1) + __lv0);")]
+    [InlineData("const S = struct { v: u32 }; const s = S{ .v = while (k < 5) : (k += 1) { if (k == 3) break k; } else 9 }; note(s.v);", "s = new f__S { v = __lv0 };")]
+    public void A_loop_as_an_operand_runs_ahead_of_its_statement(string statement, string use)
+    {
+        var emitted = EmitZig("export fn f(n: u32) void { var k: u32 = n; _ = &k; " + statement + " }");
+        emitted.ShouldContain("__lv0 = 9;");
+        emitted.ShouldContain(use);
     }
 }

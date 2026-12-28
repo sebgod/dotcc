@@ -22,29 +22,9 @@ internal sealed partial class ZigLowering
             {
                 // A parenthesized value-position control-flow construct — `( if … )` / `( switch … )` /
                 // `( blk: {…} )` / `( while/for … else … )` — used in a SUB-expression (Phase B of the
-                // ANF milestone). It lowers to a STATEMENT filling a result temp (LowerValueIfSwitch /
-                // LowerLabeledValueBlock / LowerLoopValue), so hoist that statement to the buffer and
-                // evaluate to the temp. The sink is unknown here (the paren's use decides it), so the
-                // temp type is inferred from the first branch/break value.
-                if (IsValueControlFlowStmt(g.Arg1) || IsLabeledValue(g.Arg1))
-                {
-                    var savedImpure = _hoistImpureSeen;
-                    Symbol? captured = null;
-                    // The consumer captures the result temp and contributes nothing (an empty Seq) — the
-                    // whole temp-filling statement goes to the buffer and the paren evaluates to the temp.
-                    Func<Symbol, CStmt> cap = sym => { captured = sym; return new Seq(new List<CStmt>()); };
-                    CStmt filled = IsLabeledValue(g.Arg1)
-                        ? LowerLabeledValue(g.Arg1, null, cap)
-                        : LowerValueControlFlowStmt(g.Arg1, null, cap);
-                    _hoistImpureSeen = savedImpure;   // internals are sequenced in the buffer
-                    var buf = RequireHoistable("value if/switch/block/loop in a sub-expression");
-                    if (captured is not { } vsym)
-                    {
-                        throw new IrUnsupportedException("internal: value control-flow did not bind a result temp");
-                    }
-                    buf.Add(filled);
-                    return new VarRef(vsym) { Type = vsym.Type };
-                }
+                // ANF milestone). The sink is unknown here (see LowerExprSink for one), so the
+                // temp type is what the branch/break values meet at.
+                if (IsValueControlFlowStmt(g.Arg1) || IsLabeledValue(g.Arg1)) { return HoistChoice(g.Arg1, null); }
                 var inner = LowerExpr(g.Arg1);
                 return new Paren(inner) { Type = inner.Type };
             }
@@ -91,8 +71,8 @@ internal sealed partial class ZigLowering
             // binary sub-operand) — it produces a value via statements, which a C# expression can't
             // host, so it's supported only as a full `=` / `return` / assignment RHS (intercepted in
             // DeclOf / LowerReturn / StmtAssign before reaching here). A clear deferred error.
-            case Zig.LabeledBlock or Zig.LabeledSwitch when _hoist is not null:
-                return HoistLabeledValue(expr, null);
+            case Zig.LabeledBlock or Zig.LabeledSwitch or Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr when _hoist is not null:
+                return HoistChoice(expr, null);
             case Zig.LabeledBlock or Zig.LabeledSwitch:
                 throw new IrUnsupportedException(
                     $"a labeled value-block (`{Tok(expr.Content is Zig.LabeledBlock lbl ? lbl.Arg0 : ((Zig.LabeledSwitch)expr.Content).Arg0)}: {{ … }}`) is supported only as a full initializer, " +
