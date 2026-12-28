@@ -1213,18 +1213,22 @@ internal sealed partial class ZigLowering
     /// <c>EnumName.member</c>.</summary>
     private CExpr ResolveEnumLit(string member, CType.Enum en)
     {
-        if (_enumMembers.TryGetValue(en.Name, out var syms) && syms.TryGetValue(member, out var sym))
-        {
-            return new EnumConstRef(sym) { Type = en };
-        }
-        throw new IrUnsupportedException($"enum '{en.Name}' has no member '{member}'");
+        return TryEnumMember(member, en)
+            ?? throw new IrUnsupportedException($"enum '{en.Name}' has no member '{member}'");
     }
 
-    /// <summary>What <c>T.name</c> stands for when <paramref name="type"/> is an enum, or a tagged union with a variant of that
-    /// name, whose tag it then is. Null for any other type.</summary>
+    /// <summary>The member <paramref name="member"/> of the enum <paramref name="en"/>, or null when it has none of that
+    /// name: a name read off an enum may also be a <c>const</c>, a <c>var</c> or a function its body declares.</summary>
+    private CExpr? TryEnumMember(string member, CType.Enum en) =>
+        _enumMembers.TryGetValue(en.Name, out var syms) && syms.TryGetValue(member, out var sym)
+            ? new EnumConstRef(sym) { Type = en }
+            : null;
+
+    /// <summary>What <c>T.name</c> stands for when <paramref name="type"/> is an enum with a member of that name, or a tagged
+    /// union with a variant of that name, whose tag it then is. Null for anything else.</summary>
     private CExpr? MemberOfEnum(CType type, string name) => type.Unqualified switch
     {
-        CType.Enum e => ResolveEnumLit(name, e),
+        CType.Enum e => TryEnumMember(name, e),
         CType.Named n when _unions.TryGetValue(n.Name, out var info) && info.Variants.ContainsKey(name) => ResolveEnumLit(name, info.TagType),
         _ => null,
     };

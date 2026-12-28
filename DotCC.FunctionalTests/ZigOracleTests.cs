@@ -12740,6 +12740,10 @@ public sealed class ZigOracleTests
         new object[] { "container_var_path_reexport",
             ZigContainerVarPathPrograms.ReexportMain, "m.zig", ZigContainerVarPathPrograms.ReexportModule,
             ZigContainerVarPathPrograms.ReexportExit, "" },
+        // The same for a var in the body of an enum or a tagged union; `n.zig` is written by the test body.
+        new object[] { "container_var_path_module_enum",
+            ZigContainerVarPathPrograms.EnumMain, "m.zig", ZigContainerVarPathPrograms.EnumModule,
+            ZigContainerVarPathPrograms.EnumExit, "" },
         // std.Target's shape (road-to-zig-std, the target-identity segment T1/T2): a module-qualified NESTED
         // type (`tgt.Cpu.Arch`, `tgt.Cpu.Arch.Family`: the module prefix, then the owner's nested containers)
         // and a container nested in an ENUM body, with methods (`arch.family()`). 64 - 16 - 38 + 10 + 22 = 42.
@@ -13560,6 +13564,10 @@ public sealed class ZigOracleTests
         if (name == "container_var_path_reexport")
         {
             File.WriteAllText(Path.Combine(workDir, "n.zig"), ZigContainerVarPathPrograms.ReexportedModule);
+        }
+        if (name == "container_var_path_module_enum")
+        {
+            File.WriteAllText(Path.Combine(workDir, "n.zig"), ZigContainerVarPathPrograms.EnumReexportedModule);
         }
         try
         {
