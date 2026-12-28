@@ -232,9 +232,11 @@ internal sealed partial class ZigLowering
         }
         // A member of a CONTAINER, however the base spells it: a name (`Type.NAME`, only when no symbol of that name is in
         // scope), a type call (`Decimal(T).min_exponent`, std.fmt.parse_float's convertSlow; `G(u8).s`) or a dotted path
-        // (`Outer.Inner.NAME`, an alias `C.I.s`, another module's `m.C.s`). The base resolves once, for every arm below.
+        // (`Outer.Inner.NAME`, an alias `C.I.s`, another module's `m.C.s`, a re-exported module's `m.n.N.s`). The base
+        // resolves once, for every arm below.
         var baseNamesValue = fld.Arg0.Content is Zig.Ident baseIdent && _symbols.Resolve(Tok(baseIdent.Arg0)) is not null;
-        var baseType = MemberBaseType(fld.Arg0);
+        var baseType = MemberBaseType(fld.Arg0)
+            ?? (fld.Arg0.Content is Zig.Field && !IsCuratedStdPath(fld.Arg0) ? TryResolveModuleNestedType(fld.Arg0)?.Type : null);
         var baseContainer = !baseNamesValue && baseType is not null ? ContainerTypeName(baseType) : null;
         if (baseContainer is not null)
         {
@@ -261,12 +263,23 @@ internal sealed partial class ZigLowering
         // `Allocating.drain` — a container's own FUNCTION named as a value (std.Io.Writer.Allocating's vtable
         // literal, `.drain = Allocating.drain`): declared on demand, then a function reference as a bare one is.
         // Declared by the module that owns the container, as a static call through the same path is (GH #453).
-        if (baseContainer is not null
-            && (_moduleGraph?.OwnerOfContainer(baseContainer) ?? this) is var methodOwner
-            && methodOwner.EnsureMethodDeclared(baseContainer, fieldName) is { Kind: SymKind.Func } containerFn
-            && !methodOwner._genericFns.ContainsKey(containerFn))
+        if (baseContainer is not null)
         {
-            return FunctionValue(containerFn);
+            var owner = _moduleGraph?.OwnerOfContainer(baseContainer) ?? this;
+            if (owner.EnsureMethodDeclared(baseContainer, fieldName) is { Kind: SymKind.Func } containerFn)
+            {
+                return owner._genericFns.ContainsKey(containerFn)
+                    ? throw new IrUnsupportedException(
+                        $"zig: generic function '{fieldName}' used as a value (it has no single address) is not supported")
+                    : FunctionValue(containerFn);
+            }
+            // The base is a type, so there is no value to read a field off: name what it does not declare. A file's own
+            // struct is left to the value path, its top-level declarations being the module's.
+            if (baseContainer != owner._fileContainer)
+            {
+                throw new IrUnsupportedException(
+                    $"zig: '{baseContainer}' has no `const`, `var`, enum member or function '{fieldName}'");
+            }
         }
         var impureBeforeBase = _hoistImpureSeen;
         return LowerFieldOfValue(LowerExpr(fld.Arg0), fld.Arg0, fieldName, impureBeforeBase);
