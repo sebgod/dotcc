@@ -1465,7 +1465,7 @@ public sealed class ZigStdHelperShapesTests
                 return @intCast(total + 20);
             }
             """);
-        cs.ShouldContain("total += (int)ZigMath.Mod(f, (float)4.0);");
+        cs.ShouldContain("total += (int)ZigMath.Mod(f, 4.0F);");
         cs.ShouldContain("total += ZigMath.DivFloor(a, 2);");
     }
 

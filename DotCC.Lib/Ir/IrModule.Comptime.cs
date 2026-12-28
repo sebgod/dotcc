@@ -883,9 +883,15 @@ internal sealed partial class IrModule
                 return new CtBool(lb.Value);
 
             case LitFloat lf:
-                return double.TryParse(lf.Text.TrimEnd('f', 'F'), NumberStyles.Float, CultureInfo.InvariantCulture, out var d)
-                    ? new CtFloat(d, lf.Type)
-                    : null;
+            {
+                var digits = lf.Text.TrimEnd('f', 'F');
+                // An `f32` is the one nearest to its spelling, which the nearest `double` need not round to.
+                if (lf.Type.Unqualified == CType.Float)
+                {
+                    return float.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture, out var single) ? new CtFloat(single, lf.Type) : null;
+                }
+                return double.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? new CtFloat(d, lf.Type) : null;
+            }
 
             case EnumConstRef ec:
                 return new CtInt(ec.Sym.ConstValue, ec.Type.Unqualified is CType.Prim or CType.Enum ? ec.Type : CType.Int);
@@ -1297,10 +1303,14 @@ internal sealed partial class IrModule
         var combined = CombineBin(b.Op, l, r);
         // Arithmetic wraps at the width the expression is typed (task #171): zig's `a +% 2` over a `u32` is a `Binary` typed
         // `uint` (no cast below 4 bytes' promotion), whose exact 128-bit sum had folded 0xFFFFFFFF +% 2 to 2^32 + 1, not 1.
-        // That is C's unsigned modulo and C#'s unchecked overflow too. A comptime_int stays exact.
-        return combined is CtInt { Value: var exact } && b.Type?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false } wrapAt
-            ? new CtInt(wrapAt.Wrap(exact), ((CtInt)combined).Type)
-            : combined;
+        // That is C's unsigned modulo and C#'s unchecked overflow too. A comptime_int stays exact. An `f32` is computed in
+        // `double`, whose result rounds to what `f32` arithmetic gives.
+        return combined switch
+        {
+            CtInt { Value: var exact } sum when b.Type?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false } wrapAt => new CtInt(wrapAt.Wrap(exact), sum.Type),
+            CtFloat when b.Type?.Unqualified == CType.Float => ConvertTo(combined, CType.Float),
+            _ => combined,
+        };
     }
 
     /// <summary>Apply a non-logical binary operator to two already-evaluated comptime values.

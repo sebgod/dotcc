@@ -106,15 +106,19 @@ internal sealed partial class ZigLowering
         };
     }
 
-    /// <summary>The type two numbers meet at: <see cref="PeerOf"/> for integers, else the wider one (a literal yields to
-    /// the other).</summary>
+    /// <summary>The type two numbers meet at: <see cref="PeerOf"/> for integers, the float of an integer and a float, else the
+    /// wider one (an untyped number yields to the other).</summary>
     private CType PeerNumber(Item l, CExpr left, Item r, CExpr right)
     {
         if (PeerOf(l, left, r, right) is { } peer) { return peer; }
         var (lt, rt) = (left.Type.Unqualified, right.Type.Unqualified);
-        if (left is LitInt or LitFloat && right is not (LitInt or LitFloat)) { return rt; }
-        if (right is LitInt or LitFloat && left is not (LitInt or LitFloat)) { return lt; }
-        return lt.SizeOf >= rt.SizeOf ? lt : rt;
+        if ((IntegerTypeOf(lt) is null) != (IntegerTypeOf(rt) is null)) { return IntegerTypeOf(lt) is null ? lt : rt; }
+        return (IsUntypedNumber(l, left), IsUntypedNumber(r, right)) switch
+        {
+            (true, false) => rt,
+            (false, true) => lt,
+            _ => lt.SizeOf >= rt.SizeOf ? lt : rt,
+        };
     }
 
     /// <summary>An operand of an operator that computes in <paramref name="t"/>. C# converts a typed one by itself, since its
@@ -251,10 +255,9 @@ internal sealed partial class ZigLowering
     /// <summary>Convert an operand to the type its operator works at, skipping the cast when
     /// it already has that type, so <c>i32 +| i32</c> emits <c>ZigMath.SatAdd(a, b)</c> with no
     /// redundant casts, while <c>u8 +| 5</c> casts the literal so C# infers <c>byte</c>.</summary>
-    private static CExpr CoerceToPeer(CExpr e, CType t)
+    private CExpr CoerceToPeer(CExpr e, CType t)
         => e.Type.Unqualified.Equals(t) ? e
-            // An untyped float literal at an `f128` peer is rounded at 128 bits, not converted from a double (task #214).
-            : t is CType.Float128Type && RetypeFloatLiteralTree(e, t) is { } quad ? quad
+            : FloatPrecision(t) is not null && IsUntypedFloat(e) ? FloatAt(e, t)
             : new Cast(t, e) { Type = t, InRange = true };
 
     /// <summary>Lower a Zig SATURATING compound assignment (<c>x op|= y</c>). There is no native C#
@@ -653,10 +656,12 @@ internal sealed partial class ZigLowering
     /// optional type is that optional, not the bare <c>null</c>, which is another value at a <c>?E!?u8</c>. An integer takes
     /// the type along: a literal is a plain <c>int</c> at every integer type, which is all that a store needs, but a reader
     /// has only the value to go by (<c>limits.max +% 100</c> wraps in the <c>u8</c> that <c>max</c> is). In the three types
-    /// that carry a <c>comptime_int</c> too, a cast to the type it has already says that it is declared.</summary>
+    /// that carry a <c>comptime_int</c> too, a cast to the type it has already says that it is declared. So it does of an
+    /// <c>f64</c>, whose bare literal is an untyped float.</summary>
     private CExpr OfDeclaredType(CExpr value, CType? declared)
     {
         if (declared?.Unqualified is CType.Optional && Unparen(value) is NullPtr) { return new DefaultLit { Type = declared }; }
+        if (declared?.Unqualified == CType.Double && IsUntypedFloat(value)) { return new Cast(CType.Double, value) { Type = CType.Double }; }
         if (IntegerTypeOf(declared) is not { IsComptimeInt: false } type || IntegerTypeOf(value.Type) is null) { return value; }
         if (_ir.ConstEval128(value) is { } known && type.Holds(known)) { value = IntegerLiteral(known, type); }
         var same = value.Type.Unqualified.Equals(type);

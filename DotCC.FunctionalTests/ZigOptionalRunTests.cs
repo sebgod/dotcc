@@ -18,7 +18,8 @@ namespace DotCC.FunctionalTests;
 /// payload capture, each call running once. And for the variants of a tagged union (a value <c>switch</c> over one,
 /// GH #492, and a <c>void</c> variant, GH #497: <see cref="ZigUnionVariantPrograms"/>), each program with its own exit
 /// code. And for a value that is one of several strings or arrays (GH #513, <see cref="ZigPeerTypePrograms"/>), or beside a
-/// <c>null</c>, an optional or an error (GH #515, #516, #534, <see cref="ZigPeerOptionalPrograms"/>).
+/// <c>null</c>, an optional or an error (GH #515, #516, #534, <see cref="ZigPeerOptionalPrograms"/>). And for the type that a
+/// value has, and what a place takes of another one (<see cref="ZigPlacePrograms"/>).
 /// </summary>
 public class ZigOptionalRunTests
 {
@@ -76,6 +77,14 @@ public class ZigOptionalRunTests
     [Theory]
     [MemberData(nameof(ZigPeerOptionalPrograms.All), MemberType = typeof(ZigPeerOptionalPrograms))]
     public void A_value_beside_a_null_an_optional_or_an_error_has_the_type_and_value_that_zig_gives_it(string name, string source)
+    {
+        name.ShouldNotBeNullOrEmpty();
+        Run(source).exit.ShouldBe(200);
+    }
+
+    [Theory]
+    [MemberData(nameof(ZigPlacePrograms.All), MemberType = typeof(ZigPlacePrograms))]
+    public void A_value_has_the_type_that_zig_gives_it_and_goes_where_zig_takes_it(string name, string source)
     {
         name.ShouldNotBeNullOrEmpty();
         Run(source).exit.ShouldBe(200);

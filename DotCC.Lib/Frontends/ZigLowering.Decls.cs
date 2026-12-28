@@ -2218,6 +2218,8 @@ internal sealed partial class ZigLowering
     {
         LitFloat f => f with { Type = type },
         VarRef v when floatConsts is not null && floatConsts.TryGetValue(v.Sym, out var tree) => RetypeFloatLiteralTree(tree, type, floatConsts),
+        Paren p when RetypeFloatLiteralTree(p.Inner, type, floatConsts) is { } inner => p with { Inner = inner, Type = type },
+        ComptimeFold { Inner: VarRef v } when floatConsts is not null && floatConsts.ContainsKey(v.Sym) => RetypeFloatLiteralTree(v, type, floatConsts),
         Unary { Op: UnOp.Neg or UnOp.Plus } u when RetypeFloatLiteralTree(u.Operand, type, floatConsts) is { } operand
             => u with { Operand = operand, Type = type },
         Binary { Op: BinOp.Add or BinOp.Sub or BinOp.Mul or BinOp.Div } b
@@ -2288,14 +2290,10 @@ internal sealed partial class ZigLowering
     private readonly Dictionary<Symbol, CExpr> _comptimeFloatConsts = new();
 
     /// <summary>Record <paramref name="sym"/> as a comptime_float const when it is an untyped const whose initializer is
-    /// a float literal tree (<see cref="RetypeFloatLiteralTree"/>).</summary>
+    /// one (<see cref="IsUntypedFloat"/>).</summary>
     private void NoteComptimeFloatConst(Symbol sym, bool isConst, CType? declared, CExpr init)
     {
-        if (isConst && declared is null && init.Type?.Unqualified == CType.Double
-            && RetypeFloatLiteralTree(init, CType.Float128, _comptimeFloatConsts) is not null)
-        {
-            _comptimeFloatConsts[sym] = init;
-        }
+        if (isConst && declared is null && IsUntypedFloat(init)) { _comptimeFloatConsts[sym] = init; }
     }
 
     /// <summary>Local <c>const</c>s bound to a comptime STRING (<c>const tag = @tagName(key);</c>), with its text: a
@@ -2852,7 +2850,11 @@ internal sealed partial class ZigLowering
                     throw new IrUnsupportedException($"zig `{bname}` expects (float); got {bargs.Count} argument(s)");
                 }
                 var floatArg = PayloadOf(sink)?.Unqualified == CType.Float ? LowerExprSink(bargs[0], CType.Float) : LowerExpr(bargs[0]);
-                return FloatMathBuiltin(bname, floatArg);
+                var result = FloatMathBuiltin(bname, floatArg);
+                // One that rounds gives the integer that is wanted: `const n: u8 = @floor(x);`.
+                return bname is "@floor" or "@ceil" or "@trunc" or "@round" && PayloadOf(sink) is { } wanted && IntegerTypeOf(wanted) is not null
+                    ? new Cast(wanted, result) { Type = wanted, InRange = true }
+                    : result;
             }
             case "@abs":
             {

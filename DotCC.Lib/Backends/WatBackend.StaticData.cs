@@ -418,6 +418,7 @@ internal sealed partial class WatBackend
                     if (s is "inf" or "+inf") { d = double.PositiveInfinity; }
                     else if (s == "-inf") { d = double.NegativeInfinity; }
                     else if (s is "nan" or "+nan" or "-nan") { d = double.NaN; }
+                    else if (t == 'f') { return float.TryParse(s, NumberStyles.Float, inv, out var single) ? B32(single) : null; }   // rounded once
                     else if (!double.TryParse(s, NumberStyles.Float, inv, out d)) { return null; }
                     return t == 'f' ? B32((float)d) : B64(d);
             }
