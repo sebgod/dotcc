@@ -335,7 +335,7 @@ internal sealed partial class ZigLowering
             static CStmt ThrowValueProng() => throw new IrUnsupportedException(
                 "a value-position switch prong must yield a value (`v => expr` or `v => blk: {… break :blk v;}`) "
                 + "or jump (`v => return …`); a void block prong or a `|*x|` capture in a switch expression is not supported yet");
-            var labels = LowerCaseVals(caseVals, subject.Type);
+            var labels = LowerCaseVals(caseVals, subject);
             var stmts = new List<CStmt>();
             _symbols.EnterScope();
             try

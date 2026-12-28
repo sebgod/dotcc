@@ -15,7 +15,9 @@ namespace DotCC.Tests;
 /// real C# enums, which reject both <c>switch(int){ case Enum.X }</c> and
 /// <c>switch(Enum){ case (int)… }</c>, so it decays the subject and the
 /// enumerator case labels to <c>(int)</c> (uniform int = pure C semantics).
-/// End-to-end in the <c>enum-switch-int/</c> fixture.
+/// A truth value, a comparison or a <c>_Bool</c>, is promoted to an <c>int</c> in the same way, since C# has no
+/// constants of the <c>CBool</c> that carries one.
+/// End-to-end in the <c>enum-switch-int/</c> and <c>switch-truth-value/</c> fixtures.
 /// </summary>
 [Collection("EnumSwitch")]
 public sealed class EnumSwitchTests
@@ -73,6 +75,17 @@ public sealed class EnumSwitchTests
             emitted.ShouldContain("switch ((int)t)");
             emitted.ShouldContain("case (int)Tok.TK_NAME:");
         }
+        finally { File.Delete(src); }
+    }
+
+    [Theory]
+    [InlineData("x > 3", "switch ((x > 3 ? 1 : 0))")]
+    [InlineData("x && x", "switch ((x != 0 && x != 0 ? 1 : 0))")]
+    [InlineData("(_Bool)x", "switch ((Cond.B((CBool)x) ? 1 : 0))")]
+    public void truth_value_switch_subject_is_promoted_to_int(string subject, string expected)
+    {
+        var src = WriteTemp($"int f(int x) {{ switch ({subject}) {{ case 1: return 10; default: return 0; }} }}\nint main(void) {{ return f(1); }}\n");
+        try { Compiler.EmitCSharp(new[] { src }).ShouldContain(expected); }
         finally { File.Delete(src); }
     }
 

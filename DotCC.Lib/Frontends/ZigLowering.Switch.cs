@@ -61,7 +61,7 @@ internal sealed partial class ZigLowering
             var prong = DecomposeProng(prongItem);
             if (prong.CaptureName is { } cap && cap != "_") { return null; }
             if (prong.CaseVals.Content is Zig.CaseElse) { elseProng = prong; continue; }
-            foreach (var label in LowerCaseVals(prong.CaseVals, subject.Type))
+            foreach (var label in LowerCaseVals(prong.CaseVals, subject))
             {
                 if (label.CaseExpr is not { } ce || _ir.ConstEval(ce) is not { } lo) { return null; }
                 var hi = label.HiExpr is { } he ? _ir.ConstEval(he) : lo;
@@ -329,7 +329,7 @@ internal sealed partial class ZigLowering
             // return propagates correctly.
             var caseVals = view.CaseVals;
             var body = new List<CStmt> { LowerRuntimeProngBody(view) };
-            var labels = LowerCaseVals(caseVals, subject.Type); // case values compare against the subject
+            var labels = LowerCaseVals(caseVals, subject); // case values compare against the subject
             if (!EndsInJump(body)) { body.Add(new Break()); }   // no Zig fall-through
             sections.Add(new SwitchSection(labels, body));
         }
@@ -338,7 +338,7 @@ internal sealed partial class ZigLowering
         // its end (std.array_hash_map's capacityIndexSize, CS0161, task #135). An error switch with no `else` names every
         // error of its set the same way (std.Io.Reader.peekDelimiterInclusive's `} else |err| switch (err) { … }`, task
         // #202).
-        if (subject.Type?.Unqualified is CType.Enum or CType.ErrorSetType
+        if ((subject.Type?.Unqualified is CType.Enum or CType.ErrorSetType || IsZigBoolValue(subject))
             && sections.All(s => s.Labels.All(l => l.CaseExpr is not null)))
         {
             sections.Add(new SwitchSection(new List<SwitchLabel> { new SwitchLabel(null) }, new List<CStmt>
@@ -356,7 +356,7 @@ internal sealed partial class ZigLowering
     private SwitchSection LowerErrorCaptureSection(Item prongItem, CExpr subject)
     {
         var prong = DecomposeProng(prongItem);
-        var labels = LowerCaseVals(prong.CaseVals, subject.Type);
+        var labels = LowerCaseVals(prong.CaseVals, subject);
         var stmts = new List<CStmt>();
         _symbols.EnterScope();
         try
@@ -518,7 +518,7 @@ internal sealed partial class ZigLowering
             if (onlyCase is null) { RejectUnionRange(caseVals, info); }
             // `.variant` → EnumConstRef(U_Tag.variant); an unrolled `inline` prong has the one variant it stands for.
             var labels = onlyCase is { } one
-                ? new List<SwitchLabel> { new SwitchLabel(CaseLabelValue(one, info.TagType)) }
+                ? new List<SwitchLabel> { new SwitchLabel(CaseLabelValue(one, info.TagType, info.TagType)) }
                 : LowerCaseVals(caseVals, info.TagType);
 
             // Lower the body statements; a `return` reuses the statement return-lowering (error-union
@@ -635,7 +635,13 @@ internal sealed partial class ZigLowering
     /// subject type as its sink (so a <c>.member</c> case resolves when switching on an enum). An
     /// inclusive range element <c>lo...hi</c> (Milestone L, part 4) becomes a range label
     /// (<see cref="SwitchLabel.HiExpr"/> set) → a relational pattern in the backend.</summary>
-    private List<SwitchLabel> LowerCaseVals(Item caseVals, CType? sink)
+    private List<SwitchLabel> LowerCaseVals(Item caseVals, CExpr subject)
+        => IsZigBoolValue(subject) ? LowerCaseVals(caseVals, CType.Int, CType.Bool) : LowerCaseVals(caseVals, subject.Type);
+
+    /// <summary>The labels of a prong for a subject of type <paramref name="sink"/>, which zig may type otherwise
+    /// (<paramref name="place"/>): a <c>bool</c> is switched over as a number, and its labels are <c>true</c> and
+    /// <c>false</c>.</summary>
+    private List<SwitchLabel> LowerCaseVals(Item caseVals, CType sink, CType? place = null)
     {
         if (caseVals.Content is Zig.CaseElse)
         {
@@ -645,18 +651,18 @@ internal sealed partial class ZigLowering
         foreach (var (lo, hi) in WalkCaseValItems(caseVals))
         {
             labels.Add(hi is null
-                ? new SwitchLabel(CaseLabelValue(lo, sink))
-                : new SwitchLabel(CaseLabelValue(lo, sink), CaseLabelValue(hi, sink)));
+                ? new SwitchLabel(CaseLabelValue(lo, sink, place ?? sink))
+                : new SwitchLabel(CaseLabelValue(lo, sink, place ?? sink), CaseLabelValue(hi, sink, place ?? sink)));
         }
         return labels;
     }
-    /// <summary>One case value: lowered at the subject type, and an integer one that names a comptime const
-    /// (std.sort.pdq's `max_swaps => .decreasing`, `const max_swaps = 4 * 3;`) folded to a literal, since a C# case
-    /// label must be a constant of the subject's type.</summary>
-    private CExpr CaseLabelValue(Item item, CType? sink)
+    /// <summary>One case value: lowered at the zig type <paramref name="place"/> of the subject, and an integer one that names a
+    /// comptime const (std.sort.pdq's `max_swaps => .decreasing`, `const max_swaps = 4 * 3;`) folded to a literal, since a C#
+    /// case label must be a constant of the subject's type.</summary>
+    private CExpr CaseLabelValue(Item item, CType sink, CType place)
     {
-        var lowered = LowerExprSink(item, sink);
-        if (lowered is not LitInt && sink?.Unqualified is CType.Prim { Integer: true } && _ir.ConstEval(lowered) is { } v)
+        var lowered = LowerExprSink(item, place);
+        if (lowered is not LitInt && sink.Unqualified is CType.Prim { Integer: true } && _ir.ConstEval(lowered) is { } v)
         {
             return ComptimeVarLit(v, sink);
         }
@@ -754,7 +760,7 @@ internal sealed partial class ZigLowering
                 armHoists.Add(new List<CStmt> { WithSwitchBarrier(() => LowerBlock(voidBlock)) });
                 var voidValue = new DefaultLit { Type = CType.Void };
                 armValues.Add((voidBlock, voidValue));
-                arms.Add(new SwitchExprArm(pe.CaseVals.Content is Zig.CaseElse ? null : LowerCaseVals(pe.CaseVals, subject.Type), voidValue));
+                arms.Add(new SwitchExprArm(pe.CaseVals.Content is Zig.CaseElse ? null : LowerCaseVals(pe.CaseVals, subject), voidValue));
                 continue;
             }
             if (pe is not { Expr: { } peValue, CaptureName: null } || prongItem.Content is Zig.InlineProng)
@@ -775,7 +781,7 @@ internal sealed partial class ZigLowering
             // statement switch.
             arms.Add(pe.CaseVals.Content is Zig.CaseElse
                 ? new SwitchExprArm(null, value)
-                : new SwitchExprArm(LowerCaseVals(pe.CaseVals, subject.Type), value));
+                : new SwitchExprArm(LowerCaseVals(pe.CaseVals, subject), value));
         }
         // A Zig switch over an error set or enum is exhaustive — real zig proves the prongs cover
         // every member, so no `else` is required. dotcc erases an error set to a flat `ushort` and
@@ -785,7 +791,7 @@ internal sealed partial class ZigLowering
         // requires) only that arm's values reach it, so it is semantics-preserving. (Milestone X,
         // part 3b.) A plain integer subject is left alone: there an `else` IS required, so a missing
         // default reflects a genuinely non-exhaustive switch.
-        if (subject.Type.Unqualified is CType.ErrorSetType or CType.Enum
+        if ((subject.Type.Unqualified is CType.ErrorSetType or CType.Enum || IsZigBoolValue(subject))
             && arms.Count > 0
             && !arms.Any(a => a.Labels is null))
         {

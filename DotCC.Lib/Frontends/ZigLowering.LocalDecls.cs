@@ -244,7 +244,7 @@ internal sealed partial class ZigLowering
                 {
                     if (!IsPlainValueProng(prong) || DecomposeProng(prong) is not { Expr: { } armValue } pe) { return null; }
                     if (pe.CaseVals.Content is Zig.CaseElse) { elseArm = armValue; continue; }
-                    foreach (var label in LowerCaseVals(pe.CaseVals, subject.Type))
+                    foreach (var label in LowerCaseVals(pe.CaseVals, subject))
                     {
                         if (label.HiExpr is null && label.CaseExpr is { } ce && _ir.ConstEval(ce) == v)
                         {
