@@ -13,11 +13,10 @@ namespace DotCC.Libc;
 /// <c>DotCC.Libc.dll</c> for the unit tests, exactly like <see cref="ErrUnion{T}"/> / <see cref="CBool"/>.
 /// </summary>
 /// <remarks>
-/// The curated subset mirrors the campaign's "grow on purpose" stance: only the two most common
-/// assertions are modeled today (<c>expect</c>, <c>expectEqual</c>); any other <c>std.testing</c>
-/// member is a clear, specific cut at the lowering site. <c>expectEqual</c> requires the two operands
-/// to be the same <c>unmanaged</c> + <see cref="System.IEquatable{T}"/> type (C# infers <c>T</c> from
-/// the call), which covers the integer / float / bool / enum scalars a leaf test compares.
+/// The curated subset mirrors the campaign's "grow on purpose" stance: any other <c>std.testing</c>
+/// member is a clear, specific cut at the lowering site. Whether two values are the same is decided by
+/// the emitted program, which knows their type; <c>expectEqual</c> and <c>expectEqualSlices</c> are only
+/// told.
 /// </remarks>
 public static class ZigTesting
 {
@@ -42,17 +41,10 @@ public static class ZigTesting
     public static ZeroErrUnion<Unit> expect(CBool ok) =>
         (int)ok != 0 ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestUnexpectedResult);
 
-    /// <summary><c>std.testing.expectEqual(expected, actual)</c> — <c>Ok</c> when the two are
-    /// equal, else an error union carrying <see cref="TestExpectedEqual"/>.</summary>
-    public static ZeroErrUnion<Unit> expectEqual<T>(T expected, T actual) where T : unmanaged, System.IEquatable<T> =>
-        expected.Equals(actual) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqual);
-
-    /// <summary><c>std.testing.expectEqual</c> of two optionals (<c>expectEqual(@as(?u8, null), it.next())</c>): equal when
-    /// both are null, or both present and equal. An overload, since a C# <c>T?</c> meets neither constraint of the one
-    /// above.</summary>
-    public static ZeroErrUnion<Unit> expectEqual<T>(System.Nullable<T> expected, System.Nullable<T> actual)
-        where T : unmanaged, System.IEquatable<T> =>
-        System.Nullable.Equals(expected, actual) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqual);
+    /// <summary><c>std.testing.expectEqual(expected, actual)</c>: <c>Ok</c> when the two are the
+    /// <paramref name="same"/>, else an error union carrying <see cref="TestExpectedEqual"/>.</summary>
+    public static ZeroErrUnion<Unit> expectEqual(CBool same) =>
+        (int)same != 0 ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqual);
 
     /// <summary><c>std.testing.expectError(expected, actual)</c> — <c>Ok</c> when <paramref name="actual"/>
     /// is an error whose code equals <paramref name="expected"/> (an <c>error.X</c> code); else an error
@@ -69,14 +61,8 @@ public static class ZigTesting
     public static ZeroErrUnion<Unit> expectEqualStrings(ConstSlice<byte> expected, ConstSlice<byte> actual) =>
         expected.AsSpan().SequenceEqual(actual.AsSpan()) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqualSlices);
 
-    /// <summary><c>std.testing.expectEqualSlices(T, expected, actual)</c> — element-wise slice equality
-    /// (the element type <c>T</c> is inferred by C# from the operands), <c>Ok</c> when equal else
-    /// <see cref="TestExpectedEqualSlices"/>.</summary>
-    public static ZeroErrUnion<Unit> expectEqualSlices<T>(ConstSlice<T> expected, ConstSlice<T> actual)
-        where T : unmanaged, System.IEquatable<T> =>
-        expected.AsSpan().SequenceEqual(actual.AsSpan()) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqualSlices);
-
-    /// <summary><c>std.testing.expectEqualSlices</c> over optional elements, compared as <c>std.mem.eql</c> does.</summary>
-    public static ZeroErrUnion<Unit> expectEqualSlices<T>(ConstSlice<T?> expected, ConstSlice<T?> actual) where T : unmanaged =>
-        ZigMem.Eql<T?>(expected, actual) ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqualSlices);
+    /// <summary><c>std.testing.expectEqualSlices(T, expected, actual)</c>: <c>Ok</c> when the two have the
+    /// <paramref name="same"/> elements, else <see cref="TestExpectedEqualSlices"/>.</summary>
+    public static ZeroErrUnion<Unit> expectEqualSlices(CBool same) =>
+        (int)same != 0 ? ZeroErrUnion<Unit>.Ok(default) : ZeroErrUnion<Unit>.Err(TestExpectedEqualSlices);
 }

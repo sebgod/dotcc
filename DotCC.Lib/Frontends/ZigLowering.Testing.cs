@@ -30,18 +30,10 @@ internal sealed partial class ZigLowering
         };
     }
 
-    /// <summary>Lower <c>std.testing.expectEqual(expected, actual)</c> (a registry row). Both operands lower with their
-    /// natural types; C# infers the generic <c>T</c> at the emitted call. Real Zig also requires
-    /// <c>@TypeOf(expected) == @TypeOf(actual)</c>.</summary>
+    /// <summary>Lower <c>std.testing.expectEqual(expected, actual)</c> (a registry row): the two are compared at the type
+    /// that they meet at (<see cref="SameValues"/>).</summary>
     internal CExpr LowerTestingExpectEqual(IReadOnlyList<Item> argItems)
-    {
-        var expected = LowerExpr(argItems[0]);
-        var actual = LowerExpr(argItems[1]);
-        return new Call("ZigTesting.expectEqual", new List<CExpr> { expected, actual })
-        {
-            Type = TestingResult,
-        };
-    }
+        => new Call("ZigTesting.expectEqual", new List<CExpr> { SameValues(argItems[0], argItems[1]) }, new List<CType> { CType.Bool }) { Type = TestingResult };
 
     /// <summary>Lower <c>std.testing.expectError(expected_error, actual)</c> (a registry row). <c>error.X</c> lowers to
     /// its flat code (<c>CType.ErrorSet</c> to <c>ushort</c>); the actual result must be an error union (the
@@ -75,15 +67,12 @@ internal sealed partial class ZigLowering
         };
     }
 
-    /// <summary>Lower <c>std.testing.expectEqualSlices(T, expected, actual)</c> (a registry row). The first argument is
-    /// the element TYPE (like <c>std.mem.eql</c>); C# infers the generic <c>T</c> from the coerced slice operands, so it is
-    /// not passed through to the emitted call.</summary>
+    /// <summary>Lower <c>std.testing.expectEqualSlices(T, expected, actual)</c> (a registry row): both as <c>[]const T</c>,
+    /// element by element (<see cref="SameElements"/>).</summary>
     internal CExpr LowerTestingExpectEqualSlices(IReadOnlyList<Item> argItems)
     {
-        var elem = LowerType(argItems[0]).Unqualified;
-        return new Call("ZigTesting.expectEqualSlices", new List<CExpr> { ConstSliceArg(argItems[1], elem), ConstSliceArg(argItems[2], elem) })
-        {
-            Type = TestingResult,
-        };
+        var element = LowerType(argItems[0]).Unqualified;
+        var same = SameElements(ConstSliceArg(argItems[1], element), ConstSliceArg(argItems[2], element), element);
+        return new Call("ZigTesting.expectEqualSlices", new List<CExpr> { same }, new List<CType> { CType.Bool }) { Type = TestingResult };
     }
 }

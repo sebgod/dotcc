@@ -572,7 +572,13 @@ PASSES when its body returns normally and FAILS when it returns an error (a prop
 `return error.X`) or panics. `main` is ignored in test mode (as in real `zig test`). The curated
 assertions — `expect(ok)`, `expectEqual(expected, actual)`, `expectError(expected_error, result)`,
 `expectEqualStrings(a, b)`, and `expectEqualSlices(T, a, b)` — each return an error union so `try`
-propagates a failure to the test boundary; more grow on demand. The runner's output is dotcc's own shape
+propagates a failure to the test boundary; more grow on demand. `expectEqual` takes both values at the
+type that they meet at, as the arms of an `if` are (GH #562: `expectEqual(5, k)`, `expectEqual(null, o)`,
+`expectEqual(.big, kind)`), and compares them as zig does: numbers, pointers and other single values by
+`==` (so a NaN is never equal), a slice by its pointer and length, and what has parts (an array, a struct,
+a tuple, a tagged union, an optional or an error union of one) by each of them, in one function per type.
+`expectEqualSlices` compares its elements that way. A union without a tag is a loud cut. Nothing is
+printed about a difference. The runner's output is dotcc's own shape
 (real `zig test` output is timing-dependent, so it is not byte-matched).
 
 **Permanent:** `async`/`suspend`, inline assembly (the managed-target root below —
