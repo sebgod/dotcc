@@ -400,5 +400,5 @@ public static class ZigVec
     public static T Get<T>(System.Runtime.Intrinsics.Vector512<T> v, ulong i) => v[(int)i];
 
     /// <summary><c>m[i]</c> of a bool vector: bit <c>i</c> of the lane mask.</summary>
-    public static bool Bit(ulong mask, ulong i) => ((mask >> (int)i) & 1) != 0;
+    public static CBool Bit(ulong mask, ulong i) => ((mask >> (int)i) & 1) != 0;
 }

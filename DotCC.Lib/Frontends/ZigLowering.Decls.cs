@@ -2604,20 +2604,14 @@ internal sealed partial class ZigLowering
                 {
                     throw new IrUnsupportedException($"zig `@intFromBool` expects (bool); got {bargs.Count} argument(s)");
                 }
-                // A bool settled at compile time (a `const b = comptime …;` read, task #121) is its 0 or 1: C# does not cast a
-                // `bool` literal to `int`.
+                // A bool settled at compile time (a `const b = comptime …;` read, task #121) is its 0 or 1.
                 var boolOperand = LowerExpr(bargs[0]);
                 var settled = (boolOperand as ComptimeFold)?.Resolved ?? boolOperand;
                 if (settled is LitBool { Value: var settledBool })
                 {
                     return IntegerLiteral(settledBool ? 1 : 0, CType.IntegerOf(1, signed: false));
                 }
-                // A runtime helper's result is a C# `bool` (the curated std.mem.eql's `ZigMem.Eql`), which has no cast to
-                // `int` as CBool has: pick 1 or 0 instead (`@intFromBool(std.mem.eql(u8, &a, &b))`, task #156's Blake3 check).
-                CExpr boolValue = boolOperand is ZigMemCall
-                    ? new CondExpr(boolOperand, IntLit(1), IntLit(0)) { Type = CType.Int }
-                    : new Cast(CType.Int, boolOperand) { Type = CType.Int };
-                return Narrowed(boolValue, CType.IntegerOf(1, signed: false), wraps: false);
+                return Narrowed(new Cast(CType.Int, boolOperand) { Type = CType.Int }, CType.IntegerOf(1, signed: false), wraps: false);
             case "@sizeOf":
                 // `@sizeOf(T)` — the byte size as `usize`. Reuses the C `sizeof` IR (folded for a
                 // user aggregate via the layout model, else C#'s `sizeof(T)`).

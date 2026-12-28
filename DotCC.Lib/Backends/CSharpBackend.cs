@@ -638,11 +638,28 @@ internal sealed partial class CSharpBackend
         return e is Binary { Op: BinOp.Eq or BinOp.Ne or BinOp.Lt or BinOp.Gt or BinOp.Le or BinOp.Ge or BinOp.LogAnd or BinOp.LogOr };
     }
 
-    /// <summary>A binary operator over the integers that its enum operands are (<see cref="DecayEnum"/>). A zig optional enum
-    /// is none, and C# compares it with the enum itself.</summary>
-    private static Binary DecayOperands(Binary b) => b.Left.Type.Unqualified is CType.Optional || b.Right.Type.Unqualified is CType.Optional
-        ? b
-        : b with { Left = DecayEnum(b.Left), Right = DecayEnum(b.Right) };
+    /// <summary>A <c>_Bool</c> as a number that C counts with: an operand, or what is cast to one. C# converts a <c>CBool</c> by
+    /// itself, but not its own <c>bool</c>. That is what a literal is, which stands for a number, and what the flag of an optional
+    /// or an error union, some runtime helpers and a choice may be, which go through a <c>CBool</c>.</summary>
+    private static CExpr DecayBool(CExpr e) => e switch
+    {
+        Paren p => DecayBool(p.Inner) is var inner && ReferenceEquals(inner, p.Inner) ? p : inner,
+        ComptimeFold { Resolved: { } known } => DecayBool(known),
+        LitBool literal => new LitInt(literal.Value ? "1" : "0", literal.Value ? 1 : 0) { Type = CType.Int, Pos = e.Pos },
+        ZigMemCall or ResizeCall or CondExpr or SwitchExpr or Member { Field: "HasValue" or "IsErr", Base.Type.Unqualified: CType.Optional or CType.ErrorUnion }
+            when e.Type.Unqualified is CType.Prim { Name: "_Bool" } => new Cast(CType.Bool, e) { Type = CType.Bool, Pos = e.Pos },
+        _ => e,
+    };
+
+    /// <summary>A binary operator over the numbers that its truth values (<see cref="DecayBool"/>) and its enum operands
+    /// (<see cref="DecayEnum"/>) are. A zig optional enum is none, and C# compares it with the enum itself.</summary>
+    private static Binary DecayOperands(Binary b)
+    {
+        var (left, right) = (DecayBool(b.Left), DecayBool(b.Right));
+        return left.Type.Unqualified is CType.Optional || right.Type.Unqualified is CType.Optional
+            ? b with { Left = left, Right = right }
+            : b with { Left = DecayEnum(left), Right = DecayEnum(right) };
+    }
 
     /// <summary>Pack a maximal run of consecutive bit-fields into MSVC-style storage
     /// units and emit them. A unit is a single private backing field of the declared
@@ -3300,6 +3317,7 @@ internal sealed partial class CSharpBackend
                 }
             case Assign { CompoundOp: { } cop } a:
                 {
+                    a = a with { Value = DecayBool(a.Value) };
                     // C#'s own operator (IsCSharpCompound) narrows the RESULT back only when
                     // the RHS is implicitly convertible to the target (12.21.4), so `int +=
                     // long`, `long |= ulong` and `byte |= intExpr` are CS0266/CS0019 where C
@@ -3448,6 +3466,7 @@ internal sealed partial class CSharpBackend
     // renders them as the C# bool they already are.
     private (string, int) RenderBinary(Binary b)
     {
+        if (b.Op is BinOp.LogAnd or BinOp.LogOr) { return ($"((CBool)({Truth(b).Text}))", PPrimary); }
         // C treats an enum operand as its underlying integer in every binary
         // context; C# allows few enum operators, so decay each operand first.
         b = DecayOperands(b);
@@ -3456,8 +3475,6 @@ internal sealed partial class CSharpBackend
         {
             case BinOp.Eq or BinOp.Ne or BinOp.Lt or BinOp.Gt or BinOp.Le or BinOp.Ge:
                 return ($"((CBool)({RelationalText(b)}))", PPrimary);
-            case BinOp.LogAnd or BinOp.LogOr:
-                return ($"((CBool)({Truth(b).Text}))", PPrimary);
             case BinOp.Shl or BinOp.Shr:
                 {
                     // A shift's operands are promoted INDEPENDENTLY (the right operand
@@ -3746,7 +3763,11 @@ internal sealed partial class CSharpBackend
         {
             return wrapped;
         }
-        if (c.Target.Unqualified is CType.Prim) { c = c with { Operand = Promoted(c.Operand) }; }
+        if (c.Target.Unqualified is CType.Prim to)
+        {
+            c = c with { Operand = Promoted(c.Operand) };
+            if (to.Name != "_Bool") { c = c with { Operand = DecayBool(c.Operand) }; }
+        }
         var operandText = Sub(c.Operand, PUnary);
         var targetText = Cs(c.Target);
         // `(System.UInt128)*a` parses as a MULTIPLICATION in C#: a cast to a NON-keyword type followed by a unary
