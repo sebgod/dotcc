@@ -1138,6 +1138,39 @@ public sealed class ZigOracleTests
             "const Color = enum(u8) { red, green, blue };\n" +
             "fn rank(c: Color) u8 { return switch (c) { .red => 10, .green => 20, else => 12 }; }\n" +
             "pub fn main() u8 { return rank(.green) + rank(.blue) + rank(.red); }\n", 42, "" },
+        // A `bool` has two labels and needs no `else`, as a value and as a statement. C# has no constants of the `CBool` that
+        // carries one, so the subject is taken as a number.
+        new object[] { "switch_over_a_bool", """
+            fn value(k: u8) u8 {
+                return switch (k > 2) {
+                    true => k,
+                    false => 0,
+                };
+            }
+            fn named(b: bool) u8 {
+                switch (b) {
+                    true => return 5,
+                    false => return 6,
+                }
+            }
+            fn counted(b: bool) u8 {
+                var n: u8 = 0;
+                switch (b) {
+                    true => n += 1,
+                    false => n += 2,
+                }
+                return n;
+            }
+            pub fn main() u8 {
+                var k: u8 = 3;
+                _ = &k;
+                const picked = switch (k == 4 or k == 3) {
+                    false => 10,
+                    true => k * 2,
+                };
+                return value(3) + value(1) + named(true) + named(false) * 2 + counted(k == 3) + counted(k == 4) + picked;
+            }
+            """, 29, "" },
 
         // --- Milestone L (part 2): labeled block as a value (exit-code only) ---
         // A typed-decl labeled value-block with an intermediate local. 10*2 + 22 = 42.

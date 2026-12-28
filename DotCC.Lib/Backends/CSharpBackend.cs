@@ -606,6 +606,20 @@ internal sealed partial class CSharpBackend
             ? new Cast(en.Underlying, e) { Type = en.Underlying, Pos = e.Pos }
             : e;
 
+    /// <summary>The controlling expression of a <c>switch</c>, promoted as C does (C11 6.8.4.2p5): an enum is its underlying
+    /// integer, and a truth value an <c>int</c>. The <c>CBool</c> that carries one has no constants that C# could match.</summary>
+    private static CExpr SwitchSubject(CExpr e) => e.Type.Unqualified is CType.Prim { Name: "_Bool" } || CBoolRendered(e)
+        ? new CondExpr(e, new LitInt("1", 1) { Type = CType.Int }, new LitInt("0", 0) { Type = CType.Int }) { Type = CType.Int }
+        : DecayEnum(e);
+
+    /// <summary>Whether a value that C types an <c>int</c> is rendered as a <c>CBool</c>: a comparison, an <c>&amp;&amp;</c> or an
+    /// <c>||</c>.</summary>
+    private static bool CBoolRendered(CExpr e)
+    {
+        while (e is Paren p) { e = p.Inner; }   // parens don't change the rendered type
+        return e is Binary { Op: BinOp.Eq or BinOp.Ne or BinOp.Lt or BinOp.Gt or BinOp.Le or BinOp.Ge or BinOp.LogAnd or BinOp.LogOr };
+    }
+
     /// <summary>A binary operator over the integers that its enum operands are (<see cref="DecayEnum"/>). A zig optional enum
     /// is none, and C# compares it with the enum itself.</summary>
     private static Binary DecayOperands(Binary b) => b.Left.Type.Unqualified is CType.Optional || b.Right.Type.Unqualified is CType.Optional
@@ -1423,7 +1437,7 @@ internal sealed partial class CSharpBackend
         // C's switch is int-semantic. An enum subject / enumerator case label decays
         // to its underlying int so the governing type is uniform — a plain int switch
         // may carry enumerator labels and vice versa (C# rejects the mixed forms).
-        var subj = Hoist(sb, pad, () => Expr(DecayEnum(sw.Subject)));
+        var subj = Hoist(sb, pad, () => Expr(SwitchSubject(sw.Subject)));
 
         // A C case section `case X: { … }` parses as one wrapping Block; the labels
         // we reconcile (ret/l_tforcall/…) live INSIDE it. Work on each section's
@@ -3114,12 +3128,6 @@ internal sealed partial class CSharpBackend
                     // arms differ in CBool-rendering, decay the CBool one to the int
                     // result type so both arms share a C# type. (chibi srfi/69 hash.c:
                     // `sexp_pointerp(o) ? (tag == SYMBOL) : !sexp_fixnump(o)`.)
-                    static bool CBoolRendered(CExpr e)
-                    {
-                        while (e is Paren p) { e = p.Inner; } // parens don't change the rendered type
-                        return e is Binary { Op: BinOp.Eq or BinOp.Ne or BinOp.Lt or BinOp.Gt
-                            or BinOp.Le or BinOp.Ge or BinOp.LogAnd or BinOp.LogOr };
-                    }
                     var cboolMismatch = t.Type.IsArithmetic && CBoolRendered(t.Then) != CBoolRendered(t.Else);
                     // An `unreachable` arm (zig's `x catch unreachable`, lowered to a ternary on the error
                     // test) is a C# throw expression: the void call has no value to give the other arm's type.
@@ -3191,7 +3199,7 @@ internal sealed partial class CSharpBackend
                     // The `_` arm goes last wherever the source has its `else`: C# tries the arms in order, and one after `_`
                     // is an error (CS8510). The order of the others changes nothing, since zig's prongs do not overlap.
                     var ordered = sw.Arms.OrderBy(a => a.Labels is null);
-                    return ($"({Sub(DecayEnum(sw.Subject), PPostfix)} switch {{ {string.Join(", ", ordered.Select(ArmText))} }})", PPrimary);
+                    return ($"({Sub(SwitchSubject(sw.Subject), PPostfix)} switch {{ {string.Join(", ", ordered.Select(ArmText))} }})", PPrimary);
                 }
             case CommaSeq cs:
                 return (string.Join(", ", cs.Items.Select(it => Sub(it, PAssign))), PComma);

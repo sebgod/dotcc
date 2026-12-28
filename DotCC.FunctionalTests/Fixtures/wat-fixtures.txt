@@ -262,6 +262,7 @@ switch-day
 switch-declarations
 switch-fallthrough
 switch-goto-fallthrough
+switch-truth-value
 tag-declarations
 ternary-cmp-arm
 tgmath-overload
