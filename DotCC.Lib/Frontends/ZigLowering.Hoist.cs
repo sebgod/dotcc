@@ -147,12 +147,6 @@ internal sealed partial class ZigLowering
         }
     }
 
-    /// <summary>The type of the result temp of a value <c>if</c> / switch whose arms hoisted: what its arms meet at when it
-    /// is not wanted at any type, and for a number the type that it is wanted at (an <c>int</c> temp would not hold
-    /// <c>c ? 5 : someULong</c>). A <c>bool</c>, and anything else, keeps <paramref name="fallback"/>.</summary>
-    private CType HoistedResultType(CType? sink, CType fallback, params IReadOnlyList<(Item Item, CExpr Value)> arms) =>
-        sink is null ? PeerOfArms(arms) : sink.IsArithmetic && sink.Unqualified != CType.Bool ? sink : fallback;
-
     /// <summary>The statement that fills a result temp from one arm of a value <c>if</c>, switch, block or loop: the arm's
     /// value stored in <paramref name="target"/> at the type of the whole, or, when the arm is <c>unreachable</c> (which has
     /// no value), the trap run where it stands. A temp is never assigned an <c>unreachable</c>. A <c>void</c> result has no

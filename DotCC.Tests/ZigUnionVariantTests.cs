@@ -186,9 +186,9 @@ public sealed class ZigUnionVariantTests
 
     [Fact]
     public void A_value_that_is_not_void_is_refused_for_a_void_variant()
-        => Should.Throw<IrUnsupportedException>(() => EmitZig(
+        => Should.Throw<CompileException>(() => EmitZig(
                 "pub fn main() u8 { const u: U = .{ .b = 5 }; _ = u; return 0; }\n", VoidPrelude))
-            .Message.ShouldContain("union 'U' variant 'b' is void, but its value has type");
+            .Message.ShouldContain("expected type 'void', found 'comptime_int'");
 
     [Fact]
     public void A_variant_with_a_payload_is_not_made_by_its_name_alone()

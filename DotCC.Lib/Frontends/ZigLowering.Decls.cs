@@ -1220,6 +1220,15 @@ internal sealed partial class ZigLowering
         throw new IrUnsupportedException($"enum '{en.Name}' has no member '{member}'");
     }
 
+    /// <summary>What <c>T.name</c> stands for when <paramref name="type"/> is an enum, or a tagged union with a variant of that
+    /// name, whose tag it then is. Null for any other type.</summary>
+    private CExpr? MemberOfEnum(CType type, string name) => type.Unqualified switch
+    {
+        CType.Enum e => ResolveEnumLit(name, e),
+        CType.Named n when _unions.TryGetValue(n.Name, out var info) && info.Variants.ContainsKey(name) => ResolveEnumLit(name, info.TagType),
+        _ => null,
+    };
+
     /// <summary>Lower an anonymous struct literal <c>.{ .f = v, … }</c> against the struct
     /// type its sink names (Zig's result-location inference). Each <c>.field = value</c>
     /// pairs the field with its declared type (looked up via
@@ -1409,26 +1418,13 @@ internal sealed partial class ZigLowering
             foreach (var row in elems)
             {
                 if (row is StackArray literalRow) { flat.AddRange(literalRow.Elems); continue; }
-                // A row copied out of a slice with comptime-known bounds (`input[0..16].*`, std.hash.XxHash3's mix16, task #176):
-                // its elements are read off the slice's pointer, a copy by value as a named row's are. The pointer is read once
-                // per element, so only a pure one, and the length must be the row's.
-                if (row is SliceNew { Ptr: var rowPtr, Len: var rowLen, Element: var rowElem }
-                    && _ir.ConstEval(rowLen) == rowCount && IsPureRowPointer(rowPtr)
-                    && (rowElem.SameLayout(arr.FlatElement)
-                        // A string literal's bytes are C `char`, a `u8` row's `unsigned char`: both are a C# `byte`.
-                        || rowElem.Unqualified is CType.Prim { Integer: true, Bytes: 1 } && arr.FlatElement.Unqualified is CType.Prim { Integer: true, Bytes: 1 }))
-                {
-                    for (var k = 0; k < rowCount; k++)
-                    {
-                        flat.Add(new DotCC.Ir.Index(rowPtr, new LitInt(k.ToString(CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = arr.FlatElement });
-                    }
-                    continue;
-                }
-                if (row is not (VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref, Operand: VarRef or LitStr }))
+                // Its elements are read one by one, so a row cut out of an array (`input[0..16].*`, std.hash.XxHash3's mix16, task
+                // #176) has to start at a pointer without effects.
+                if (row is not (VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref, Operand: VarRef or LitStr }) && !IsPureRowPointer(row))
                 {
                     throw new IrUnsupportedException(
-                        "zig multi-dimensional array literal: a row must be a literal `.{ … }` or name an array (a local, field or element)"
-                        + (row is SliceNew rowSlice ? $"; this row is a slice copy whose pointer is a {rowSlice.Ptr.GetType().Name}" : $"; this row is a {row.GetType().Name}"));
+                        "zig multi-dimensional array literal: a row must be a literal `.{ … }` or name an array (a local, field or element); "
+                        + $"this row is a {row.GetType().Name}");
                 }
                 for (var k = 0; k < rowCount; k++)
                 {
@@ -1706,7 +1702,7 @@ internal sealed partial class ZigLowering
         // `.{ .none = {} }` (std.fmt.Parser.specifier): a void variant given a void value is the bare `.none`.
         if (payloadType.Unqualified is CType.VoidType)
         {
-            RunVoidVariantValue(info, variant, fi.Arg3);
+            RunVoidVariantValue(variant, fi.Arg3);
             return BuildVoidVariant(info, variant);
         }
         // Nested: new U { __tag = U_Tag.variant, __payload = new U_Payload { variant = value } }.
@@ -1728,16 +1724,11 @@ internal sealed partial class ZigLowering
     /// <summary>The value of <c>.{ .variant = value }</c> for a void variant: it has no storage, so all that is left of
     /// it is its effect. A value without one is erased; one with an effect runs ahead of the statement through the hoist
     /// buffer (<see cref="HoistLowered"/>), which refuses where that would reorder or repeat it.</summary>
-    private void RunVoidVariantValue(ZigUnionInfo info, string variant, Item valueItem)
+    private void RunVoidVariantValue(string variant, Item valueItem)
     {
         var savedImpure = _hoistImpureSeen;
         var value = LowerExprSink(valueItem, CType.Void);
         if (IsUnreachableCallExpr(value)) { value = value with { Type = CType.Void }; }
-        if (!IsVoidValueType(value.Type))
-        {
-            throw new IrUnsupportedException(
-                $"union '{info.Name}' variant '{variant}' is void, but its value has type {value.Type.Describe()}");
-        }
         if (!IsErasableVoid(value))
         {
             HoistLowered($"side-effecting value of the void variant .{variant}", new List<CStmt>(), value, savedImpure);
@@ -1761,6 +1752,22 @@ internal sealed partial class ZigLowering
         }
         var members = new List<FieldInit> { new FieldInit(info.TagFieldName, info.TagType, ResolveEnumLit(variant, info.TagType)) };
         return new StructInit(members) { Type = new CType.Named(info.Name) };
+    }
+
+    /// <summary>The union that zig makes of its <paramref name="tag"/>: the variant of that name, which must not carry
+    /// anything. Of a tag that only the running program knows it makes one when no variant does.</summary>
+    private CExpr VariantOfTag(CExpr tag, ZigUnionInfo info)
+    {
+        var known = _ir.EvalComptimeValue(tag) is IrModule.CtInt { Value: var value } ? _enumMembers[info.TagType.Name].FirstOrDefault(member => member.Value.ConstValue == value).Key : null;
+        if (known is not null && info.Variants[known] is var payload && payload.Unqualified is not CType.VoidType)
+        {
+            throw new CompileException($"zig: coercion from enum '{info.TagType.Name}' to union '{info.Name}' must initialize '{ZigName(payload)}' field '{known}'");
+        }
+        if (known is null && info.Variants.Values.Any(v => v.Unqualified is not CType.VoidType))
+        {
+            throw new CompileException($"zig: runtime coercion from enum '{info.TagType.Name}' to union '{info.Name}' which has non-void fields");
+        }
+        return new StructInit(new List<FieldInit> { new(info.TagFieldName, info.TagType, tag) }) { Type = new CType.Named(info.Name) };
     }
 
     /// <summary>The container a DECL LITERAL at <paramref name="sink"/> looks its member up in — the sink's
@@ -1859,8 +1866,8 @@ internal sealed partial class ZigLowering
     /// literal <c>.{…}</c> — need that type to resolve, so they're dispatched here; every
     /// other expression ignores the sink and lowers via <see cref="LowerExpr"/> (the backend
     /// still coerces at the store). Used at each typed sink: a typed decl init, a
-    /// <c>return</c>, an assignment target, a switch case value, a struct-literal field. An integer that the
-    /// sink cannot hold is refused here (<see cref="RejectIntegerNarrowing"/>).</summary>
+    /// <c>return</c>, an assignment target, a switch case value, a struct-literal field. A value that
+    /// zig does not convert to the sink is refused here (<see cref="RejectOtherType"/>).</summary>
     private CExpr LowerExprSink(Item expr, CType? sink)
     {
         // A labeled block or a loop in a hoistable sub-expression, result-located at the sink (task #178, see HoistChoice).
@@ -1904,11 +1911,8 @@ internal sealed partial class ZigLowering
     {
         // At an error-union place, a form that needs a result type (a literal, `.member`, a decl literal, a result-located
         // builtin) lowers at the PAYLOAD and is wrapped (GH #433).
-        // So does a comptime-bounded slice at a pointer payload (std.Io.Reader.takeArray's `return (try r.take(n))[0..n];`
-        // for a `*[n]u8`, task #202), which is the slice's own pointer.
         var unionPlace = UnionPlace(sink);
-        if (unionPlace is not null && ErrorUnionSink(unionPlace) is { } union
-            && (NeedsPayloadResultType(expr) || expr.Content is Zig.SliceRange && union.Payload.Unqualified is CType.Pointer))
+        if (unionPlace is not null && ErrorUnionSink(unionPlace) is { } union && NeedsPayloadResultType(expr))
         {
             return CoerceToUnionPlace(LowerExprSink(expr, union.Payload), unionPlace);
         }
@@ -1921,7 +1925,7 @@ internal sealed partial class ZigLowering
                 var chosen = IsControlFlowFallback(expr, out _, out _, out _, out _) ? LowerControlFlowFallbackExpr(expr, sink)
                     : expr.Content is Zig.OrElse valueOrElse ? LowerOrElse(valueOrElse, sink)
                     : LowerCatchExpr(expr, sink);
-                return unionPlace is not null ? CoerceToUnionPlace(chosen, unionPlace) : CoerceValueAtSink(chosen, sink, expr);
+                return AtSink(chosen);
             }
             // A parenthesized value passes an error-union place inward, and a choice among values any place.
             case Zig.Grouped g when unionPlace is not null && !IsValueControlFlowStmt(g.Arg1) || sink is not null && IsChoice(g.Arg1):
@@ -1930,7 +1934,7 @@ internal sealed partial class ZigLowering
             // with `const default_alignment = .right;`): the reader's type is the const's.
             case Zig.Ident lid when sink is not null && _lazy && _symbols.Resolve(Tok(lid.Arg0)) is null
                                     && LowerLazyValueConst(Tok(lid.Arg0), sink) is { } lazyAtSink:
-                return unionPlace is not null ? CoerceToUnionPlace(lazyAtSink, unionPlace) : lazyAtSink;
+                return AtSink(lazyAtSink);
             // `.left` at a `?Alignment` sink (std.fmt.Placeholder.parse): the literal is the payload's, which
             // the optional then wraps.
             case Zig.EnumLit when sink?.Unqualified is CType.Optional { Inner: var optPayload }:
@@ -1963,15 +1967,7 @@ internal sealed partial class ZigLowering
             // A sibling container const read at a sink: an untyped one is lowered at the reader's result type (task #130).
             case Zig.Ident sid when sink is not null && _symbols.Resolve(Tok(sid.Arg0)) is null
                                     && TryLowerSiblingMember(Tok(sid.Arg0), sink) is { } siblingAtSink:
-                return unionPlace is not null ? CoerceToUnionPlace(siblingAtSink, unionPlace) : siblingAtSink;
-            // `a[1..2]` with both bounds comptime-known is a POINTER TO AN ARRAY in zig (`*[1]T`), which coerces to a
-            // many-item pointer (std.bit_set's `masks: [*]MaskInt = empty_masks_ptr` with `empty_masks_ptr =
-            // empty_masks_data[1..2]`, task #130): the slice's own pointer. Runtime bounds make a slice, which does not.
-            case Zig.SliceRange psr when sink?.Unqualified is CType.Pointer
-                                        && ComptimeLong(LowerExpr(psr.Arg2)) is not null
-                                        && ComptimeLong(LowerExpr(psr.Arg4)) is not null
-                                        && LowerExpr(expr) is { Type.Unqualified: CType.Slice { Element: var pse } } pslice:
-                return new Member(pslice, "Ptr", false) { Type = new CType.Pointer(pse) };
+                return AtSink(siblingAtSink);
             // `try .initEmpty(a, n)` at a struct sink (std.bit_set.DynamicBitSet.initEmpty's `.unmanaged = try
             // .initEmpty(allocator, bit_length)`, task #130): zig looks a decl literal up through the error union its
             // `try` unwraps, so the call resolves on the sink and `try` unwraps what it returns.
@@ -1988,27 +1984,15 @@ internal sealed partial class ZigLowering
                 return LowerExprSink(expr, literalPayload);
             case Zig.AnonStructInit:
             case Zig.AnonStructInitEmpty:
-                return LowerStructInit(expr, sink);
+            {
+                var literal = LowerStructInit(expr, sink);
+                RejectOtherType(literal, sink, expr);
+                return literal;
+            }
             // A `@builtin(...)` at a typed sink — the result-location cast builtins
             // (`@intCast`/`@ptrCast`/…) infer their target from `sink`. Routed through the
             // shared lowering WITH the sink (vs LowerExpr's sink-free call).
-            case Zig.BuiltinCall { Arg2: not null } b:
-            {
-                var builtinValue = LowerBuiltinCall(b, sink);
-                RejectIntegerNarrowing(expr, sink, builtinValue);
-                // `@as(*const [1]u8, &c)` at a `[]const u8` parameter (std.Io.Writer.printAsciiChar): a pointer to an
-                // array coerces to a slice of it, as the ordinary path below does. So does an array value
-                // (`@field(args, "0")` of a tuple holding a string literal, whose element type drops the NUL).
-                if (sink?.Unqualified is CType.Slice builtinSlice
-                    && (builtinValue.Type?.Unqualified is CType.Array
-                        || builtinValue.Type?.Unqualified is CType.Pointer && PointedArray(builtinValue) is ({ }, _)))
-                {
-                    return CoerceToSlice(builtinValue, builtinSlice);
-                }
-                // `@as(E!u8, error.A)` is already the union; an `@as(u8, 3)` or `@errorCast` wraps.
-                if (unionPlace is not null) { return CoerceToUnionPlace(builtinValue, unionPlace); }
-                return NumberAtOptional(builtinValue, sink) ?? builtinValue;
-            }
+            case Zig.BuiltinCall { Arg2: not null } b: return AtSink(LowerBuiltinCall(b, sink));
             // A switch EXPRESSION at a typed sink (`const x: T = switch (y) { … }`) — each arm's
             // value lowers at `sink`, so a result-located arm (`.member` / `.{…}` / a cast) resolves.
             // An if-EXPRESSION carries the sink into both arms, so `if (c) .a else .b` resolves each enum
@@ -2030,21 +2014,9 @@ internal sealed partial class ZigLowering
                 var ifCond = LowerExpr(ie.Arg2);
                 var (then, thenPre) = LowerArmIsolated(() => LowerExprSink(ie.Arg5, sink));
                 var (otherwise, elsePre) = LowerArmIsolated(() => LowerExprSink(ie.Arg8, sink));
-                // `var acc: T = if (does_one_overflow) unreachable else 1;` (std.math.powi): an `unreachable` arm has
-                // no value type, so the ternary is the sink's type and the literal arm is cast to it.
-                var nullable = MayBeNull(then) || MayBeNull(otherwise);
-                var condType = nullable ? sink
-                    : IsUnreachableCallExpr(then) || IsUnreachableCallExpr(otherwise)
-                    ? sink.IsArithmetic ? sink : IsUnreachableCallExpr(then) ? otherwise.Type : then.Type
-                    : then.Type;
-                if (thenPre.Count > 0 || elsePre.Count > 0)
-                {
-                    return HoistedValueIf(ifCond, ifImpure, then, thenPre, otherwise, elsePre,
-                        HoistedResultType(sink, condType, (ie.Arg5, then), (ie.Arg8, otherwise)));
-                }
-                return nullable
-                    ? new CondExpr(ifCond, AtPeerType(then, sink), AtPeerType(otherwise, sink)) { Type = sink }
-                    : new CondExpr(ifCond, then, otherwise) { Type = condType };
+                return thenPre.Count > 0 || elsePre.Count > 0
+                    ? HoistedValueIf(ifCond, ifImpure, then, thenPre, otherwise, elsePre, sink)
+                    : new CondExpr(ifCond, AtPeerType(then, sink), AtPeerType(otherwise, sink)) { Type = sink };
             }
             case Zig.SwitchExpr s:         return LowerSwitchExpr(s.Arg2, s.Arg5, sink);
             // `comptime switch` / `comptime if` in value position: the inner form, whose comptime-known
@@ -2067,6 +2039,10 @@ internal sealed partial class ZigLowering
                 _pendingComptimeFolds.Add(fold);
                 return fold;
             }
+            // The address of a literal is that of a constant: `&.{ 1, 2 }` is no `[]u8`, and `&.{ .x = 1 }` no `*S`.
+            case Zig.PreAddrOf { Arg1.Content: Zig.AnonStructInit { Arg2: var written } } when AddressedLiteral(sink, Flatten(written).Count) is { } literalAddress
+                                                                                           && !Coerces(literalAddress, sink!):
+                throw Mismatch(sink!, literalAddress);
             // `&.{ … }` at a `?[]const T` / `![]const T` / `?*const S` sink: result-located through the wrapper, as zig does.
             case Zig.PreAddrOf { Arg1.Content: Zig.AnonStructInit or Zig.AnonStructInitEmpty }
                 when sink?.Unqualified is CType.Optional { Inner: var optionalTarget } && optionalTarget.Unqualified is CType.Slice or CType.Pointer:
@@ -2082,6 +2058,11 @@ internal sealed partial class ZigLowering
                 return new SliceNew(new NullPtr { Type = new CType.Pointer(emptySlice.Element.Unqualified) },
                     new LitInt("0", 0) { Type = CType.ULong }, emptySlice.Element.Unqualified, emptySlice.Element.IsConst)
                 { Type = emptySlice };
+            // `&.{}` at a pointer to many leads to nothing, or to the sentinel. The type does not say which that is, so it is taken
+            // for the usual one, a zero or a null.
+            case Zig.PreAddrOf emptyMany when sink?.Unqualified is CType.Pointer { Pointee: { Unqualified: not (CType.Array or CType.VoidType) } nothing }
+                                              && IsEmptyArrayLiteral(emptyMany.Arg1) && (IsNumber(nothing) || IsNullablePointer(nothing)):
+                return InStaticStorage(new StackArray(nothing.Unqualified, [ZeroOf(nothing)]) { Type = new CType.Array(nothing.Unqualified, 1) }) with { Type = sink };
             // `&.{ .avx2, .sse2 }` at a `[]const Feature` sink (std.Target.x86.featureSet's argument): an array
             // literal of the slice's element type, so each element is result-located, viewed as the slice.
             case Zig.PreAddrOf listAddr when sink?.Unqualified is CType.Slice listSlice
@@ -2096,16 +2077,25 @@ internal sealed partial class ZigLowering
             // `var x: T = undefined;` (scalar) → `default(T)` (Zig's uninitialized; a zeroed
             // over-approximation). An array sink is handled earlier in DeclOf (stackalloc).
             case Zig.UndefinedLit when sink is not null: return UndefinedAt(sink);
-            default:
-            {
-                var lowered = LowerExpr(expr);
-                // An `unreachable` is no value to coerce: it stands as it is at any sink (a slice, an optional, an error union).
-                if (IsUnreachableCallExpr(lowered)) { return lowered; }
-                RejectIntegerNarrowing(expr, sink, lowered);
-                return unionPlace is not null ? CoerceToUnionPlace(lowered, unionPlace, expr) : CoerceValueAtSink(lowered, sink, expr);
-            }
+            default: return AtSink(LowerExpr(expr));
         }
+
+        // An `unreachable` is no value to coerce: it stands as it is at any sink (a slice, an optional, an error union).
+        CExpr AtSink(CExpr lowered) => IsUnreachableCallExpr(lowered) ? lowered
+            : unionPlace is not null ? CoerceToUnionPlace(lowered, unionPlace, expr) : CoerceValueAtSink(lowered, sink, expr);
     }
+
+    /// <summary>The type of <c>&amp;.{ … }</c> with <paramref name="count"/> parts at a place of type <paramref name="sink"/>, which gives
+    /// the literal its type: a pointer to a constant array or to a constant. Null at any other place, and at a pointer to many,
+    /// whose type does not say whether a sentinel has to follow the elements.</summary>
+    private static CType? AddressedLiteral(CType? sink, int count) => sink?.Unqualified switch
+    {
+        CType.Slice s => new CType.Pointer(new CType.Array(s.Element.Unqualified, count) { Sentinel = s.Sentinel }.WithQuals(TypeQual.Const)),
+        CType.Pointer { Pointee: var pointee } when pointee.Unqualified is CType.Array or CType.Named or CType.Tuple => new CType.Pointer(pointee.WithQuals(TypeQual.Const)),
+        CType.Pointer { Pointee.Unqualified: not CType.VoidType } => throw new IrUnsupportedException(
+            "zig: `&.{ … }` at the place of a pointer to many is not supported yet; write `&[_]T{ … }`, or `&[_:s]T{ … }` with the sentinel"),
+        _ => null,
+    };
 
     /// <summary><c>undefined</c> at a place of type <paramref name="type"/>. An array is its storage, which a <c>default</c>, a
     /// null pointer, is not (GH #480); one past <c>std.mem.zeroes</c>'s limit is not written out.</summary>
@@ -2119,6 +2109,7 @@ internal sealed partial class ZigLowering
     /// from, when there is one.</summary>
     private CExpr CoerceValueAtSink(CExpr lowered, CType? sink, Item? source)
     {
+        RejectOtherType(lowered, sink, source);
         // A value of zig's enum-literal type that reached an error-union payload (task #113).
         if (lowered.Type?.Unqualified is CType.EnumLiteral literal && CoerceEnumLiteral(literal.Name, sink) is { } member)
         {
@@ -2133,17 +2124,24 @@ internal sealed partial class ZigLowering
             return loaded;
         }
         // A tagged union at its own tag enum's sink is its active tag (std.meta.activeTag's `@as(Tag(T), u)`, task #142).
-        if (sink?.Unqualified is CType.Enum tagSink && lowered.Type?.Unqualified is CType.Named { Name: var unionName }
+        if (place?.Unqualified is CType.Enum tagSink && lowered.Type?.Unqualified is CType.Named { Name: var unionName }
             && _unions.TryGetValue(unionName, out var taggedUnion) && taggedUnion.TagType.Name == tagSink.Name)
         {
             return new Member(lowered, taggedUnion.TagFieldName, false) { Type = taggedUnion.TagType };
         }
+        // And its tag at a tagged union's place is the variant of that name (GH #508).
+        if (place?.Unqualified is CType.Named { Name: var unionPlace } && lowered.Type?.Unqualified is CType.Enum tag
+            && _unions.TryGetValue(unionPlace, out var tagged) && tagged.TagType.Name == tag.Name)
+        {
+            return VariantOfTag(lowered, tagged);
+        }
         // A slice at a `*[N]T` / `*const [N]T` sink (std.hash.Wyhash's `self.round(input[i..][0..48])`, std.mem.readInt's
         // `data[0..4]`): zig coerces a comptime-length slice to a pointer to its array, which is its data pointer.
-        if (sink?.Unqualified is CType.Pointer { Pointee: var arrayPointee } arrayPtrSink
-            && arrayPointee.Unqualified is CType.Array && lowered.Type?.Unqualified is CType.Slice)
+        // So is one that ends in a sentinel at a `[*:0]T` (GH #553), and one of a known length at a `[*]T` (std.bit_set's
+        // `empty_masks_data[1..2]`, task #130).
+        if (place?.Unqualified is CType.Pointer pointerSink && lowered.Type?.Unqualified is CType.Slice)
         {
-            return new Member(lowered, "Ptr", false) { Type = arrayPtrSink };
+            return new Member(lowered, "Ptr", false) { Type = pointerSink };
         }
         // Array / string-literal → slice coercion at a `[]T` / `[]const T` sink (Zig's
         // implicit `*[N]T` → `[]T` and string-literal `*const [N:0]u8` → `[]const u8`).
@@ -2499,7 +2497,7 @@ internal sealed partial class ZigLowering
                 // A string literal is a constant `[N:0]u8` here: its C array of `char` counts the NUL, which zig's
                 // `"abc".len` (and so `s[1..]`'s end) does not.
                 if (StringArrayType(baseExpr) is { } text) { a = text with { Element = text.Element.WithQuals(TypeQual.Const) }; }
-                element = a.Element;
+                element = IsConstStorage(baseExpr) ? a.Element.WithQuals(TypeQual.Const) : a.Element;
                 sourceLen = a.Count is int n ? ZigLen(n) : null;
                 if (hi is null) { sentinel = a.Sentinel; }
                 break;
@@ -2567,7 +2565,7 @@ internal sealed partial class ZigLowering
                 {
                     throw new IrUnsupportedException($"zig `@intFromEnum` expects (enum); got {bargs.Count} argument(s)");
                 }
-                var enumOperand = LowerExpr(bargs[0]);
+                var enumOperand = UnionTagOrSelf(LowerExpr(bargs[0]));   // zig takes a tagged union for its tag
                 if (enumOperand.Type.Unqualified is not CType.Enum en)
                 {
                     throw new IrUnsupportedException("zig `@intFromEnum` expects an enum operand");
@@ -2888,7 +2886,7 @@ internal sealed partial class ZigLowering
                 return new Cast(absU, new Call("ZigMath.Abs128", new List<CExpr> { absArg }) { Type = CType.UInt128 }) { Type = absU, InRange = true };
             }
             case "@errorName":
-                // `@errorName(e)` → the error's name as `[]const u8` (real zig: `[:0]const u8`).
+                // `@errorName(e)` → the error's name as zig's `[:0]const u8`: C# ends the bytes of a `u8` literal in a NUL.
                 // The operand is a flat `ushort` error code; the name comes from the runtime
                 // `__zigErrorName(code)` code→name table the backend emits from `ir.ZigErrorCodes`
                 // (Milestone X, part 1). Returns a `ConstSlice<byte>` over the RVA-pinned name bytes.
@@ -2899,7 +2897,7 @@ internal sealed partial class ZigLowering
                 return new Call("__zigErrorName", new List<CExpr> { LowerExpr(bargs[0]) },
                                 new List<CType> { CType.ErrorSet }, null)
                 {
-                    Type = new CType.Slice(CType.UChar.WithQuals(TypeQual.Const)),
+                    Type = new CType.Slice(CType.UChar.WithQuals(TypeQual.Const)) { Sentinel = new(0) },
                 };
             case "@constCast":
             {

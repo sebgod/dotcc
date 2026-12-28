@@ -648,7 +648,7 @@ internal sealed partial class ZigLowering
     {
         if (_runtimeNames.TryGetValue(name, out var runtime)) { return runtime; }
         if (name.IsGlobal) { return !IsConstBinding(name); }
-        if (name.IsConstexpr || _unfoldedConstInits.ContainsKey(name)) { return false; }
+        if (name.IsConstexpr || _unfoldedConstInits.ContainsKey(name) || _untypedTemps.Contains(name)) { return false; }
         return !_constLocalValues.TryGetValue(name, out var value) || (_runtimeNames[name] = IsRuntimeValue(value));
     }
 
@@ -701,15 +701,45 @@ internal sealed partial class ZigLowering
     private static bool MaySpell(Item item) => item.Content switch
     {
         Zig.Grouped g => MaySpell(g.Arg1),
-        Zig.BuiltinCall b => Tok(b.Arg0) == "@as",
-        Zig.Ident or Zig.Field or Zig.Index or Zig.Deref or Zig.Unwrap or Zig.CallArgs or Zig.Add or Zig.Sub or Zig.Mul
-            or Zig.AddWrap or Zig.SubWrap or Zig.MulWrap or Zig.BitAnd or Zig.BitOr or Zig.BitXor => true,
-        _ => false,
+        Zig.BuiltinCall b when Tok(b.Arg0) == "@as" => true,
+        Zig.Ident or Zig.Field or Zig.Index or Zig.Deref or Zig.Unwrap or Zig.CallArgs => true,
+        _ => TypedByOperands(item).Count > 0,
     };
 
-    /// <summary>Whether the source spells an integer's type. C's <c>int</c>, <c>long</c> and <c>__int128</c> are zig's
+    /// <summary>The operands of an operator or a builtin whose result has the type that they, or one of them, have. Empty for any
+    /// other expression.</summary>
+    private static IReadOnlyList<Item> TypedByOperands(Item item) => item.Content switch
+    {
+        Zig.Add a => [a.Arg0, a.Arg2],
+        Zig.Sub a => [a.Arg0, a.Arg2],
+        Zig.Mul a => [a.Arg0, a.Arg2],
+        Zig.DivOp a => [a.Arg0, a.Arg2],
+        Zig.ModOp a => [a.Arg0, a.Arg2],
+        Zig.AddWrap a => [a.Arg0, a.Arg2],
+        Zig.SubWrap a => [a.Arg0, a.Arg2],
+        Zig.MulWrap a => [a.Arg0, a.Arg2],
+        Zig.AddSat a => [a.Arg0, a.Arg2],
+        Zig.SubSat a => [a.Arg0, a.Arg2],
+        Zig.MulSat a => [a.Arg0, a.Arg2],
+        Zig.BitAnd a => [a.Arg0, a.Arg2],
+        Zig.BitOr a => [a.Arg0, a.Arg2],
+        Zig.BitXor a => [a.Arg0, a.Arg2],
+        Zig.Shl a => [a.Arg0],
+        Zig.ShlSat a => [a.Arg0],
+        Zig.Shr a => [a.Arg0],
+        Zig.PreNeg p => [p.Arg1],
+        Zig.PreNegWrap p => [p.Arg1],
+        Zig.PreBitNot p => [p.Arg1],
+        Zig.BuiltinCall { Arg2: not null } b when Tok(b.Arg0) is "@divTrunc" or "@divFloor" or "@divExact" or "@mod" or "@rem" or "@min" or "@max" or "@byteSwap" or "@bitReverse"
+                or "@abs" or "@sqrt" or "@sin" or "@cos" or "@tan" or "@exp" or "@exp2" or "@log" or "@log2" or "@log10" or "@floor" or "@ceil" or "@trunc" or "@round"
+            => Flatten(b.Arg2),
+        _ => [],
+    };
+
+    /// <summary>Whether the source spells a number's type. C's <c>int</c>, <c>long</c> and <c>__int128</c> are zig's
     /// <c>i32</c>, <c>i64</c> and <c>i128</c>, but they carry a <c>comptime_int</c> too, also one that control flow picks when
-    /// the program runs, so a value of these three is only taken for typed where a declaration says so.</summary>
+    /// the program runs, as a <c>double</c> carries a <c>comptime_float</c>. So a value of these four is only taken for typed where
+    /// a declaration says so.</summary>
     private bool SpellsItsType(Item item, CExpr lowered)
     {
         while (lowered is Paren p) { lowered = p.Inner; }
@@ -718,51 +748,54 @@ internal sealed partial class ZigLowering
         // The type of an operator is the one of the operand that gave it. An operand of a kind that never spells one is not
         // looked at, which would lower it again.
         bool Gives(Item operand) => MaySpell(operand) && LoweringOf(operand) is var value && value.Type.Unqualified.Equals(lowered.Type.Unqualified) && SpellsItsType(operand, value);
-        bool Either(Item l, Item r) => Gives(l) || Gives(r);
         return item.Content switch
         {
-            Zig.Ident => lowered is VarRef { Sym: var s } && (s.Kind == SymKind.Param || s.IsGlobal || _annotatedLocals.Contains(s)),
-            Zig.Field => lowered is Member,
+            Zig.Ident => lowered is VarRef { Sym: var s } && (s.Kind == SymKind.Param || s.IsGlobal || _annotatedLocals.Contains(s) || _typedLocals.Contains(s)),
+            Zig.Field => lowered is Member m && !IsAnonymousStruct(m.Base.Type),
             Zig.Index or Zig.Deref or Zig.Unwrap => lowered is not TupleIndex,
             Zig.CallArgs => lowered is Call { CalleeSym: not null },
-            Zig.BuiltinCall b => Tok(b.Arg0) == "@as",
-            Zig.Add a => Either(a.Arg0, a.Arg2),
-            Zig.Sub a => Either(a.Arg0, a.Arg2),
-            Zig.Mul a => Either(a.Arg0, a.Arg2),
-            Zig.AddWrap a => Either(a.Arg0, a.Arg2),
-            Zig.SubWrap a => Either(a.Arg0, a.Arg2),
-            Zig.MulWrap a => Either(a.Arg0, a.Arg2),
-            Zig.BitAnd a => Either(a.Arg0, a.Arg2),
-            Zig.BitOr a => Either(a.Arg0, a.Arg2),
-            Zig.BitXor a => Either(a.Arg0, a.Arg2),
-            _ => false,
+            Zig.BuiltinCall b when Tok(b.Arg0) == "@as" => true,
+            _ => TypedByOperands(item).Any(Gives),
         };
     }
 
-    /// <summary>Reject, as zig does, an integer coerced into a type that cannot hold it (tasks #112, #165, #167). One that the
-    /// compiler knows is judged by its value: <c>const s: u8 = 300;</c> is "type 'u8' cannot represent integer value '300'".
-    /// One that only the running program has is judged by its type, which has to widen into the sink's
-    /// (<see cref="CType.Widens"/>): <c>fn f(x: u16) u8 { return x; }</c> is "expected type 'u8', found 'u16'". Dotcc had
+    /// <summary>Refuse, as zig does, a number at a place of a number type that does not hold it (tasks #112, #165, #167). One
+    /// that the compiler knows is judged by its value: <c>const s: u8 = 300;</c> is "type 'u8' cannot represent integer value
+    /// '300'". One that only the running program has is judged by its type, which has to widen into the place's
+    /// (<see cref="WidensNumber"/>): <c>fn f(x: u16) u8 { return x; }</c> is "expected type 'u8', found 'u16'". Dotcc had
     /// truncated both silently.</summary>
-    /// <param name="value">What <paramref name="valueItem"/> lowered to.</param>
-    private void RejectIntegerNarrowing(Item valueItem, CType? sinkType, CExpr value)
+    /// <param name="place">The type of the place, a number or what holds one.</param>
+    /// <param name="source">What the value was lowered from. Without it only a known value is judged.</param>
+    private void RejectOtherNumber(CExpr value, CType place, Item? source)
     {
-        // An integer goes into an optional or an error union as its payload, through as many of them as there are (`?E!?u8`).
-        var place = sinkType;
-        while (place?.Unqualified is CType.Optional or CType.ErrorUnion)
+        var held = HeldBy(place);
+        var integer = IntegerTypeOf(held);
+        if (integer is { IsComptimeInt: true } || held.Unqualified is CType.Prim { Name: "char" }) { return; }
+        if (IntegerTypeOf(value.Type) is null)
         {
-            place = place.Unqualified switch { CType.Optional o => o.Inner, CType.ErrorUnion u => u.Payload, var other => other };
+            if (integer is not null && _ir.EvalComptimeValue(value) is IrModule.CtFloat { Value: var real }) { RejectUnfit(integer, real); }
+            // At an `f32` an `f64` may be an untyped float that nothing here tells from one: a wrong answer refuses a valid
+            // program. An integer takes neither.
+            else if (IsRuntimeValue(value) && !WidensNumber(value.Type, held)
+                     && (integer is not null || value.Type.Unqualified != CType.Double || source is not null && SpellsItsType(source, value)))
+            {
+                RejectAtRuntime(Expected(place, ZigName(value.Type)));
+            }
         }
-        if (IntegerTypeOf(place) is not { IsComptimeInt: false } sink || place?.Unqualified is CType.Prim { Name: "char" }
-            || IntegerTypeOf(value.Type) is null || !MayNarrow(valueItem))
+        else if (_ir.ConstEval128(value) is { } known)
         {
-            return;
+            if (integer is not null) { RejectUnfit(integer, known); }
+            else if (FloatPrecision(held) is { } bits && SignificantBits(known) > bits) { throw Unrepresentable(held, known); }
         }
-        if (_ir.ConstEval128(value) is { } known) { RejectUnfit(sink, known); }
-        else if (RuntimeIntegerOf(valueItem, value) is { } source && !CType.Widens(source, sink))
-        {
-            RejectAtRuntime($"zig: expected type '{MangleType(sink)}', found '{MangleType(source)}'");
-        }
+        else if (source is not null && RuntimeIntegerOf(source, value) is { } type && !WidensNumber(type, held)) { RejectAtRuntime(Expected(place, ZigName(type))); }
+    }
+
+    /// <summary>The bits from the first to the last that is set in <paramref name="value"/>, or in what it is the negative of:
+    /// those that a float needs to hold it exactly.</summary>
+    private static int SignificantBits(System.Int128 value)
+    {
+        var magnitude = value < 0 ? unchecked((System.UInt128)(-value)) : (System.UInt128)value;
+        return magnitude == 0 ? 0 : 128 - (int)(System.UInt128.LeadingZeroCount(magnitude) + System.UInt128.TrailingZeroCount(magnitude));
     }
 
     /// <summary>Reject a value the compiler knows that <paramref name="type"/> cannot hold. The upper half of a <c>u128</c> is
@@ -772,23 +805,26 @@ internal sealed partial class ZigLowering
         if (!type.Holds(value) && !type.IsUInt128) { throw Unrepresentable(type, value); }
     }
 
-    /// <summary>Whether a value's own type decides if it fits a sink: one of an operator, a literal, a name, an element, a
-    /// field, a call or <c>@as</c>. A cast builtin takes the sink's type, and the value of an <c>if</c>, a <c>switch</c> or a block is
-    /// lowered at the sink.</summary>
-    private static bool MayNarrow(Item item) => item.Content switch
+    /// <summary>Reject a float that the compiler knows at an integer's place, unless it is a whole number that
+    /// <paramref name="type"/> holds: <c>2.0</c> is a <c>u8</c>, and <c>1.5</c> is none.</summary>
+    private static void RejectUnfit(CType.Prim type, double value)
     {
-        Zig.Grouped g => MayNarrow(g.Arg1),
-        Zig.Add or Zig.Sub or Zig.Mul or Zig.AddWrap or Zig.SubWrap or Zig.MulWrap or Zig.AddSat or Zig.SubSat or Zig.MulSat
-            or Zig.DivOp or Zig.ModOp or Zig.BitAnd or Zig.BitOr or Zig.BitXor or Zig.Shl or Zig.Shr or Zig.ShlSat
-            or Zig.PreNeg or Zig.PreBitNot or Zig.IntLit or Zig.Ident or Zig.Index or Zig.Field or Zig.Deref or Zig.Unwrap or Zig.CallArgs => true,
-        Zig.BuiltinCall b => Tok(b.Arg0) == "@as",
-        _ => false,
-    };
+        if (double.IsFinite(value) && !double.IsInteger(value))
+        {
+            throw new CompileException($"zig: fractional component prevents float value '{value.ToString("R", CultureInfo.InvariantCulture)}' from coercion to type '{ZigName(type)}'");
+        }
+        // The first whole number past the type's last one is a power of two, which a float has exactly.
+        var end = System.Math.Pow(2, type.Signed ? type.Bits - 1 : type.Bits);
+        if (!(value < end && value >= (type.Signed ? -end : 0)))
+        {
+            throw new CompileException($"zig: float value '{value.ToString("0", CultureInfo.InvariantCulture)}' cannot be stored in integer type '{ZigName(type)}'");
+        }
+    }
 
     /// <summary>zig's error for a comptime-known <paramref name="value"/> outside the range of
     /// <paramref name="type"/>.</summary>
-    private static CompileException Unrepresentable(CType.Prim type, System.Int128 value, string why = "") =>
-        new($"zig: type '{MangleType(type)}' cannot represent integer value '{value}'{why}");
+    private static CompileException Unrepresentable(CType type, System.Int128 value, string why = "") =>
+        new($"zig: type '{ZigName(type)}' cannot represent integer value '{value}'{why}");
 
     /// <summary>Reject, as zig does, a comptime-known operand its operator's type cannot hold (task #91): a literal shift
     /// amount that does not fit <c>Log2Int</c> of the shifted operand (<c>~@as(u64, 0) &gt;&gt; 88</c>: "type 'u6' cannot represent

@@ -116,8 +116,8 @@ internal sealed partial class ZigLowering
                 // `byte* p = arr;`, not the element pointer's own address). A field stays an address-of: retyped, it could
                 // not be told from a field that holds a pointer to an array (GH #375).
                 // `&y` of storage zig cannot write (a `const`, a parameter, a field of one) is a `*const T` (task #95), so a
-                // store through it is rejected like a store to `y`.
-                var pointee = IsConstStorage(operand) ? operand.Type.WithQuals(TypeQual.Const) : operand.Type;
+                // store through it is rejected like a store to `y`. So is `&f()` and `&S{ … }`.
+                var pointee = IsConstStorage(operand) || IsTemporary(p.Arg1) ? operand.Type.WithQuals(TypeQual.Const) : operand.Type;
                 if (operand.Type.Unqualified is CType.Array && operand is VarRef { Sym.IsGlobal: false })
                 {
                     return operand with { Type = new CType.Pointer(pointee) };

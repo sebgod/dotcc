@@ -118,10 +118,10 @@ public sealed class ZigPeerTypeTests
     }
 
     [Theory]
-    [InlineData("var h = \"abc\"; h = \"vwxyz\";", "unsigned char[5:0]*")]
-    [InlineData("var h = \"abc\"; const s: []const u8 = \"xyz\"; h = s;", "[]const unsigned char")]
+    [InlineData("var h = \"abc\"; h = \"vwxyz\";", "*const [5:0]u8")]
+    [InlineData("var h = \"abc\"; const s: []const u8 = \"xyz\"; h = s;", "[]const u8")]
     public void A_var_that_holds_a_literal_takes_none_of_another_length_and_no_slice(string main, string found)
-        => Should.Throw<CompileException>(() => EmitZig(main + " _ = &h;")).Message.ShouldContain($"expected type 'unsigned char[3:0]*', found '{found}'");
+        => Should.Throw<CompileException>(() => EmitZig(main + " _ = &h;")).Message.ShouldContain($"expected type '*const [3:0]u8', found '{found}'");
 
     [Theory]
     [InlineData("if (k == 1) \"abc\" else \"vwxyz\"", """.Arg((k == 1 ? Libc.L("abc\0"u8) : Libc.L("vwxyz\0"u8)))""")]

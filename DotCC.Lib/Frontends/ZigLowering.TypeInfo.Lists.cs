@@ -104,7 +104,7 @@ internal sealed partial class ZigLowering
     /// (<c>std.meta.fieldNames(E)</c>) still folds.</summary>
     private CExpr NameListSlice(IReadOnlyList<string> names)
     {
-        var name = new CType.Slice(CType.UChar.WithQuals(TypeQual.Const));
+        var name = new CType.Slice(CType.UChar.WithQuals(TypeQual.Const)) { Sentinel = new(0) };
         var element = name.WithQuals(TypeQual.Const);
         var elems = names.Select(n => CoerceToSlice(ZigStringLiteral(n), name)).ToList();
         var pinned = new PinnedArray(element, elems, null) { Type = new CType.Pointer(element) };

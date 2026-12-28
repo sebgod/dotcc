@@ -268,17 +268,15 @@ internal sealed partial class ZigLowering
         {
             return new VarRef(cvSym) { Type = cvSym.Type, IsLValue = true };
         }
-        if (fld.Arg0.Content is Zig.Ident bid
-            && TryLookupContainerType(Tok(bid.Arg0), out var baseTy)
-            && baseTy.Unqualified is CType.Enum en)
+        if (fld.Arg0.Content is Zig.Ident bid && TryLookupContainerType(Tok(bid.Arg0), out var baseTy) && MemberOfEnum(baseTy, fieldName) is { } enumMember)
         {
-            return ResolveEnumLit(fieldName, en);
+            return enumMember;
         }
         // `Number.Mode.decimal` / `Outer.Inner.NAME` — the same two forms through a QUALIFIED
         // nested container base (a nested enum's member, a nested container's const).
         if (fld.Arg0.Content is Zig.Field && TryResolveQualifiedNestedType(fld.Arg0) is { } qualifiedBase)
         {
-            if (qualifiedBase.Unqualified is CType.Enum qen) { return ResolveEnumLit(fieldName, qen); }
+            if (MemberOfEnum(qualifiedBase, fieldName) is { } qualifiedMember) { return qualifiedMember; }
             if (ContainerTypeName(qualifiedBase) is { } qContainer
                 && _containerConsts.TryGetValue(qContainer, out var qconsts)
                 && qconsts.TryGetValue(fieldName, out var qentry))

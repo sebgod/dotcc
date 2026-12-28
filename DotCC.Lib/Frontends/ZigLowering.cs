@@ -584,7 +584,7 @@ internal sealed partial class ZigLowering
     /// the temp. Its <see cref="SuppliedValue.Sink"/> is the result-location hint (the annotated type / function
     /// return / lvalue type). A stack so nested labeled blocks resolve a
     /// <c>break :label</c> innermost-first.</summary>
-    private sealed class LabeledBlockTarget : FilledTemp
+    private sealed class LabeledBlockTarget(ZigLowering binder) : FilledTemp(binder)
     {
         public required string Label { get; init; }
         public required string EndLabel { get; init; }
@@ -648,7 +648,7 @@ internal sealed partial class ZigLowering
     /// <see cref="EndLabel"/> (skipping the <c>else</c> value, which supplies the result on normal
     /// completion). <see cref="BreakUsed"/> gates emitting the end
     /// label (an else-only loop never jumps there — avoids a C# unreferenced-label warning).</summary>
-    private sealed class LoopValueTarget : FilledTemp
+    private sealed class LoopValueTarget(ZigLowering binder) : FilledTemp(binder)
     {
         public required string EndLabel { get; init; }
         public string? Label { get; init; }
@@ -2052,7 +2052,8 @@ internal sealed partial class ZigLowering
             if (isConst) { _ir.ConstGlobalInits[arraySym] = sa; }
             return arraySym;
         }
-        var type = declared ?? init.Type ?? CType.Int;
+        // `const g = !f;` is a zig `bool`, as a local is, though the IR types it C's `int`.
+        var type = declared ?? (IsZigBoolValue(init) ? CType.Bool : init.Type) ?? CType.Int;
         // `"hello".*` is an array value. A `var` gets storage of its own, NUL included; a `const` reads the literal's bytes,
         // which nothing can write.
         var isLiteralArray = IsStringLiteralArray(init);
@@ -2085,9 +2086,9 @@ internal sealed partial class ZigLowering
         NoteComptimeFloatConst(sym, isConst, declared, init);
         // Every thread starts at the initial value: a non-zero one is set per thread.
         _ir.Globals.Add(new GlobalVar(sym, init) { PerThreadInit = threadLocal && !_ir.IsZeroInitializer(init) });
-        // A top-level CONST aggregate (`const cpu: std.Target.Cpu = .{…}`) is comptime-known, so a comptime
+        // A top-level CONST aggregate (`const cpu: std.Target.Cpu = .{…}`) or enum is comptime-known, so a comptime
         // call may read it (`comptime std.atomic.cacheLineForCpu(cpu)`): the interpreter evaluates its init.
-        if (isConst && type.Unqualified is CType.Named) { _ir.ConstGlobalInits[sym] = init; }
+        if (isConst && type.Unqualified is CType.Named or CType.Enum) { _ir.ConstGlobalInits[sym] = init; }
         // So is a top-level string CONST (std.Io.Writer's `const ANY = "any";`, read by printValue's `comptime
         // std.mem.eql(u8, fmt, ANY)`, task #121).
         if (isConst && init is LitStr) { _ir.ConstGlobalInits[sym] = init; }

@@ -19,7 +19,7 @@ namespace DotCC.FunctionalTests;
 /// GH #492, and a <c>void</c> variant, GH #497: <see cref="ZigUnionVariantPrograms"/>), each program with its own exit
 /// code. And for a value that is one of several strings or arrays (GH #513, <see cref="ZigPeerTypePrograms"/>), or beside a
 /// <c>null</c>, an optional or an error (GH #515, #516, #534, <see cref="ZigPeerOptionalPrograms"/>). And for the type that a
-/// value has, and what a place takes of another one (<see cref="ZigPlacePrograms"/>).
+/// value has, and what a place takes of another one (GH #508, #541, #542, #553, <see cref="ZigPlacePrograms"/>).
 /// </summary>
 public class ZigOptionalRunTests
 {

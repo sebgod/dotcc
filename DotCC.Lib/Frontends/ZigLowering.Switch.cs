@@ -542,9 +542,11 @@ internal sealed partial class ZigLowering
                 }
                 using var symbolScope = EnterSymbolScope();
                 // By-value (`|x|`): `var x = __un.__payload.variant;` (a copy). By-reference (`|*x|`):
-                // `T* x = &(__un.__payload.variant);` — a pointer into the union's payload field, so
-                // `x.* = …` writes through to the (mutable) union value.
-                var bindType = captureByRef ? new CType.Pointer(payloadType) : payloadType;
+                // `T* x = &(__un.__payload.variant);`, a pointer into the union's payload field, so
+                // `x.* = …` writes through to the union, unless that is a constant or what a call returned.
+                var isConst = isPtr ? subject.Type.Unqualified is CType.Pointer { Pointee.IsConst: true }
+                    : IsConstStorage(subject) || subject is not VarRef && !subject.IsLValue;
+                var bindType = captureByRef ? new CType.Pointer(isConst ? payloadType.WithQuals(TypeQual.Const) : payloadType) : payloadType;
                 var capSym = _symbols.Declare(new Symbol { Name = captureName, Kind = SymKind.Var, Type = bindType });
                 var combined = new List<CStmt>();
                 // A `void` capture is declared and never emitted, as a `void` local is.
@@ -810,7 +812,7 @@ internal sealed partial class ZigLowering
                 + "`const`/`var`/`return`/assignment RHS");
         }
         return isVoid || armHoists.Any(h => h.Count > 0)
-            ? HoistedValueSwitch(subject, subjectImpure, arms, armHoists, HoistedResultType(sink, resultType, armValues))
+            ? HoistedValueSwitch(subject, subjectImpure, arms, armHoists, resultType)
             : new SwitchExpr(subject, arms.Select(a => a with { Value = AtPeerType(a.Value, resultType) }).ToList()) { Type = resultType };
     }
     /// <summary>A switch EXPRESSION over a compile-time-known integer whose prongs a runtime C# switch

@@ -70,9 +70,9 @@ public sealed class ZigFallbackArmTests
             fn soft(x: u8, g: bool) u8 { return parse(x) catch if (g) 3 else 4; }
             pub fn main() u8 { return pick(1, true) + chain(1, 7, false) + soft(0, true); }
             """);
-        cs.ShouldContain("lookup(x) ?? (byte)((Cond.B(g) ? 1 : 2))");
-        cs.ShouldContain("Cond.B(g) ? 40 : (int)((lookup(y) ?? 30))");
-        cs.ShouldContain("(Cond.B(g) ? 3 : 4)");
+        cs.ShouldContain("lookup(x) ?? (Cond.B(g) ? (byte)(1) : (byte)(2))");
+        cs.ShouldContain("Cond.B(g) ? (byte)(40) : (lookup(y) ?? 30)");
+        cs.ShouldContain("(Cond.B(g) ? (byte)(3) : (byte)(4))");
     }
 
     [Fact]

@@ -308,7 +308,7 @@ internal sealed partial class ZigLowering
         else
         {
             IrModule.ComptimeValue? value;
-            using (EnterThrowawayHoist()) { value = _ir.EvalComptimeValue(LowerExprSink(arg, new CType.Pointer(new CType.Array(tag, count)))); }
+            using (EnterThrowawayHoist()) { value = _ir.EvalComptimeValue(LowerExprSink(arg, new CType.Pointer(new CType.Array(tag, count).WithQuals(TypeQual.Const)))); }
             IEnumerable<IrModule.ComptimeValue>? elems = value switch
             {
                 IrModule.CtArray arr => arr.Elems,

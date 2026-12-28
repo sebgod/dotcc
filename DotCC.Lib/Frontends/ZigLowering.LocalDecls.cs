@@ -576,6 +576,7 @@ internal sealed partial class ZigLowering
             _ir.ComptimeGlobals[sym2] = new IrModule.CtBool(comptimeBool);
         }
         if (typeItem is not null) { _annotatedLocals.Add(sym2); }
+        else if ((type.Unqualified is CType.Prim { Name: "int" or "long" or "__int128" } || type.Unqualified == CType.Double) && SpellsItsType(initExpr, init)) { _typedLocals.Add(sym2); }
         if (type.Unqualified is CType.Pointer)
         {
             RecordValuePtrSize(sym2, typeItem is { } tp ? PointerSizeOfTypeArg(tp) : PointerSizeOfValue(initExpr));

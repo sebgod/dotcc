@@ -264,13 +264,8 @@ internal sealed partial class ZigLowering
     private static CExpr ListRecv(CuratedMemberCall c)
         => c.Recv ?? throw new IrUnsupportedException($"zig `.{c.Member}` needs a std.ArrayList receiver");
 
-    /// <summary>The slice argument <paramref name="item"/> of a list call, lowered at <c>[]T</c> and coerced when it is not one yet.</summary>
-    private CExpr LowerListSliceArg(Item item, CType elem)
-    {
-        var sliceType = new CType.Slice(elem);
-        var sliceArg = LowerExprSink(item, sliceType);
-        return sliceArg.Type?.Unqualified is CType.Slice ? sliceArg : CoerceToSlice(sliceArg, sliceType);
-    }
+    /// <summary>The slice argument <paramref name="item"/> of a list call, which only reads it: a <c>[]const T</c>.</summary>
+    private CExpr LowerListSliceArg(Item item, CType elem) => LowerExprSink(item, new CType.Slice(elem.WithQuals(TypeQual.Const)));
 
     /// <summary>Lower <c>list.append(alloc, item)</c> (a registry row).</summary>
     internal CExpr LowerListAppend(CuratedMemberCall c)

@@ -865,9 +865,10 @@ internal sealed partial class ZigLowering
             // by-reference capture writes the array's elements.
             var walkedElem = value.Type.Unqualified switch
             {
-                CType.Array arr => arr.Element,
-                CType.Slice => null,
-                _ => PointedArray(value).Type?.Element,
+                // A string's are const, and a `*const [N]T`'s.
+                CType.Array arr => IsStringLiteralValue(value) || IsConstStorage(value) ? arr.Element.WithQuals(TypeQual.Const) : arr.Element,
+                CType.Pointer { Pointee: { Unqualified: CType.Array arr } pointee } => ElementOf(pointee, arr),
+                _ => null,
             };
             if (walkedElem is not null) { value = CoerceToSlice(value, new CType.Slice(walkedElem)); }
             if (value.Type.Unqualified is not CType.Slice slc)
