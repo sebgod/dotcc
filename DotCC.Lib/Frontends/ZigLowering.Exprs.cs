@@ -42,7 +42,7 @@ internal sealed partial class ZigLowering
                 return LowerAccessExpr(expr);
             case Zig.Add or Zig.Sub or Zig.Mul or Zig.AddWrap or Zig.SubWrap or Zig.MulWrap or Zig.AddSat or Zig.SubSat or Zig.MulSat or Zig.ShlSat or Zig.DivOp or Zig.ModOp or Zig.CmpEq or Zig.CmpNe or Zig.CmpLt or Zig.CmpGt or Zig.CmpLe or Zig.CmpGe or Zig.BoolOr or Zig.BoolAnd or Zig.BitAnd or Zig.BitXor or Zig.BitOr or Zig.Shl or Zig.Shr or Zig.PreNeg or Zig.PreNegWrap or Zig.PreBitNot or Zig.PreNot or Zig.PreAddrOf or Zig.PreTry or Zig.PreComptime or Zig.Concat or Zig.Repeat:
                 return Remember(expr, LowerOperatorExpr(expr));
-            case Zig.SwitchExprEmpty or Zig.Grouped or Zig.IfElseExpr or Zig.SwitchExpr or Zig.LabeledBlock or Zig.LabeledSwitch or Zig.OrElse or Zig.CatchOp or Zig.CatchCapture or Zig.OrElseArm or Zig.CatchArm or Zig.CatchCaptureArm or Zig.ReturnExpr or Zig.FbBreak or Zig.FbBreakLabel or Zig.FbBreakLabelValue or Zig.FbBreakValue or Zig.FbContinue or Zig.FbContinueLabel or Zig.FbContinueLabelValue:
+            case Zig.SwitchExprEmpty or Zig.Grouped or Zig.IfElseExpr or Zig.SwitchExpr or Zig.LabeledBlock or Zig.LabeledSwitch or Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr or Zig.OrElse or Zig.CatchOp or Zig.CatchCapture or Zig.OrElseArm or Zig.CatchArm or Zig.CatchCaptureArm or Zig.ReturnExpr or Zig.FbBreak or Zig.FbBreakLabel or Zig.FbBreakLabelValue or Zig.FbBreakValue or Zig.FbContinue or Zig.FbContinueLabel or Zig.FbContinueLabelValue:
                 return LowerControlFlowExpr(expr);
             case Zig.BuiltinCall or Zig.AsmExpr:
                 return LowerBuiltinExpr(expr);
