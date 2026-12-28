@@ -547,6 +547,58 @@ public static class ZigPeerOptionalPrograms
                 return verdict();
             }
             """),
+        ("peer_number_at_an_optional", That + """
+            const S = struct { x: ?f32 = 0.25, n: ?u64 = 7 };
+            fn f() ?f32 {
+                return 0.1;
+            }
+            fn g(x: ?f32) f32 {
+                return x orelse 0;
+            }
+            fn e() !?f32 {
+                return 0.1;
+            }
+            fn b(k: u8) ?bool {
+                return k > 1;
+            }
+            fn check(k: u8) void {
+                const tenth: f32 = 0.1;
+                const long_tenth: f128 = 0.1;
+                const c: ?f32 = 0.5;
+                const d: ?f32 = 1;
+                const h: ?f32 = -0.5;
+                that(c.? == 0.5 and d.? == 1 and h.? == -0.5);
+                that(f().? == tenth and g(0.1) == tenth and (e() catch null).? == tenth);
+                var v: ?f32 = null;
+                v = 0.1;
+                that(v.? == tenth);
+                const s = S{};
+                const t = S{ .x = 0.75, .n = 1 };
+                that(s.x.? + t.x.? == 1 and s.n.? == 7 and t.n.? == 1);
+                const list = [_]?f32{ 0.1, null };
+                that(list[0].? == tenth and list[1] == null);
+                const i: ?f32 = if (k == 1) 0.1 else null;
+                that((i orelse 0) == if (k == 1) tenth else 0);
+                const j: ?f32 = if (k == 1) 0.1 else 0.2;
+                that((j.? == tenth) == (k == 1));
+                const l: ?f128 = 0.1;
+                that(l.? == long_tenth and l.? != @as(f128, @as(f64, 0.1)));
+                const m: ?f64 = 0.1;
+                that(m.? == 0.1);
+                const n: ?i64 = -1;
+                const o: ?u16 = switch (k) {
+                    1 => 700,
+                    else => null,
+                };
+                that(n.? == -1 and (o orelse 9) == @as(u16, if (k == 1) 700 else 9));
+                const p: ?bool = k > 1;
+                that(p.? == (k > 1) and b(k).? == (k > 1));
+            }
+            pub fn main() u8 {
+                for ([_]u8{ 1, 2, 3 }) |k| check(k);
+                return verdict();
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>

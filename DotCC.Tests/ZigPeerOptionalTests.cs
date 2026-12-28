@@ -103,6 +103,15 @@ public sealed class ZigPeerOptionalTests
         => EmitZig(main + " _ = a;").ShouldContain(expected);
 
     [Theory]
+    [InlineData("const a: ?f32 = 0.5;", "float? a = 0.5f;")]
+    [InlineData("const a: ?f32 = -0.5;", "float? a = (float)-0.5;")]
+    [InlineData("const a: ?f32 = if (k == 1) 0.5 else null;", "float? a = (k == 1 ? (float?)0.5f : null);")]
+    [InlineData("const a: ?u64 = k;", "ulong? a = (ulong)k;")]
+    [InlineData("const a: ?bool = k > 1;", "CBool? a = (CBool)((CBool)(k > 1));")]
+    public void A_number_at_an_optional_place_has_the_type_that_the_optional_holds(string main, string expected)
+        => EmitZig(main + " _ = a;").ShouldContain(expected);
+
+    [Theory]
     [InlineData("const a = if (k == 1) k else 300;", "type 'u8' cannot represent integer value '300'")]
     [InlineData("const a = o(k) orelse 300;", "type 'u8' cannot represent integer value '300'")]
     [InlineData("const a: u8 = w(k) orelse 5;", "expected type 'u8', found 'u16'")]
