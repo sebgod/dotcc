@@ -20,7 +20,8 @@ namespace DotCC.FunctionalTests;
 /// code. And for a value that is one of several strings or arrays (GH #513, <see cref="ZigPeerTypePrograms"/>), or beside a
 /// <c>null</c>, an optional or an error (GH #515, #516, #534, <see cref="ZigPeerOptionalPrograms"/>). And for the type that a
 /// value has, and what a place takes of another one (GH #508, #535, #541, #542, #553, #583, <see cref="ZigPlacePrograms"/>). And
-/// for what a loop does every turn (GH #414, <see cref="ZigLoopStepPrograms"/>).
+/// for what a loop does every turn (GH #414, <see cref="ZigLoopStepPrograms"/>), and when two values are the same (GH #562,
+/// <see cref="ZigExpectEqualPrograms"/>).
 /// </summary>
 public class ZigOptionalRunTests
 {
@@ -94,6 +95,14 @@ public class ZigOptionalRunTests
     [Theory]
     [MemberData(nameof(ZigLoopStepPrograms.All), MemberType = typeof(ZigLoopStepPrograms))]
     public void A_loop_evaluates_its_condition_and_its_continue_expression_every_turn(string name, string source)
+    {
+        name.ShouldNotBeNullOrEmpty();
+        Run(source).exit.ShouldBe(200);
+    }
+
+    [Theory]
+    [MemberData(nameof(ZigExpectEqualPrograms.All), MemberType = typeof(ZigExpectEqualPrograms))]
+    public void Two_values_are_the_same_when_zig_says_so(string name, string source)
     {
         name.ShouldNotBeNullOrEmpty();
         Run(source).exit.ShouldBe(200);

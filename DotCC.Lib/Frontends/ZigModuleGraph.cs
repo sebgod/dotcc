@@ -131,6 +131,10 @@ internal sealed class ZigImportScope
     /// std.fmt.Specifier) knows it is one.</summary>
     public Dictionary<string, ZigLowering.ZigUnionInfo> Unions { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The functions that compare two values of a type, by name: one for each type in the whole program
+    /// (<c>ZigLowering.CallComparison</c>).</summary>
+    public Dictionary<string, Symbol> Comparisons { get; } = new(StringComparer.Ordinal);
+
     private readonly Dictionary<string, string> _modulePrefixes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _usedPrefixes = new(StringComparer.Ordinal);
 

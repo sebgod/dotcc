@@ -222,6 +222,10 @@ internal sealed partial class ZigLowering
         return new Binary(op, l, r) { Type = vector };
     }
 
+    /// <summary>Whether a <paramref name="mask"/> has all of its <paramref name="count"/> lanes.</summary>
+    private static Binary EveryLane(CExpr mask, int count)
+        => new(BinOp.Eq, mask, new Call("ZigVec.Full", new List<CExpr> { IntLit(count) }) { Type = CType.ULong }) { Type = CType.Bool };
+
     /// <summary><c>@reduce(op, v)</c>: over a bool vector a mask test (<c>.Or</c> any lane, <c>.And</c> every lane,
     /// <c>.Xor</c> an odd count), over a numeric one a <c>ZigVec.Reduce*</c>.</summary>
     private CExpr LowerReduce(IReadOnlyList<Item> args)
@@ -238,11 +242,10 @@ internal sealed partial class ZigLowering
         if (vector.IsMask)
         {
             var zero = new LitInt("0", 0) { Type = CType.ULong };
-            var full = new Call("ZigVec.Full", new List<CExpr> { IntLit(vector.Count) }) { Type = CType.ULong };
             return op switch
             {
                 "Or" => new Binary(BinOp.Ne, v, zero) { Type = CType.Bool },
-                "And" => new Binary(BinOp.Eq, v, full) { Type = CType.Bool },
+                "And" => EveryLane(v, vector.Count),
                 "Xor" => new Binary(BinOp.Ne,
                     new Binary(BinOp.BitAnd, new Call("System.Numerics.BitOperations.PopCount", new List<CExpr> { v }) { Type = CType.Int },
                         IntLit(1)) { Type = CType.Int },

@@ -131,20 +131,9 @@ public sealed class SliceRuntimeTests
     }
 
     [Fact]
-    public unsafe void The_testing_helpers_compare_optionals()
+    public void ExpectError_takes_an_error_union_over_an_optional()
     {
-        // `byte?` meets neither `unmanaged` nor IEquatable, so each of these was a C# error at the call.
-        byte? none = null, five = 5, zero = 0;
-        ZigTesting.expectEqual(none, none).IsErr.ShouldBeFalse();
-        ZigTesting.expectEqual(five, 5).IsErr.ShouldBeFalse();
-        ZigTesting.expectEqual(none, zero).IsErr.ShouldBeTrue();
-        ZigTesting.expectEqual(five, zero).Code.ShouldBe(ZigTesting.TestExpectedEqual);
-        ZigTesting.expectEqual(5, 5).IsErr.ShouldBeFalse();   // two plain values still take the plain overload
-
-        byte?* buf = stackalloc byte?[] { null, 5, null, 0 };
-        var head = new ConstSlice<byte?>(buf, 2);
-        ZigTesting.expectEqualSlices(head, head).IsErr.ShouldBeFalse();
-        ZigTesting.expectEqualSlices(head, new ConstSlice<byte?>(buf + 2, 2)).Code.ShouldBe(ZigTesting.TestExpectedEqualSlices);
+        // `byte?` meets no `unmanaged` constraint.
         ZigTesting.expectError(3, ErrUnion<byte?>.Err(3)).IsErr.ShouldBeFalse();
         ZigTesting.expectError(3, ErrUnion<byte?>.Ok(null)).IsErr.ShouldBeTrue();
     }
