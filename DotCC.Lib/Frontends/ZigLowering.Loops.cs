@@ -164,14 +164,14 @@ internal sealed partial class ZigLowering
             }
         }
     }
-    /// <summary>A statement <c>while</c> (zig's WhileStatement) from its parts, an <c>else Payload? Stmt</c> clause or null: a
-    /// plain <c>while</c>, a <c>For</c> when it has a continue clause (which then runs on <c>continue</c> too),
-    /// <see cref="LowerWhileElseStmt"/> with an <c>else</c>, and <see cref="LowerWhileCapture"/> with a payload capture (an
-    /// optional's payload each turn; <c>else |e|</c> binds an error union's error).</summary>
+    /// <summary>A statement <c>while</c> (zig's WhileStatement) from its parts, an <c>else Payload? Stmt</c> clause or null:
+    /// <see cref="LowerPlainWhile"/>, <see cref="LowerWhileElseStmt"/> with an <c>else</c>, and
+    /// <see cref="LowerWhileCapture"/> with a payload capture (an optional's payload each turn; <c>else |e|</c> binds an error
+    /// union's error).</summary>
     private CStmt LowerWhileLoop(Item cond, Item? payload, Item? cont, Item body, Item? elseClause)
     {
         var (capture, byRef, _) = PayloadParts(payload);
-        var contPost = ContPostOf(cont);
+        var step = StepOf(cont);
         var (elseBody, errName) = ElseStmtParts(elseClause);
         if (capture is null)
         {
@@ -179,24 +179,82 @@ internal sealed partial class ZigLowering
             {
                 throw new IrUnsupportedException("zig `while (eu) … else |e| …` needs a payload capture on the `while` (`|v|` or `|_|`)");
             }
-            if (elseBody is not null) { return LowerWhileElseStmt(cond, body, elseBody, contPost); }
-            return contPost is { } post
-                ? new For(null, LowerExpr(cond), post(), LowerStmt(body))
-                : new While(LowerExpr(cond), LowerStmt(body));
+            return elseBody is null ? LowerPlainWhile(cond, step, body) : LowerWhileElseStmt(cond, body, elseBody, step);
         }
         if (byRef) { throw new IrUnsupportedException("zig `while (opt) |*x|`: a by-reference while capture is not supported yet"); }
-        return LowerWhileCapture(cond, capture, body, elseBody is { } eb ? (eb, errName) : null, contPost);
+        return LowerWhileCapture(cond, capture, body, elseBody is { } eb ? (eb, errName) : null, step);
     }
-    /// <summary>The post-iteration step of a <c>while</c> continue clause (<c>WhileCont</c>): an assignment, an expression or a
-    /// block; null for none.</summary>
-    private Func<CExpr>? ContPostOf(Item? cont) => cont?.Content switch
+    /// <summary>What a <c>while</c>'s continue clause (<c>WhileCont</c>) does after each turn, lowered as the statement that it
+    /// is: an assignment, any other expression or a block. Null for no clause.</summary>
+    private Func<CStmt>? StepOf(Item? cont) => cont?.Content switch
     {
         null => null,
-        Zig.WhileContAssign a => () => ContAssignPost(a.Arg2, a.Arg3, a.Arg4),
-        Zig.WhileContExpr e => () => LowerExpr(e.Arg2),
-        Zig.WhileContBlock b => () => ContBlockPost(b.Arg2),
+        Zig.WhileContAssign { Arg2: { Content: Zig.Ident { Arg0: var name } } } when _symbols.Resolve(Tok(name)) is { } known
+            && (_comptimeVars.ContainsKey(known) || _comptimeStringVars.ContainsKey(known)) => throw new CompileException("zig: store to comptime variable depends on runtime condition"),
+        Zig.WhileContAssign a => () => LowerAssignOpStmt(a.Arg2, a.Arg3, a.Arg4),
+        Zig.WhileContExpr e => () => LowerArmStmt(e.Arg2),
+        Zig.WhileContBlock b => () => LowerBlock(b.Arg2),
         var other => throw new IrUnsupportedException("internal: while continue clause " + other.GetType().Name),
     };
+    /// <summary>A <c>while</c> without a capture or an <c>else</c>.</summary>
+    private CStmt LowerPlainWhile(Item condItem, Func<CStmt>? step, Item bodyItem)
+    {
+        var (cond, before) = LowerLoopCondition(condItem);
+        var each = step?.Invoke();
+        var body = LowerStmt(bodyItem);
+        return before.Count == 0
+            ? LoopOf(null, cond, each, body)
+            : LoopOf(null, new LitBool(true) { Type = CType.Bool }, each, new Block([.. before, LeaveUnless(cond, new Break()), body]));
+    }
+    /// <summary>The condition of a loop, which every turn evaluates anew, and the statements that it needs each time.</summary>
+    private (CExpr Cond, IReadOnlyList<CStmt> Before) LowerLoopCondition(Item condItem)
+    {
+        using var hoist = EnterFreshHoist();
+        var cond = LowerExpr(condItem);
+        return (cond, _hoist ?? []);
+    }
+    /// <summary>The way out of a loop whose condition does not hold.</summary>
+    private static If LeaveUnless(CExpr cond, CStmt leave) => new(new Unary(UnOp.LogNot, cond) { Type = CType.Int }, leave, null);
+    /// <summary>A loop that runs <paramref name="step"/> after each turn, also after one that a <c>continue</c> ended. Stores
+    /// and calls alone are the update clause of a C# <c>for</c>. Any other step is statements. They stand ahead of every turn
+    /// but the first, where a <c>continue</c> leads to:
+    /// <c>for (bool next = false; ; next = true) { if (next) { step } if (!cond) { break; } body }</c>.</summary>
+    /// <param name="capture">The declaration of what both the body and the step read, or null.</param>
+    private CStmt LoopOf(DeclStmt? capture, CExpr cond, CStmt? step, CStmt body)
+    {
+        if (step is null) { return new While(cond, body); }
+        // It would lead back to itself, for ever.
+        if (Continues(step)) { throw new IrUnsupportedException("zig: a `continue` in the continue expression of its own loop"); }
+        var updates = new List<CExpr>();
+        if (OnlyUpdates(step, updates))
+        {
+            return new For(capture, cond, updates.Count switch { 0 => null, 1 => updates[0], _ => new CommaSeq(updates) { Type = CType.Void } }, body);
+        }
+        var next = new VarRef(_symbols.Declare(new Symbol { Name = "__next" + _loopLabelCounter++, Kind = SymKind.Var, Type = CType.Bool })) { Type = CType.Bool, IsLValue = true };
+        CExpr Is(bool value) => new LitBool(value) { Type = CType.Bool };
+        var turn = new List<CStmt> { new If(next, step as Block ?? new Block([step]), null) };
+        if (cond is not LitBool { Value: true }) { turn.Add(LeaveUnless(cond, new Break())); }
+        turn.Add(body);
+        var loop = new For(new DeclStmt([new(next.Sym, Is(false))]), Is(true), new Assign(null, next, Is(true)) { Type = CType.Bool }, new Block(turn));
+        return capture is null ? loop : new Block([capture, loop]);
+    }
+    /// <summary>Whether a <c>continue</c> in <paramref name="s"/> is one of the loop that it stands in, also from under a
+    /// <c>switch</c>.</summary>
+    private static bool Continues(CStmt s) => s is Continue
+        || (s is Switch choice ? choice.Sections.SelectMany(section => section.Body) : InSameLoop(s)).Any(Continues);
+    /// <summary>Whether a statement does nothing but store and call. What does is added to <paramref name="updates"/>.</summary>
+    private static bool OnlyUpdates(CStmt s, List<CExpr> updates)
+    {
+        switch (s)
+        {
+            case ExprStmt { Expr: Assign or Call or IndirectCall } e when !IsUnreachableCallExpr(e.Expr):
+                updates.Add(e.Expr);
+                return true;
+            case Seq q: return q.Stmts.All(part => OnlyUpdates(part, updates));
+            case Block b: return b.Stmts.All(part => OnlyUpdates(part, updates));
+            default: return false;
+        }
+    }
     /// <summary>The <c>else</c> body of a <c>for</c>, which takes no capture.</summary>
     private static Item? ForElseBody(Item? elseClause)
     {
@@ -479,16 +537,16 @@ internal sealed partial class ZigLowering
     /// existing labeled-loop machinery. A value optional <c>?T</c> tests <c>__cap.HasValue</c> / binds
     /// <c>.Value</c>; a niche optional pointer tests non-null / binds the pointer itself. <c>_</c> tests
     /// without binding. An error-union or non-optional condition is a clear error.
-    /// <para>A continue-expression (<paramref name="contPost"/>, lowered here so it sees the capture) reads the capture
+    /// <para>A continue expression (<paramref name="step"/>, lowered here so it sees the capture) reads the capture
     /// too (<c>while (it) |n| : (it = n.next)</c>, the std.SinglyLinkedList walk, task #105), so the capture is then
     /// declared in the <c>for</c> INIT, whose scope spans the post and the body, and assigned each turn.</para></summary>
     private CStmt LowerWhileCapture(Item condItem, string capName, Item bodyItem,
-        (Item body, string? errName)? elseInfo = null, Func<CExpr>? contPost = null)
+        (Item body, string? errName)? elseInfo = null, Func<CStmt>? step = null)
     {
         _symbols.EnterScope();
         try
         {
-            return LowerWhileCaptureCore(condItem, capName, bodyItem, elseInfo, contPost);
+            return LowerWhileCaptureCore(condItem, capName, bodyItem, elseInfo, step);
         }
         finally
         {
@@ -497,16 +555,16 @@ internal sealed partial class ZigLowering
     }
     /// <summary>The body of <see cref="LowerWhileCapture"/>, inside the scope that holds a hoisted capture.</summary>
     private CStmt LowerWhileCaptureCore(Item condItem, string capName, Item bodyItem,
-        (Item body, string? errName)? elseInfo, Func<CExpr>? contPost)
+        (Item body, string? errName)? elseInfo, Func<CStmt>? step)
     {
-        var cond = LowerExpr(condItem);
+        var (cond, before) = LowerLoopCondition(condItem);
         var ct = cond.Type.Unqualified;
         DeclStmt? hoistedCapture = null;
         // Bind the capture for this turn: a fresh local, or (with a continue-expression) an assignment to the one
         // declared in the `for` init.
         CStmt BindCapture(CType payloadType, CExpr payloadInit)
         {
-            if (contPost is null)
+            if (step is null)
             {
                 var local = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
                 return new DeclStmt(new List<LocalDecl> { new(local, payloadInit) });
@@ -538,13 +596,13 @@ internal sealed partial class ZigLowering
                     "zig error-union capture `while (eu) |x|` requires an `else |e|` clause to handle the error");
             }
             var okStmts = new List<CStmt>();
-            if (capName != "_" && contPost is not null)
+            if (capName != "_" && step is not null)
             {
                 okStmts.Add(BindCapture(eu.Payload, new Member(capRef, "Value", false) { Type = eu.Payload }));
             }
             using (EnterSymbolScope())
             {
-                if (capName != "_" && contPost is null)
+                if (capName != "_" && step is null)
                 {
                     okStmts.Add(BindCapture(eu.Payload, new Member(capRef, "Value", false) { Type = eu.Payload }));
                 }
@@ -599,10 +657,10 @@ internal sealed partial class ZigLowering
 
             // then-branch: bind the payload, then the user body, with `x` in scope while lowering it.
             var thenStmts = new List<CStmt>();
-            if (capName != "_" && contPost is not null) { thenStmts.Add(BindCapture(payloadType, payloadInit)); }
+            if (capName != "_" && step is not null) { thenStmts.Add(BindCapture(payloadType, payloadInit)); }
             using (EnterSymbolScope())
             {
-                if (capName != "_" && contPost is null) { thenStmts.Add(BindCapture(payloadType, payloadInit)); }
+                if (capName != "_" && step is null) { thenStmts.Add(BindCapture(payloadType, payloadInit)); }
                 userBody = LowerStmt(bodyItem);
                 thenStmts.Add(userBody);
             }
@@ -615,14 +673,11 @@ internal sealed partial class ZigLowering
             };
         }
 
-        // body: re-eval the condition each turn (via the fresh __cap), then bind+run or exit. A
-        // continue-expression (`: (cont)`) lowers to the C `For` post, so `continue` runs the cont.
-        var trueLit = new LitBool(true) { Type = CType.Bool };
-        CStmt loop = contPost is null
-            ? new While(trueLit, new Block(loopBody))
-            : new For(hoistedCapture, trueLit, contPost(), new Block(loopBody));
+        // body: re-eval the condition each turn (via the fresh __cap), then bind+run or exit.
+        var each = step?.Invoke();
+        var loop = LoopOf(hoistedCapture, new LitBool(true) { Type = CType.Bool }, each, new Block([.. before, .. loopBody]));
         if (elseInfo is not { body: var elseBody } || natural is null) { return loop; }
-        return WithLoopElse([], natural, loop, userBody, elseBody, caught);
+        return WithLoopElse([], natural, loop, [userBody, each], elseBody, caught);
     }
     /// <summary>Declare the flag that says a loop ended by its own condition, not by a <c>break</c>: its <c>else</c> runs
     /// then. Numbered, since a nested loop's flag would otherwise shadow its enclosing one's, which C# refuses
@@ -642,10 +697,10 @@ internal sealed partial class ZigLowering
     /// <c>break</c> or <c>continue</c> in the else is the enclosing loop's, as in zig (GH #436), also from under a
     /// <c>switch</c>. <paramref name="caught"/> is the local that holds an error union's error, and the name an
     /// <c>else |e|</c> gives it.
-    /// <para>With no <c>break</c> out of <paramref name="userBody"/> the loop only ends naturally, so the else follows
+    /// <para>With no <c>break</c> in <paramref name="user"/>, the body and the step, the loop only ends naturally, so the else follows
     /// unguarded: C# then sees an else that returns end the function (<c>for (…) { if (c) return i; } else return 50;</c>,
     /// CS0161 otherwise).</para></summary>
-    private Block WithLoopElse(List<CStmt> before, VarRef natural, CStmt loop, CStmt userBody, Item elseItem,
+    private Block WithLoopElse(List<CStmt> before, VarRef natural, CStmt loop, IReadOnlyList<CStmt?> user, Item elseItem,
         (Symbol Code, string Name)? caught = null)
     {
         var stmts = new List<CStmt>(before)
@@ -666,7 +721,7 @@ internal sealed partial class ZigLowering
             if (bound is not null) { elseStmt = new Block([bound, elseStmt]); }
         }
         stmts.Add(loop);
-        stmts.Add(BreaksOut(userBody) ? new If(natural, elseStmt, null) : elseStmt);
+        stmts.Add(user.Any(part => part is not null && BreaksOut(part)) ? new If(natural, elseStmt, null) : elseStmt);
         return new Block(stmts);
     }
     /// <summary>Lower the <c>else</c> of the loop being lowered: a <c>break</c> in it under a <c>switch</c> leaves the
@@ -941,7 +996,7 @@ internal sealed partial class ZigLowering
         }
         symbolScope.Dispose();
         var forStmt = new For(init, natural is null ? cond : null, post, new Block(bodyStmts));
-        if (elseItem is not null && natural is not null) { return WithLoopElse(pre, natural, forStmt, userBody, elseItem); }
+        if (elseItem is not null && natural is not null) { return WithLoopElse(pre, natural, forStmt, [userBody], elseItem); }
         if (pre.Count == 0) { return forStmt; }
         pre.Add(forStmt);
         return new Block(pre);
@@ -950,18 +1005,16 @@ internal sealed partial class ZigLowering
     /// for-else is (<see cref="LowerForRuntime"/>): <c>while (true) { if (!c) { __natural = true; break; } body }</c>, then
     /// the else when the condition, not a <c>break</c>, ended the loop (<see cref="WithLoopElse"/>). A <c>continue</c> in
     /// the body re-tests the condition, as zig's does.</summary>
-    private CStmt LowerWhileElseStmt(Item condItem, Item bodyItem, Item elseItem, Func<CExpr>? contPost = null)
+    private CStmt LowerWhileElseStmt(Item condItem, Item bodyItem, Item elseItem, Func<CStmt>? step = null)
     {
         using var symbolScope = EnterSymbolScope();
         var natural = DeclareNaturalExit();
-        var exit = new If(new Unary(UnOp.LogNot, LowerExpr(condItem)) { Type = CType.Int }, NaturalExit(natural), null);
+        var (cond, before) = LowerLoopCondition(condItem);
         var userBody = LowerStmt(bodyItem);
-        // A continue-expression (`while (c) : (i += 1)`) is the C `for`'s post, so a `continue` runs it before the next test.
-        CStmt loop = contPost is { } post
-            ? new For(null, new LitBool(true) { Type = CType.Bool }, post(), new Block(new List<CStmt> { exit, userBody }))
-            : new While(new LitBool(true) { Type = CType.Bool }, new Block(new List<CStmt> { exit, userBody }));
+        var each = step?.Invoke();
+        var loop = LoopOf(null, new LitBool(true) { Type = CType.Bool }, each, new Block([.. before, LeaveUnless(cond, NaturalExit(natural)), userBody]));
         symbolScope.Dispose();
-        return WithLoopElse([], natural, loop, userBody, elseItem);
+        return WithLoopElse([], natural, loop, [userBody, each], elseItem);
     }
     /// <summary>True when <paramref name="s"/> contains a <c>break</c> that leaves the loop it sits in, one not inside a
     /// nested loop or switch of its own. A <c>goto</c> does not count: a labeled break, or one from under a

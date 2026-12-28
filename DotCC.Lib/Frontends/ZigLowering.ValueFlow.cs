@@ -113,13 +113,9 @@ internal sealed partial class ZigLowering
     private CStmt LowerLoopValue(Item rhs, CType? sink, Func<Symbol, CStmt> consume, CType? beside = null)
     {
         string? label = null;
-        Item condOrIter, blockItem;
         Item? elseItem;
-        // `inline for` (task #131): the comptime lists and captures to unroll over, instead of a runtime loop.
-        (Item Objs, Item Caps, bool Multi, Item? SingleObj, string? SingleCap)? inlineFor = null;
-        // A range / multi-object `for` or a capture or continue-clause `while`: the statement loop's own lowering, built while
-        // the value target is active.
-        Func<CStmt>? statementLoop = null;
+        // A `while` or a runtime `for`: the statement loop's own lowering, built while the value target is active.
+        Func<CStmt> buildLoop;
         // `lbl: for … else …` / `lbl: while …`: the label names the loop's value target (`break :lbl v`).
         var loopItem = rhs;
         if (rhs.Content is Zig.LabeledLoopExpr labeled)
@@ -137,26 +133,30 @@ internal sealed partial class ZigLowering
                 {
                     throw new IrUnsupportedException("zig value `while (eu) |v| … else |e| …`: an error capture on a value loop's `else` is not supported yet");
                 }
-                condOrIter = w.Arg2; blockItem = w.Arg6; elseItem = LoopElseArm(w.Arg7);
-                var contPost = ContPostOf(w.Arg5);
+                elseItem = LoopElseArm(w.Arg7);
+                var step = StepOf(w.Arg5);
                 // `while (it) |node| { … } else …` (heap/ArenaAllocator.zig); `while (i < n) : (i += 1) { … } else true`
-                // (std.bit_set.ArrayBitSet.eql): the C `For` with that post, so a `continue` runs it (as the statement form).
-                if (capture is { } cap) { statementLoop = () => LowerWhileCapture(w.Arg2, cap, w.Arg6, null, contPost); }
-                else if (contPost is { } post) { statementLoop = () => new For(null, LowerExpr(w.Arg2), post(), LowerStmt(w.Arg6)); }
+                // (std.bit_set.ArrayBitSet.eql).
+                buildLoop = capture is { } cap ? () => LowerWhileCapture(w.Arg2, cap, w.Arg6, null, step) : () => LowerPlainWhile(w.Arg2, step, w.Arg6);
                 break;
             }
             case Zig.ForValue f:
             {
                 var (objects, captures) = DecomposeForMulti(f.Arg2, f.Arg6);
-                condOrIter = f.Arg2; blockItem = f.Arg9; elseItem = LoopElseArm(f.Arg10, forLoop: true);
-                statementLoop = () => LowerForRuntime(objects, captures, f.Arg9);
+                elseItem = LoopElseArm(f.Arg10, forLoop: true);
+                buildLoop = () => LowerForRuntime(objects, captures, f.Arg9);
                 break;
             }
             case Zig.InlineForValue f:
             {
                 var (objects, captures) = DecomposeForMulti(f.Arg3, f.Arg7);
-                condOrIter = f.Arg3; blockItem = f.Arg10; elseItem = LoopElseArm(f.Arg11, forLoop: true);
-                inlineFor = (f.Arg3, f.Arg7, objects.Count > 1, objects[0].Expr, captures[0].Name);
+                elseItem = LoopElseArm(f.Arg11, forLoop: true);
+                // An `inline for` (task #131) unrolls over its comptime lists: a `break v` in any copy fills the temp and jumps to
+                // the end.
+                buildLoop = () => objects.Count > 1 ? UnrollComptimeMultiFor(f.Arg3, f.Arg7, f.Arg10)
+                    : TryComptimeIterable(objects[0].Expr, out var inlineList) ? UnrollComptimeFor(new[] { (inlineList, captures[0].Name) }, f.Arg10)
+                    : throw new IrUnsupportedException(
+                        "a value-position `inline for` must walk a comptime list (a `@typeInfo` member list or a `[_]type{…}`)");
                 break;
             }
             default: throw new IrUnsupportedException("internal: loop-value on " + (rhs.Content?.GetType().Name ?? "null"));
@@ -170,18 +170,7 @@ internal sealed partial class ZigLowering
         // Lower the loop with the value target active so a `break v` inside resolves to it. The cond /
         // iterable is lowered before the body (it can't `break`), so it never references the temp.
         _loopValues.Push(target);
-        // An `inline for` unrolls over its comptime lists (a `break v` in any copy fills the temp and jumps to the end); a
-        // `for` names its element capture; a `while` has none.
-        CStmt loop = statementLoop is { } buildLoop
-            ? buildLoop()
-            : inlineFor is { } unrolled
-            ? unrolled.Multi
-                ? UnrollComptimeMultiFor(unrolled.Objs, unrolled.Caps, blockItem)
-                : unrolled.SingleObj is { } singleObj && TryComptimeIterable(singleObj, out var inlineList)
-                    ? UnrollComptimeFor(new[] { (inlineList, unrolled.SingleCap ?? "_") }, blockItem)
-                    : throw new IrUnsupportedException(
-                        "a value-position `inline for` must walk a comptime list (a `@typeInfo` member list or a `[_]type{…}`)")
-            : new While(LowerExpr(condOrIter), LowerStmt(blockItem));
+        var loop = buildLoop();
         _loopValues.Pop();
 
         // `… else return v` / `… else break :outer …` / `… else { continue; }`: normal completion leaves by a jump, so the
