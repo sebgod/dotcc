@@ -225,6 +225,10 @@ internal sealed partial class ZigLowering
     {
         // The recorded literal of a `const a = "abc".*;` stands for the array.
         if (_stringArrayConstants.Contains(value) && StringArrayType(value) is { } text) { value = new Unary(UnOp.Deref, value) { Type = text, IsLValue = true }; }
+        if (value.Type.Unqualified is CType.Tuple tuple) { return ArrayOfTuple(value, tuple, sink); }
+        // `buf[0..4].*` lowers as the slice, and the array starts where that points. (What a string literal is stored in has the
+        // type of an array too, but is a pointer, and takes no slice.)
+        if (value.Type.Unqualified is CType.Slice && !IsStringPlace(sink)) { return value is SliceNew { Ptr: var start } ? start with { Type = sink } : new Member(value, "Ptr", false) { Type = sink }; }
         if (value.Type.Unqualified is not CType.Array array || array.Sentinel == sink.Sentinel) { return value; }
         if (value is StackArray literal)
         {
@@ -232,6 +236,15 @@ internal sealed partial class ZigLowering
             return literal with { Elems = Terminated(sink, own), Type = array with { Sentinel = sink.Sentinel } };
         }
         return sink.Sentinel is null ? value : throw new CompileException($"zig: expected type '{sink.Describe()}', found '{array.Describe()}'");
+    }
+
+    /// <summary>A tuple as the array of type <paramref name="sink"/> that zig converts it into, element by element.</summary>
+    private CExpr ArrayOfTuple(CExpr value, CType.Tuple tuple, CType.Array sink)
+    {
+        IEnumerable<CExpr> elements = Unparen(value) is TupleNew literal ? literal.Elements
+            : IsPureReread(value) ? tuple.Elements.Select((element, i) => new TupleIndex(value, i, element) { Type = element })
+            : throw new IrUnsupportedException("zig: a tuple that a call returns, at the place of an array, is not converted yet; bind it to a `const` first");
+        return new StackArray(sink.FlatElement, Terminated(sink, elements.Select(element => AtPeerType(element, sink.Element)).ToList())) { Type = sink };
     }
 
     /// <summary>A pointer, slice or array type's SENTINEL as its spelling gives it (task #213, <c>@typeInfo(T).pointer.sentinel()</c>).

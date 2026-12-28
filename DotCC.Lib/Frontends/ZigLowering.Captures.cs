@@ -73,8 +73,9 @@ internal sealed partial class ZigLowering
             payloadType = opt.Inner;
             if (byRef)
             {
-                // Into a `const` optional, the capture is a `*const T` (a store through it is rejected, task #95).
-                payloadType = new CType.Pointer(IsConstStorage(condRef) ? opt.Inner.WithQuals(TypeQual.Const) : opt.Inner);
+                // Into a `const` optional, or one that a call returned, the capture is a `*const T` (a store through it is
+                // rejected, task #95).
+                payloadType = new CType.Pointer(IsConstStorage(cond) || IsTemporary(condItem) ? opt.Inner.WithQuals(TypeQual.Const) : opt.Inner);
                 payloadInit = new Call("ZigMem.OptionalPayload", new List<CExpr> { AddressOfLValue(condRef) },
                     new List<CType> { new CType.Pointer(cond.Type) }) { Type = payloadType };
             }
@@ -93,7 +94,7 @@ internal sealed partial class ZigLowering
             {
                 // `|*p|` of an optional pointer points at the pointer variable itself (a `*const` one when the variable is).
                 payloadInit = AddressOfLValue(condRef);
-                if (IsConstStorage(condRef)) { payloadInit = payloadInit with { Type = new CType.Pointer(cond.Type.WithQuals(TypeQual.Const)) }; }
+                if (IsConstStorage(cond) || IsTemporary(condItem)) { payloadInit = payloadInit with { Type = new CType.Pointer(cond.Type.WithQuals(TypeQual.Const)) }; }
                 payloadType = payloadInit.Type;
             }
         }

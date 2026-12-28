@@ -6,10 +6,12 @@ using System.Linq;
 namespace DotCC.FunctionalTests;
 
 /// <summary>The zig programs of which type a value has, and as what a place takes one of another type: a number beside an
-/// <c>f32</c>, which is an <c>f32</c>; what an operator makes of bools, which is a <c>bool</c>. Run by
+/// <c>f32</c>, which is an <c>f32</c>; what an operator makes of bools, which is a <c>bool</c>; a number in a branch, which
+/// has the place's type whatever its own is; a slice as a pointer to many or to an array (GH #553); constant data, which only
+/// a place that does not write takes (GH #541); a tag as its union (GH #508); a tuple as an array (GH #542). Run by
 /// <see cref="ZigOptionalRunTests"/> and compared with zig by the <c>place_*</c> rows of <see cref="ZigOracleTests"/>. Each
 /// checks many values, in the order they are written, and returns 200 when all are right, else the number of the first wrong
-/// one.</summary>
+/// one. What a place does not take is refused, which <c>ZigCoercionTests</c> checks.</summary>
 public static class ZigPlacePrograms
 {
     /// <summary>What every program checks a value with.</summary>
@@ -178,6 +180,467 @@ public static class ZigPlacePrograms
                 }));
                 that(@intFromBool((k == 1) & (k < 3)) == 1 and @intFromBool(a) + @as(u8, @intFromBool(k == 2)) == 1);
                 if ((k == 1) & (k < 3)) that(true) else that(false);
+                return verdict();
+            }
+            """),
+        ("place_number_in_a_branch", That + """
+            fn small(k: u8) u8 {
+                return k + 10;
+            }
+            fn large(k: u8) u32 {
+                return @as(u32, k) * 70000;
+            }
+            fn below(k: u8) i8 {
+                return @as(i8, @intCast(k)) - 9;
+            }
+            fn half(k: u8) f32 {
+                return @as(f32, @floatFromInt(k)) / 2;
+            }
+            fn first(k: u8) u32 {
+                return if (k == 1) small(k) else 70000;
+            }
+            fn second(k: u8) u32 {
+                return if (k == 1) 70000 else small(k);
+            }
+            fn both(k: u8) u32 {
+                return if (k == 1) small(k) else large(k);
+            }
+            fn union_(k: u8) anyerror!u32 {
+                return if (k == 1) small(k) else large(k);
+            }
+            fn take(n: u32) u32 {
+                return n;
+            }
+            const S = struct { n: u32, o: ?u32 = null, i: i16 = 0 };
+            fn check(k: u8) void {
+                const one = k == 1;
+                that(first(k) == if (one) @as(u32, 11) else 70000);
+                that(second(k) == if (one) @as(u32, 70000) else 12);
+                const want: u32 = if (one) 11 else 140000;
+                that(both(k) == want);
+                that((union_(k) catch 0) == want);
+                const a: u32 = if (one) small(k) else large(k);
+                that(a == want);
+                const b: ?u32 = if (one) small(k) else large(k);
+                that(b.? == want);
+                const c: u32 = switch (k) {
+                    1 => small(k),
+                    else => large(k),
+                };
+                that(c == want);
+                const d: u32 = blk: {
+                    if (one) break :blk small(k);
+                    break :blk large(k);
+                };
+                that(d == want);
+                that(take(if (one) small(k) else large(k)) == want);
+                const s = S{ .n = if (one) small(k) else large(k), .o = if (one) small(k) else large(k), .i = if (one) below(k) else small(k) };
+                that(s.n == want and s.o.? == want and s.i == if (one) @as(i16, -8) else 12);
+                var v: u32 = 0;
+                v = if (one) small(k) else large(k);
+                that(v == want);
+                v += if (one) small(k) else large(k);
+                that(v == want * 2);
+                const e: i32 = if (one) below(k) else small(k);
+                that(e == if (one) @as(i32, -8) else 12);
+                const f: f64 = if (one) half(k) else small(k);
+                that(f == if (one) @as(f64, 0.5) else 12);
+                const g: f64 = if (one) 0.1 else half(k);
+                that(g == if (one) @as(f64, 0.1) else 1);
+                const list = [_]u32{ if (one) small(k) else large(k), 5 };
+                that(list[0] == want and list[1] == 5);
+                const h = if (one) small(k) else large(k);
+                that(@TypeOf(h) == u32 and h == want);
+                const i = if (one) below(k) else @as(i16, 300);
+                that(@TypeOf(i) == i16 and i == if (one) @as(i16, -8) else 300);
+                const j = if (one) @as(i8, 7) else @as(u16, k) + 500;
+                that(@TypeOf(j) == u16 and j == if (one) @as(u16, 7) else 502);
+            }
+            pub fn main() u8 {
+                check(1);
+                check(2);
+                return verdict();
+            }
+            """),
+        ("place_slice_as_a_pointer", That + """
+            fn second(p: [*:0]const u8) u8 {
+                return p[1];
+            }
+            fn many(p: [*]const u8, n: usize) u8 {
+                return p[n];
+            }
+            fn three(p: *const [3]u8) u8 {
+                return p[0] + p[2];
+            }
+            fn text(k: u8) [:0]const u8 {
+                return if (k == 1) "abc" else "vwxyz";
+            }
+            fn maybe(k: u8) ?[:0]const u8 {
+                return if (k == 1) "abc" else null;
+            }
+            fn result(k: u8) anyerror![:0]const u8 {
+                return if (k == 1) "abc" else error.Bad;
+            }
+            fn returned(k: u8) [*:0]const u8 {
+                return text(k);
+            }
+            fn united(k: u8) anyerror![*:0]const u8 {
+                return text(k);
+            }
+            const S = struct { p: [*:0]const u8, o: ?[*:0]const u8 = null };
+            var store = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
+            fn check(k: u8) void {
+                const one = k == 1;
+                const p: [*:0]const u8 = text(k);
+                that(p[1] == if (one) @as(u8, 'b') else 'w');
+                that(second(text(k)) == p[1] and returned(k)[1] == p[1]);
+                const u = united(k) catch return that(false);
+                that(u[1] == p[1]);
+                const a: [*:0]const u8 = maybe(k) orelse "de";
+                that(a[1] == if (one) @as(u8, 'b') else 'e');
+                const b: [*:0]const u8 = result(k) catch "fgh";
+                that(b[1] == if (one) @as(u8, 'b') else 'g');
+                const c: ?[*:0]const u8 = if (one) text(k) else null;
+                that(if (c) |x| x[1] == 'b' else !one);
+                const d: [*:0]const u8 = if (one) text(k) else "jkl";
+                that(d[1] == if (one) @as(u8, 'b') else 'k');
+                const s = S{ .p = text(k), .o = text(k) };
+                that(s.p[1] == p[1] and s.o.?[1] == p[1]);
+                // a slice whose bounds are known is a pointer to an array
+                const cut = store[1..4];
+                that(three(store[1..4]) == 6 and three(cut) == 6);
+                that(many(store[2..5], 1) == 4 and many(cut, 2) == 4);
+                const e: [*]u8 = store[0..2];
+                e[1] = k + 10;
+                that(store[1] == k + 10);
+                store[1] = 2;
+                const f: [3]u8 = store[3..6].*;
+                that(f[0] == 4 and f[2] == 6);
+                const g: @Vector(8, u8) = store[0..8].*;
+                that(@reduce(.Add, g) == 36);
+            }
+            pub fn main() u8 {
+                check(1);
+                check(2);
+                return verdict();
+            }
+            """),
+        ("place_constant_data", That + """
+            const S = struct {
+                v: u8,
+                arr: [3]u8 = .{ 1, 2, 3 },
+                items: []u8 = &.{},
+                fn data(self: *const S) []const u8 {
+                    return &self.arr;
+                }
+                fn all(self: *S) []u8 {
+                    return &self.arr;
+                }
+                fn there(self: ?S) u8 {
+                    return if (self) |s| s.v else 0;
+                }
+                fn good(self: anyerror!S) u8 {
+                    return (self catch return 0).v;
+                }
+            };
+            const Made = union(enum) { s: S, n: u8 };
+            const table = [_]u8{ 4, 5, 6, 7 };
+            var store = [_]u8{ 7, 8, 9 };
+            fn put(s: []u8, n: u8) u8 {
+                s[0] = n;
+                return s[0];
+            }
+            fn set(s: *S, n: u8) void {
+                s.v = n;
+            }
+            fn sum(s: []const u8) u8 {
+                var n: u8 = 0;
+                for (s) |e| n += e;
+                return n;
+            }
+            fn read(s: *const S) u8 {
+                return s.v;
+            }
+            fn some(k: u8) anyerror![]u8 {
+                return if (k == 9) error.Bad else store[0..k];
+            }
+            fn seen_as_const(k: u8) anyerror![]const u8 {
+                return some(k);
+            }
+            fn chosen(k: u8) anyerror![]const u8 {
+                return if (k == 1) some(k) else "abcd";
+            }
+            pub fn main() u8 {
+                var a = [_]u8{ 1, 2, 3 };
+                that(put(&a, 5) == 5 and a[0] == 5);
+                that(put(a[1..], 6) == 6 and a[1] == 6);
+                const p = &a;
+                that(put(p, 7) == 7 and p[0] == 7);
+                const q: []u8 = &a;
+                that(put(q[2..], 8) == 8 and a[2] == 8);
+                that(put(&store, 1) == 1 and put(store[1..], 2) == 2);
+                var s = S{ .v = 1, .items = store[0..] };
+                const r: *const S = &s;
+                that(put(r.items, 3) == 3 and store[0] == 3);
+                that(put(s.all(), 9) == 9 and sum(s.data()) == 14);
+                set(&s, 4);
+                that(read(&s) == 4 and read(&S{ .v = 6 }) == 6 and read(&.{ .v = 7 }) == 7);
+                var list = [_]S{ .{ .v = 1 }, .{ .v = 2 } };
+                for (&list) |*e| set(e, e.v + 10);
+                that(list[0].v == 11 and list[1].v == 12);
+                const fixed = [_]S{ .{ .v = 3 }, .{ .v = 4 } };
+                var total: u8 = 0;
+                for (&fixed) |*e| total += read(e);
+                that(total == 7);
+                var o: ?S = S{ .v = 3 };
+                if (o) |*e| set(e, 8);
+                that(o.?.v == 8);
+                // what has no elements may be written to
+                const none: []u8 = &.{};
+                const empty: []u8 = "";
+                that(none.len == 0 and empty.len == 0);
+                // what is read may be constant
+                that(sum(&table) == 22 and sum(table[1..3]) == 11 and sum(&a) == 21 and sum(&.{ 1, 2, 3 }) == 6);
+                const m: [*]const u8 = &table;
+                const w: [*]u8 = &a;
+                const n: [*]const u8 = w;
+                that(m[3] == 7 and n[1] == 6);
+                const g = seen_as_const(2) catch &table;
+                const h = seen_as_const(9) catch &table;
+                that(@TypeOf(g) == []const u8 and sum(g) == 5 and h.len == 4);
+                const i = chosen(1) catch &table;
+                const j = chosen(2) catch &table;
+                that(i[0] == 3 and i.len == 1 and j[1] == 'b' and j.len == 4);
+                const t = if (a[0] == 7) @as([]u8, &a) else @as([]const u8, &table);
+                that(@TypeOf(t) == []const u8 and t.len == 3);
+                const c: []u8 = @constCast(sums());
+                that(c.len == 4);
+                // what a literal, a call or an operator makes where it stands is constant, and can be read
+                var k: u8 = 1;
+                _ = &k;
+                const lit = &S{ .v = k + 4 };
+                that(lit.v == 5 and read(lit) == 5 and read(&made(k)) == 1 and made(k).data()[2] == 3 and (S{ .v = k }).data()[1] == 2);
+                that(sum(&[_]u8{ k, 2 }) == 3 and plus(&(k + 1)) == 3 and plus(&k) == 2);
+                var bytes: u8 = 0;
+                for ("ab") |*e| bytes += e.*;
+                for ("ab", 0..) |*e, at| bytes +%= e.* + @as(u8, @intCast(at));
+                that(bytes == 135);
+                if (maybe(k)) |*e| that(read(e) == 1) else that(false);
+                // a union that is no constant is written to through its capture
+                var u: Made = if (k == 1) .{ .s = made(k) } else .{ .n = 1 };
+                switch (u) {
+                    .s => |*e| set(e, 6),
+                    .n => |*e| e.* = 6,
+                }
+                that(u.s.v == 6);
+                // a receiver goes where another argument does
+                that(s.there() == 4 and s.good() == 4 and made(k).good() == 1 and r.there() == 4);
+                return verdict();
+            }
+            fn sums() []const u8 {
+                return &table;
+            }
+            fn made(k: u8) S {
+                return .{ .v = k };
+            }
+            fn maybe(k: u8) ?S {
+                return if (k == 1) made(k) else null;
+            }
+            fn plus(n: *const u8) u8 {
+                return n.* + 1;
+            }
+            """),
+        ("place_union_of_a_tag", That + """
+            const Tag = enum { a, b, c };
+            const U = union(Tag) { a: u32, b, c: void };
+            const top = Tag.c;
+            const Switch = enum { on, off };
+            const V = union(Switch) { on, off };
+            fn name(u: U) u8 {
+                return switch (u) {
+                    .a => |n| @intCast(n),
+                    .b => 20,
+                    .c => 30,
+                };
+            }
+            fn made() U {
+                return Tag.c;
+            }
+            fn maybe(k: u8) ?U {
+                return if (k == 1) Tag.b else null;
+            }
+            fn result(k: u8) anyerror!U {
+                if (k == 1) return Tag.b;
+                return error.Bad;
+            }
+            fn on(v: V) bool {
+                return switch (v) {
+                    .on => true,
+                    .off => false,
+                };
+            }
+            pub fn main() u8 {
+                const x: U = Tag.b;
+                that(name(x) == 20);
+                that(name(Tag.c) == 30 and name(made()) == 30);
+                that(name(maybe(1).?) == 20 and maybe(2) == null);
+                that(name(result(1) catch .{ .a = 1 }) == 20 and name(result(2) catch .{ .a = 1 }) == 1);
+                const y: U = U.b;
+                that(name(y) == 20 and y == U.b and x == Tag.b and y != Tag.c);
+                var z: U = .{ .a = 7 };
+                that(name(z) == 7 and z == U.a);
+                z = Tag.c;
+                that(name(z) == 30);
+                var n: u8 = 2;
+                _ = &n;
+                const s = struct { u: U, n: u8 }{ .u = Tag.b, .n = 1 };
+                that(name(s.u) == 20);
+                // a tag that only the running program knows, where no variant carries anything
+                var t: Switch = .off;
+                _ = &t;
+                const v: V = t;
+                that(!on(v));
+                t = .on;
+                that(on(t));
+                const g: Tag = z;
+                that(g == .c and @intFromEnum(z) == 2);
+                // a constant that names a tag is known
+                const local = Tag.b;
+                const h: U = local;
+                const i: U = top;
+                const j: U = if (n > 1) Tag.b else Tag.c;
+                that(name(h) == 20 and name(i) == 30 and name(j) == 20);
+                const o: ?Tag = z;
+                that(o.? == .c);
+                return verdict();
+            }
+            """),
+        ("place_array_of_a_tuple_or_a_slice", That + """
+            const Pair = struct { u8, u8 };
+            fn total(a: [2]u16) u16 {
+                return a[0] + a[1];
+            }
+            fn made(p: Pair) [2]u8 {
+                return p;
+            }
+            fn meet(k: u8, p: Pair) u8 {
+                const x = if (k == 1) [2]u8{ 5, 6 } else p;
+                return x[0] * 10 + x[1];
+            }
+            fn lanes(v: @Vector(8, u16)) u16 {
+                return @reduce(.Add, v);
+            }
+            const Held = struct { a: [2]u8, n: u8 };
+            fn head(s: []const u8) error{Short}![2]u8 {
+                if (s.len < 2) return error.Short;
+                return s[0..2].*;
+            }
+            fn maybe(s: []const u8) ?[2]u8 {
+                return if (s.len < 2) null else s[0..2].*;
+            }
+            fn tail(s: []const u8) [2]u8 {
+                return s[1..3].*;
+            }
+            fn number(a: [2]u8) u8 {
+                return a[0] * 10 + a[1];
+            }
+            pub fn main() u8 {
+                var n: u8 = 3;
+                _ = &n;
+                const p: Pair = .{ n, 4 };
+                const a: [2]u8 = p;
+                that(a.len == 2 and a[0] == 3 and a[1] == 4);
+                that(total(p) == 7);
+                that(made(p)[1] == 4);
+                var b: [2]u8 = undefined;
+                b = p;
+                that(b[0] == 3 and b[1] == 4);
+                const o: ?[2]u8 = p;
+                that(o.?[1] == 4);
+                that(meet(1, p) == 56 and meet(2, p) == 34);
+                const t: [2:0]u8 = p;
+                that(t[1] == 4 and t[2] == 0);
+                const c: [2]u8 = [2:7]u8{ n, 9 };
+                that(c[0] == 3 and c[1] == 9);
+                const small: @Vector(8, u8) = .{ 200, 200, 3, n, 5, 6, 7, 8 };
+                that(lanes(small) == 432);
+                // `buf[1..3].*` is an array
+                var buf = [_]u8{ 1, 2, 3, 4 };
+                that(number(head(&buf) catch return 99) == 12 and number(maybe(&buf).?) == 12 and maybe(buf[0..1]) == null);
+                that(number(tail(&buf)) == 23 and number(buf[2..4].*) == 34);
+                const f: [2]u8 = buf[1..3].*;
+                const g = Held{ .a = buf[2..4].*, .n = 1 };
+                const h: anyerror![2]u8 = buf[0..2].*;
+                b = buf[1..3].*;
+                const rows = [2][2]u8{ buf[0..2].*, buf[2..4].* };
+                buf[2] = 9;
+                that(number(f) == 23 and number(g.a) == 34 and number(b) == 23);
+                that(number(h catch return 99) == 12 and rows[1][0] == 3);
+                return verdict();
+            }
+            """),
+        ("place_literal", That + """
+            const Loc = struct { start: i32 = -1, n: u8 = 2 };
+            const Holder = struct { a: ?Loc = null, b: ?Loc = .{} };
+            const off = false;
+            const on = !off;
+            const more = 3 > 2;
+            const T = enum { one, two };
+            fn holder(a: Loc) Holder {
+                return .{ .a = a };
+            }
+            fn start(a: ?Loc) i32 {
+                return if (a) |l| l.start else 0;
+            }
+            fn flag(b: bool) u8 {
+                return if (b) 1 else 0;
+            }
+            fn choice(b: bool) u8 {
+                return switch (b) {
+                    true => 5,
+                    false => 6,
+                };
+            }
+            fn count(k: u8) u8 {
+                var n: u8 = 0;
+                switch (k > 2) {
+                    true => n += 1,
+                    false => n += 2,
+                }
+                return n;
+            }
+            fn name(e: anyerror) [:0]const u8 {
+                return @errorName(e);
+            }
+            fn text(e: anyerror) [*:0]const u8 {
+                return @errorName(e);
+            }
+            pub fn main() u8 {
+                var o: ?Loc = .{};
+                _ = &o;
+                const h = holder(o orelse .{});
+                that(h.a.?.start == -1 and h.b.?.n == 2);
+                that(start(.{}) == -1 and start(.{ .start = 5 }) == 5 and start(null) == 0);
+                const z: [*:0]const u8 = &.{};
+                that(z[0] == 0);
+                const x: i32 = null orelse 1;
+                const y: ?i32 = null orelse 2;
+                that(x == 1 and y.? == 2);
+                const a: bool = on;
+                that(a and flag(on) == 1 and flag(!on) == 0 and flag(more) == 1);
+                that(@TypeOf(on) == bool and @TypeOf(more) == bool);
+                const n = name(error.FooBar);
+                that(n.len == 6 and n[n.len] == 0 and text(error.Zed)[2] == 'd');
+                var k: u8 = 3;
+                _ = &k;
+                const c = switch (k > 2) {
+                    true => k,
+                    false => 0,
+                };
+                that(c == 3 and choice(true) == 5 and choice(k == 4) == 6 and count(k) == 1 and count(1) == 2);
+                const f: f32 = if (k > 2) 0.1 else 0.2;
+                const g: u8 = 2.0;
+                that(f == @as(f32, 0.1) and g == 2);
                 return verdict();
             }
             """),

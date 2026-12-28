@@ -336,9 +336,9 @@ internal sealed partial class ZigLowering
     /// <remarks>A conditional selects one of two arrays (an optional array's <c>x orelse fallback</c>, task #151): binding it
     /// without a copy would alias whichever it picked, so it counts too (a fresh arm is merely copied once more). So does
     /// the array a pointer names (`var c = p.*;`, task #184), whose C# rep is the pointer itself, and the one a <c>switch</c>
-    /// picks.</remarks>
+    /// picks, and one cut out of another (<c>buf[1..4].*</c>, <see cref="AtArray"/>).</remarks>
     private static bool IsArrayLvalue(CExpr e) =>
-        e is VarRef or Member or DotCC.Ir.Index or CondExpr or SwitchExpr or Unary { Op: UnOp.Deref } || e is Paren p && IsArrayLvalue(p.Inner);
+        e is VarRef or Member or DotCC.Ir.Index or CondExpr or SwitchExpr or Unary { Op: UnOp.Deref } or Binary { Type.Unqualified: CType.Array } || e is Paren p && IsArrayLvalue(p.Inner);
     /// <summary>Declare <paramref name="sym"/> as a fresh <c>[N]T</c> local and copy <paramref name="source"/>'s elements
     /// into it, the sentinel of a <c>[N:s]T</c> with them.</summary>
     private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, CExpr source)
@@ -460,7 +460,7 @@ internal sealed partial class ZigLowering
         var value = op is BinOp.Shl or BinOp.Shr && valueItem.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var shiftCast }
                     && Tok(shiftCast) is "@intCast" or "@truncate"
             ? LowerExprSink(valueItem, CType.Int)
-            : LowerExprSink(valueItem, target.Type);
+            : LowerExprSink(valueItem, target.Type.Unqualified is CType.Pointer ? CType.ULong : target.Type);   // `p += 1` moves by a `usize`
         RejectOperands(op, targetItem, target, valueItem, value);
         // `a /= 2` / `a %= 3` follow the same signed-integer rule as `/` and `%` (task #98).
         if (op is BinOp.Div or BinOp.Mod) { CheckZigDivision(op, target, value, IntegerTypeOf(target.Type)); }
@@ -949,6 +949,16 @@ internal sealed partial class ZigLowering
         Unary { Op: UnOp.Deref, Operand.Type: var pt } => pt.Unqualified is CType.Pointer { Pointee.IsConst: true },
         _ => false,
     };
+
+    /// <summary>Whether a value is made where it stands: a literal, or what a call or an operator gives. zig has its address as
+    /// that of a constant. It goes by the source, since a variable that the compiler knows lowers to its value.</summary>
+    private static bool IsTemporary(Item item) => item.Content switch
+    {
+        Zig.Grouped g => IsTemporary(g.Arg1),
+        Zig.TypedStructInit or Zig.CallArgs or Zig.IntLit or Zig.FloatLit or Zig.CharLit => true,
+        _ => TypedByOperands(item).Count > 0,
+    };
+
     /// <summary>The pointee of a pointer-to-array expression that lowering retyped to the array it points at (a variable or
     /// field declared <c>*[N]T</c>, typed <c>[N]T</c> here), or null when the expression is what it was declared as.</summary>
     private CType? PointedArrayPointee(CExpr e)
@@ -984,6 +994,10 @@ internal sealed partial class ZigLowering
     /// <summary>The locals declared with a type annotation (<c>var a: i32 = 0;</c>): an <c>int</c> is an <c>i32</c> there and
     /// not a <c>comptime_int</c> that is carried in one (<see cref="SpellsItsType"/>).</summary>
     private readonly HashSet<Symbol> _annotatedLocals = new();
+
+    /// <summary>The locals without an annotation that hold an <c>i32</c>, an <c>i64</c>, an <c>i128</c> or an <c>f64</c> all the same,
+    /// since their initializer spells its type (<c>const n = count();</c>, <see cref="SpellsItsType"/>).</summary>
+    private readonly HashSet<Symbol> _typedLocals = new();
     private CStmt LowerAssignStmt(Item lhsItem, Item rhsItem)
         => TryAssignComptimeVar(lhsItem, null, rhsItem) ?? RejectConstStore(lhsItem) ?? Hoisted(() =>
         {
@@ -1088,7 +1102,7 @@ internal sealed partial class ZigLowering
             var value = LowerExprSink(rhsItem, target.Type);   // target type is the sink (`x = .member;`)
             if (holdsLiteral is not null && (StringArrayType(value) is { } text ? !text.Equals(holdsLiteral) : value.Type.Unqualified is CType.Slice))
             {
-                throw new CompileException($"zig: expected type '{PeerOperandType(target).Describe()}', found '{PeerOperandType(value).Describe()}'");
+                throw Mismatch(ZigTypeOf(target), ZigTypeOf(value));
             }
             return StoreStatement(target, value);
         });

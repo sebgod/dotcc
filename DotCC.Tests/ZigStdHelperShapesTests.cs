@@ -516,7 +516,7 @@ public sealed class ZigStdHelperShapesTests
             }
             """);
         // std.unicode.utf8Decode's `utf8Decode2(bytes[0..2].*)` (task #72): the array parameter is its element pointer.
-        cs.ShouldContain("two(new ConstSlice<byte>(s.Ptr + 0, (ulong)(2 - 0)).Ptr)");
+        cs.ShouldContain("two(s.Ptr + 0)");
     }
 
     [Fact]
@@ -3949,8 +3949,8 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #138: `list.insertSlice(gpa, i, items)` maps onto the runtime ZigList, its slice argument coerced as
         // appendSlice's is (an anonymous list literal's address, `&arr`). zig returns 175.
-        cs.ShouldContain("_ = ErrUnion.Try(l.InsertSlice(ZigAlloc.FbaAllocator(&fba), 1, new Slice<ushort>(root__anon1, 3UL), 1));");
-        cs.ShouldContain("_ = ErrUnion.Try(l.InsertSlice(ZigAlloc.FbaAllocator(&fba), l.Items.Len, new Slice<ushort>(root__anon3, 2UL), 1));");
+        cs.ShouldContain("_ = ErrUnion.Try(l.InsertSlice(ZigAlloc.FbaAllocator(&fba), 1, new ConstSlice<ushort>(root__anon1, 3UL), 1));");
+        cs.ShouldContain("_ = ErrUnion.Try(l.InsertSlice(ZigAlloc.FbaAllocator(&fba), l.Items.Len, new ConstSlice<ushort>(root__anon3, 2UL), 1));");
     }
 
     [Fact]
@@ -4089,7 +4089,7 @@ public sealed class ZigStdHelperShapesTests
         // zig returns 42.
         cs.ShouldContain("public unsafe fixed byte buf[4];");
         cs.ShouldContain("byte* q = p + 2;");
-        cs.ShouldContain("Slice<byte> tail = new Slice<byte>(root__anon0 + (ulong)n, 5UL - (ulong)(ulong)n);");
+        cs.ShouldContain("ConstSlice<byte> tail = new ConstSlice<byte>(root__anon0 + (ulong)n, 5UL - (ulong)(ulong)n);");
         cs.ShouldContain("byte* t = stackalloc byte[3];");
     }
 
@@ -5338,7 +5338,7 @@ public sealed class ZigStdHelperShapesTests
     [InlineData("fn f(x: u16) u8 {\n    return x;\n}\n", "'u8', found 'u16'")]
     [InlineData("fn f(x: u8, y: u16) u8 {\n    return x + y;\n}\n", "'u8', found 'u16'")]
     [InlineData("fn f(x: u16) u8 {\n    const a: u8 = x;\n    return a;\n}\n", "'u8', found 'u16'")]
-    [InlineData("fn f(x: u16) !u8 {\n    return x;\n}\n", "'u8', found 'u16'")]
+    [InlineData("fn f(x: u16) !u8 {\n    return x;\n}\n", "'anyerror!u8', found 'u16'")]
     [InlineData("fn f(x: i8) u8 {\n    return x;\n}\n", "'u8', found 'i8'")]
     [InlineData("fn f(x: u8) i8 {\n    return x;\n}\n", "'i8', found 'u8'")]
     public void A_runtime_integer_narrowed_at_a_return_or_typed_declaration_is_rejected(string function, string types)
@@ -5527,8 +5527,8 @@ public sealed class ZigStdHelperShapesTests
         // Task #172: `appendNTimes` / `replaceRange` (and their AssumeCapacity forms) map onto the runtime ZigList, the
         // replacement slice coerced as insertSlice's is (`&.{}` an empty one). zig returns 83.
         cs.ShouldContain("_ = ErrUnion.Try(l.AppendNTimes(ZigAlloc.FbaAllocator(&fba), 7, 3, 1));");
-        cs.ShouldContain("l.ReplaceRangeAssumeCapacity(0, 1, new Slice<byte>(root__anon1, 1UL));");
-        cs.ShouldContain("_ = ErrUnion.Try(l.ReplaceRange(ZigAlloc.FbaAllocator(&fba), 2, 2, new Slice<byte>(root__anon2, 3UL), 1));");
+        cs.ShouldContain("l.ReplaceRangeAssumeCapacity(0, 1, new ConstSlice<byte>(root__anon1, 1UL));");
+        cs.ShouldContain("_ = ErrUnion.Try(l.ReplaceRange(ZigAlloc.FbaAllocator(&fba), 2, 2, new ConstSlice<byte>(root__anon2, 3UL), 1));");
         cs.ShouldContain("l.AppendNTimesAssumeCapacity(3, 2);");
     }
 
@@ -6292,7 +6292,7 @@ public sealed class ZigStdHelperShapesTests
         // Task #194 (std.Deque's `@memcpy(deque.buffer[deque.head..], items.ptr)`): a many-item pointer takes the other
         // operand's length, through the runtime's pointer overloads. zig returns 40.
         cs.ShouldContain("ZigMem.CopyForwards<byte>(new Slice<byte>(dst + 0, (ulong)(3 - 0)), p);");
-        cs.ShouldContain("ZigMem.CopyForwards<byte>(q, new Slice<byte>(root__anon0 + 1, (ulong)(3 - 1)));");
+        cs.ShouldContain("ZigMem.CopyForwards<byte>(q, new ConstSlice<byte>(root__anon0 + 1, (ulong)(3 - 1)));");
         cs.ShouldContain("ZigMem.Move<byte>(new Slice<byte>(dst + 1, 4UL - (ulong)1), p);");
     }
 

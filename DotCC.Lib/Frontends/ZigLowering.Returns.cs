@@ -78,12 +78,6 @@ internal sealed partial class ZigLowering
         if (_currentFnRet is CType.Array { Count: not null } retArr)
         {
             var src = LowerExprSink(valueItem, retArr);
-            // `return "0001…"[value * 2 ..][0..2].*;` (std.fmt.digits2): a slice deref'd to its array lowers as the
-            // slice, whose elements start at its data pointer.
-            if (src.Type?.Unqualified is CType.Slice srcSlice)
-            {
-                src = new Member(src, "Ptr", false) { Type = new CType.Pointer(srcSlice.Element) };
-            }
             return new Return(new ArrayByValReturn(src, retArr.FlatElement, FlatElementCount(retArr)) { Type = retArr });
         }
         // The return type is the sink, so `return .member;` / `return .{…};` resolve against
@@ -132,12 +126,10 @@ internal sealed partial class ZigLowering
     {
         if (UnionPlace(_currentFnRet) is not { } place || ErrorUnionSink(place) is not { } eu)
         {
+            if (_currentFnRet is not null && !Coerces(CType.Void, _currentFnRet)) { throw Mismatch(_currentFnRet, CType.Void); }
             return IsVoidOptional(_currentFnRet) ? new Return(new DefaultLit { Type = CType.Void }) : new Return(null);
         }
-        if (eu.Payload.Unqualified is not CType.VoidType && !IsVoidOptional(eu.Payload))
-        {
-            throw PayloadMismatch(eu.Payload, CType.Void);
-        }
+        if (!Coerces(CType.Void, eu.Payload)) { throw Mismatch(eu.Payload, CType.Void); }
         var value = IsVoidOptional(eu.Payload) ? new DefaultLit { Type = CType.Void } : null;
         return new Return(CoerceToUnionPlace(new ErrUnionOk(value) { Type = eu }, place));
     }
@@ -223,9 +215,9 @@ internal sealed partial class ZigLowering
 
     /// <summary>An array <c>catch</c> fallback as a value of its own (GH #482), as the caught payload is: it is put into an
     /// error union and read back, the one way an array is copied out. Another fallback stays as it is.</summary>
-    private static CExpr CopiedFallback(CExpr fallback, CType type)
+    private CExpr CopiedFallback(CExpr fallback, CType type)
         => type.Unqualified is CType.Array && !IsUnreachableCallExpr(fallback)
-            ? new Member(new ErrUnionOk(fallback) { Type = new CType.ErrorUnion(type) }, "Value", false) { Type = type }
+            ? new Member(new ErrUnionOk(AtPeerType(fallback, type)) { Type = new CType.ErrorUnion(type) }, "Value", false) { Type = type }
             : fallback;
 
     /// <summary>The lazy value of <c>e catch b</c> over the once-read union <paramref name="union"/>: the ternary
@@ -497,7 +489,7 @@ internal sealed partial class ZigLowering
                 // block arm (`x orelse init: { …; break :init v; }`, std.fmt.ArgState) FILLS a result on the failure path, each
                 // prong a value or a jump, and the success path fills it with the payload, so the consumer reads one temp
                 // either way.
-                var filled = new FilledTemp { Temp = result, Sink = resultSink };
+                var filled = new FilledTemp(this) { Temp = result, Sink = resultSink };
                 var onSuccess = Supply(filled, lhsItem, payload);
                 CStmt Fill(Symbol temp) => Supply(filled, arm, new VarRef(temp) { Type = temp.Type });
                 onFail.Add(IsLabeledValue(arm) ? LowerLabeledValue(arm, resultSink, Fill, payload.Type) : LowerValueControlFlowStmt(arm, resultSink, Fill, payload.Type));

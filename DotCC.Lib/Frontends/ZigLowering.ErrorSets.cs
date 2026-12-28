@@ -127,14 +127,13 @@ internal sealed partial class ZigLowering
         if (Unparen(value) is NullPtr) { return new DefaultLit { Type = place }; }
         if (value.Type.Unqualified is CType.Optional { Inner.Unqualified: CType.ErrorUnion own })
         {
-            return SamePayload(own, eu) ? value : throw PayloadMismatch(place, value.Type);
+            return SamePayload(own, eu) ? value : throw Mismatch(place, value.Type);
         }
         return new Cast(place, CoerceToErrorUnion(value, eu, source)) { Type = place };
     }
 
-    /// <summary>zig's error for a value of one type where another is expected and neither converts to the other.</summary>
-    private static IrUnsupportedException PayloadMismatch(CType expected, CType found)
-        => new($"zig: expected type '{expected.Describe()}', found '{found.Describe()}'");
+    /// <summary>zig's error for a value of one type where another is expected.</summary>
+    private static CompileException Mismatch(CType expected, CType found) => new(Expected(expected, ZigName(found)));
 
     /// <summary>THE coercion of a lowered value into a place of the error-union type <paramref name="eu"/> (GH #433). An
     /// error value becomes the failure (<see cref="ErrUnionErr"/>, unless the payload is itself an error set), an error
@@ -151,33 +150,21 @@ internal sealed partial class ZigLowering
         {
             return new ErrUnionErr(value) { Type = eu };
         }
-        // No value is a `void`, and `void` is no value: C# would not take either for the other.
-        if (value.Type?.Unqualified is CType.VoidType
-            ? eu.Payload.Unqualified is not CType.VoidType && !IsVoidOptional(eu.Payload)
-            : eu.Payload.Unqualified is CType.VoidType)
-        {
-            throw PayloadMismatch(eu.Payload, value.Type ?? CType.Void);
-        }
-        // An optional is no value of a payload that is none, also at a `?E!u8`, whose optional is around the union.
-        if (value.Type?.Unqualified is CType.Optional && eu.Payload.Unqualified is not CType.Optional)
-        {
-            throw PayloadMismatch(eu.Payload, value.Type);
-        }
-        // A slice deref'd to its array lowers as the slice, whose elements start at its data pointer.
-        if (eu.Payload.Unqualified is CType.Array && value.Type?.Unqualified is CType.Slice arraySlice)
-        {
-            value = new Member(value, "Ptr", false) { Type = new CType.Pointer(arraySlice.Element) };
-        }
+        RejectOtherType(value, eu, source);
         return new ErrUnionOk(CoerceValueAtSink(value, eu.Payload, source)) { Type = eu };
     }
 
     /// <summary>An error union at a place of the error-union type <paramref name="eu"/>: itself, when the payloads agree. zig
-    /// does not convert one payload into another inside a union, and C# has no such conversion either, so another payload is
-    /// refused here and never emitted.</summary>
+    /// converts nothing inside a union, but lets what a slice leads to become constant (an <c>![]u8</c> at an
+    /// <c>![]const u8</c>), for which C# has another type. Any other payload is refused.</summary>
     private static CExpr PassUnion(CExpr value, CType.ErrorUnion eu)
-        => value.Type.Unqualified is CType.ErrorUnion { Payload: var payload } && !SamePayload(payload, eu.Payload)
-            ? throw PayloadMismatch(eu, value.Type)
-            : value;
+    {
+        if (value.Type.Unqualified is not CType.ErrorUnion { Payload: var payload } || SamePayload(payload, eu.Payload)) { return value; }
+        if (!SameInMemory(payload, eu.Payload, writable: false)) { throw Mismatch(eu, value.Type); }
+        return payload.Unqualified is CType.Slice
+            ? new Call("ErrUnion.Const", new List<CExpr> { value }) { Type = eu }
+            : throw new IrUnsupportedException($"zig: a '{ZigName(value.Type)}' at the place of a '{ZigName(eu)}' is not supported yet; unwrap it with `try` or `catch` first");
+    }
 
     /// <summary>Whether two error-union payloads are one type: equal, but for what the emitted type does not carry (a
     /// sentinel, a pointer's pointee, an integer's spelling). An integer's width counts, though a <c>u25</c> and a <c>u32</c>
@@ -211,61 +198,17 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Refuse, as zig does, an operand's payload that does not convert to the type <paramref name="wanted"/> of the
-    /// place it lands at, or to the payload of the union there: a <c>void</c> for a value, a number for what is none, either of
-    /// them the other way round, a number that the wanted type does not hold every value of (<see cref="WidensNumber"/>), a
-    /// value of a kind that never converts to the wanted one (<see cref="AreUnrelatedKinds"/>), an optional for what is none,
-    /// or an optional number for one of another type, since zig converts nothing inside an optional.</summary>
+    /// place it lands at, or to the payload of the union there (<see cref="Coerces"/>).</summary>
     private void RejectOtherPayload(CType found, CType wanted)
     {
-        if (found.Unqualified is CType.ErrorUnion or CType.ErrorSetType || UnionPlace(found) is not null) { return; }
-        var optional = found.Unqualified is CType.Optional;
-        if (optional && wanted.Unqualified is not CType.Optional) { throw PayloadMismatch(wanted, found); }
-        var from = found.Unqualified is CType.Optional f ? f.Inner : found;
-        var to = wanted.Unqualified is CType.Optional w ? w.Inner : wanted;
-        if (IsVoidValueType(from) != IsVoidValueType(to)) { throw PayloadMismatch(wanted, found); }
-        var (number, place) = (IsNumber(from), IsNumber(to));
+        if (found.Unqualified is CType.ErrorUnion or CType.ErrorSetType || UnionPlace(found) is not null || IsStringPlace(wanted) || Coerces(found, wanted)) { return; }
+        if (!IsNumber(HeldBy(found)) || !IsNumber(HeldBy(wanted))) { throw Mismatch(wanted, found); }
         // A constant takes any number's type, and its value was checked where it was lowered.
-        if (!number && !place && AreUnrelatedKinds(from, to)) { throw PayloadMismatch(wanted, found); }
-        if (!number && !place || IntegerTypeOf(from) is { IsComptimeInt: true } || to.Unqualified is CType.Prim { Name: "char" }) { return; }
-        if (!number || !place || IntegerTypeOf(from) is null && IntegerTypeOf(to) is not null) { throw PayloadMismatch(wanted, found); }
-        if (IntegerTypeOf(to) is not { IsComptimeInt: true } && (optional ? !SamePayload(from, to) : !WidensNumber(from, to)))
-        {
-            var mark = optional ? "?" : "";
-            RejectAtRuntime($"zig: expected type '{mark}{NumberName(to)}', found '{mark}{NumberName(from)}'");
-        }
-    }
-
-    /// <summary>Whether the types are of two kinds that zig never converts between, such as a <c>bool</c> and a pointer. A
-    /// pointer to an array becomes a slice, a slice with known bounds is such a pointer in zig, one with a sentinel a pointer to
-    /// many, and a tagged union and its tag convert both ways. A type of any other kind (an array, a tuple, a vector) is not
-    /// judged here.</summary>
-    private bool AreUnrelatedKinds(CType from, CType to)
-    {
-        static string? KindOf(CType type) => type.Unqualified switch
-        {
-            CType.Prim { Name: "_Bool" } => "bool",
-            CType.Enum => "enum",
-            CType.Named { Name: not "Unit" } => "container",
-            CType.Pointer or CType.Func => "pointer",
-            CType.Slice => "slice",
-            _ => null,
-        };
-        bool IsUnion(CType type) => type.Unqualified is CType.Named { Name: var name } && _unions.ContainsKey(name);
-        return (KindOf(from), KindOf(to)) switch
-        {
-            (null, _) or (_, null) or ("pointer", "slice") => false,
-            ("slice", "pointer") => to.Unqualified is not CType.Pointer { Pointee.Unqualified: CType.Array } && from.Unqualified is CType.Slice { Sentinel: null },
-            ("container", "enum") => !IsUnion(from),
-            ("enum", "container") => !IsUnion(to),
-            var (a, b) => a != b,
-        };
+        if (IntegerTypeOf(HeldBy(found)) is not { IsComptimeInt: true } && IntegerTypeOf(HeldBy(wanted)) is not { IsComptimeInt: true }) { RejectAtRuntime(Expected(wanted, ZigName(found))); }
     }
 
     /// <summary>Whether a value of type <paramref name="type"/> is a number, an integer or a float.</summary>
     private static bool IsNumber(CType type) => IntegerTypeOf(type) is not null || FloatPrecision(type) is not null;
-
-    /// <summary>zig's name of a number's type.</summary>
-    private static string NumberName(CType type) => type.Unqualified is CType.Float128Type ? "f128" : MangleType(IntegerTypeOf(type) ?? type);
 
     /// <summary>The plain value of an <c>orelse</c> or <c>catch</c> fallback <paramref name="arm"/> that was lowered at the
     /// <paramref name="place"/> that takes an error union (<see cref="UnionPlace"/>), when it is a success of the operand's own

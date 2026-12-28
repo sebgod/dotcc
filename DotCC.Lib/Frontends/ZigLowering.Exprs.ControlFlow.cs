@@ -128,6 +128,7 @@ internal sealed partial class ZigLowering
     private CExpr LowerOrElse(Zig.OrElse o, CType? place)
     {
         CExpr Fallback() => place is null ? LowerExpr(o.Arg2) : LowerExprSink(o.Arg2, place);
+        if (o.Arg0.Content is Zig.NullLit) { return Fallback(); }
         var impureBeforeLeft = _hoistImpureSeen;
         var left = LowerExpr(o.Arg0);
         // A comptime-known optional (`comptime st.nextArg(null) orelse @compileError(…)`, std.fmt): its
@@ -149,10 +150,14 @@ internal sealed partial class ZigLowering
         var optional = left.Type.Unqualified as CType.Optional;
         if (optional is null && !IsNullablePointer(left.Type)) { throw new IrUnsupportedException("zig `orelse` requires an optional left operand"); }
         var payload = optional?.Inner ?? left.Type;
-        // `opt orelse null` is `opt`. C# converts one optional into another, but not one that is a flag alone (a `?u0` at a
-        // `?u8`, GH #483), so that one goes on as any other fallback does.
-        if (o.Arg2.Content is Zig.NullLit && (place is null || UnionPlace(place) is null && (place.Unqualified is CType.Optional || IsNullablePointer(place)))
-            && (place is null || optional is null || !_ir.IsZeroSize(payload) || SamePayload(payload, PayloadOf(place)))) { return left; }
+        // `opt orelse null` is `opt`, whose payload converts at a place that has one. C# converts one optional into another, but
+        // not one that is a flag alone (a `?u0` at a `?u8`, GH #483), so that one goes on as any other fallback does.
+        if (o.Arg2.Content is Zig.NullLit && (place is null || UnionPlace(place) is null && (place.Unqualified is CType.Optional || IsNullablePointer(place))))
+        {
+            if (place is null || SamePayload(left.Type, place)) { return left; }
+            RejectOtherPayload(payload, place);
+            if (optional is not null && !_ir.IsZeroSize(payload) && ConvertsInOptional(payload, PayloadOf(place))) { return new Cast(place, left) { Type = place }; }
+        }
         // C#'s `??` reads an optional once. An optional pointer and an optional array are read twice (PresentOr), so one that
         // is not a pure reread (`get(1) orelse &fallback`, a call) is bound to a temp first where the statement can hoist it
         // (task #193). The fallback is lowered after, so any hoist of its own is sequenced behind the temp.

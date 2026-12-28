@@ -17,10 +17,12 @@ internal sealed partial class ZigLowering
     /// <param name="Untyped">Whether it is an untyped number, or an optional or error union of one.</param>
     /// <param name="Literal">The type a string literal is lowered with, its NUL counted. Its <paramref name="Type"/> is then the
     /// pointer that it is.</param>
-    private readonly record struct Supplier(CType? Type, bool Untyped = false, CType? Literal = null);
+    /// <param name="Known">Whether it is a number that zig may know, which then goes wherever its value fits, or a tuple literal,
+    /// whose elements do.</param>
+    private readonly record struct Supplier(CType? Type, bool Untyped = false, CType? Literal = null, bool Known = false);
 
     /// <summary>The type of a value that several places supply, as far as they have been seen.</summary>
-    private class SuppliedValue
+    private class SuppliedValue(ZigLowering binder)
     {
         /// <summary>The type the value is wanted at, which it then has whatever supplies it.</summary>
         public CType? Sink { get; init; }
@@ -56,7 +58,15 @@ internal sealed partial class ZigLowering
         {
             if (Sink is not null) { return; }
             _suppliers.Add(next);
-            _met = PeerOfSuppliers(_suppliers);
+            _met = binder.PeerOfSuppliers(_suppliers);
+        }
+
+        /// <summary>The type of the value, now that the last supplier has been seen: <see cref="ResultType"/>, which zig refuses
+        /// unless every supplier converts to it.</summary>
+        public CType? Settle()
+        {
+            if (Sink is null && _met is { Type: { } met }) { binder.RejectOtherPeers(_suppliers, met); }
+            return ResultType;
         }
     }
 
@@ -66,7 +76,7 @@ internal sealed partial class ZigLowering
     /// <summary>What the suppliers of a value meet at, as zig resolves the types of peers. With an error among other values, or an
     /// error union, it is the error union of what the rest and the payloads meet at. With a <c>null</c> or an optional, it is
     /// the optional of that. Of the others the first two meet, then the next one with those.</summary>
-    private static Supplier PeerOfSuppliers(IReadOnlyList<Supplier> suppliers)
+    private Supplier PeerOfSuppliers(IReadOnlyList<Supplier> suppliers)
     {
         static bool IsError(Supplier s) => s.Type?.Unqualified is CType.ErrorSetType;
         if (suppliers.Any(s => s.Type?.Unqualified is CType.ErrorUnion) || suppliers.Any(IsError) && !suppliers.All(IsError))
@@ -82,7 +92,7 @@ internal sealed partial class ZigLowering
         }
         return suppliers.Aggregate(Meet);
 
-        static Supplier Meet(Supplier a, Supplier b)
+        Supplier Meet(Supplier a, Supplier b)
         {
             if (a.Type is not { } left || b.Type is not { } right) { return a; }
             if (!IsNumber(left) || !IsNumber(right)) { return new(PeerType(left, right), Literal: a.Literal is { } text && text.Equals(b.Literal) ? text : null); }
@@ -90,14 +100,40 @@ internal sealed partial class ZigLowering
             if (a.Untyped != b.Untyped) { return a.Untyped ? b : a; }
             return a with
             {
-                Type = !a.Untyped && IntegerTypeOf(left) is { } x && IntegerTypeOf(right) is { } y ? CType.PeerInteger(x, y) ?? left : CType.UsualArithmetic(left, right),
+                // Of two integers that do not meet zig takes the wider one, or else the first, which a value that it knows may fit.
+                Type = !a.Untyped && IntegerTypeOf(left) is { } x && IntegerTypeOf(right) is { } y ? CType.PeerInteger(x, y) ?? (x.Bits >= y.Bits ? left : right)
+                    : CType.UsualArithmetic(left, right),
             };
+        }
+    }
+
+    /// <summary>Refuse, as zig does, a value whose suppliers do not all convert to the type <paramref name="met"/> that they
+    /// have come to.</summary>
+    private void RejectOtherPeers(IReadOnlyList<Supplier> suppliers, CType met)
+    {
+        for (var i = 0; i < suppliers.Count; i++)
+        {
+            var supplier = suppliers[i];
+            if (supplier.Type is not { } type || Coerces(AsPeerElement(type), AsPeerElement(met))) { continue; }
+            // AtPeerType looks at a value that is known, and at the elements of a literal. A `1.5` meets no integer.
+            var number = IsNumber(type) && IsNumber(HeldBy(met));
+            var judgedByValue = number ? supplier.Untyped ? IntegerTypeOf(type) is not null || IntegerTypeOf(HeldBy(met)) is null : supplier.Known
+                : supplier.Known && HeldBy(met).Unqualified is CType.Array;
+            if (judgedByValue) { continue; }
+            // The payloads meet, but nothing is converted inside an optional or a union.
+            if (type.Unqualified is CType.Optional or CType.ErrorUnion && Coerces(HeldBy(type), HeldBy(met))) { throw Mismatch(met, type); }
+            // The first two of different types, in the order they are written.
+            var other = suppliers.ToList().FindIndex(s => s.Type is not null && !s.Equals(supplier));
+            string Name(Supplier s) => s.Untyped && IsNumber(s.Type!) ? UntypedName(s.Type!) : ZigName(s.Type!);
+            var error = $"zig: incompatible types: '{Name(suppliers[System.Math.Min(i, other)])}' and '{Name(suppliers[System.Math.Max(i, other)])}'";
+            if (!number || supplier.Untyped) { throw new CompileException(error); }
+            RejectAtRuntime(error);
         }
     }
 
     /// <summary>A supplied value that statements store in a temp: a block's and a loop's <c>break</c>s, and the arms of an
     /// <c>if</c> or a <c>switch</c> that is a statement.</summary>
-    private class FilledTemp : SuppliedValue
+    private class FilledTemp(ZigLowering binder) : SuppliedValue(binder)
     {
         public required Symbol Temp { get; init; }
 
@@ -140,10 +176,14 @@ internal sealed partial class ZigLowering
     {
         if (IsUnreachableCallExpr(value) || IsUndefined(value)) { return; }
         target.Meet(IsNullValue(value) ? new Supplier(null)
-            : IsStringLiteralValue(value) ? new Supplier(PeerOperandType(value), Literal: value.Type.Unqualified)
-            : IsZigBoolValue(value) ? new Supplier(CType.Bool)
-            : new Supplier(value.Type, IsUntypedNumber(item, value)));
+            : new Supplier(ZigTypeOf(value), IsUntypedNumber(item, value), IsStringLiteralValue(value) ? value.Type.Unqualified : null,
+                IsKnownNumber(item, value) || Unparen(value) is TupleNew));
     }
+
+    /// <summary>Whether a value is a number that zig may know while it compiles, or that is not certain to have the type it is
+    /// lowered with.</summary>
+    private bool IsKnownNumber(Item item, CExpr value) => IsNumber(value.Type)
+        && (IntegerTypeOf(value.Type) is null ? !IsRuntimeValue(value) : RuntimeIntegerOf(item, value) is null);
 
     /// <summary>The type an <c>undefined</c> is lowered with where no type is wanted: an <c>int</c> told apart by which one it
     /// is.</summary>
@@ -175,18 +215,13 @@ internal sealed partial class ZigLowering
     private bool MayBeNull(CExpr value) => IsNullValue(value)
         || (value is ComptimeFold { Resolved: { } known } ? known : value).Type.Unqualified is CType.Optional;
 
-    /// <summary>The zig type of a value that meets another: its own, except that a string literal, which is lowered as the
-    /// array it points at, is a <c>*const [N:0]u8</c>.</summary>
-    private CType PeerOperandType(CExpr value)
-        => StringArrayType(value) is { } text ? new CType.Pointer(text.WithQuals(TypeQual.Const)) : value.Type;
-
     /// <summary>The type the arms of a value meet at (<see cref="SuppliedValue"/>), at which each is then to be taken
     /// (<see cref="AtPeerType"/>).</summary>
     private CType PeerOfArms(params IReadOnlyList<(Item Item, CExpr Value)> arms)
     {
-        var result = new SuppliedValue();
+        var result = new SuppliedValue(this);
         foreach (var (item, value) in arms) { Join(result, item, value); }
-        return result.ResultType ?? CType.Int;
+        return result.Settle() ?? CType.Int;
     }
 
     /// <summary>The fallback of an <c>orelse</c> or a <c>catch</c>: lowered at the type <paramref name="place"/> that the whole is
@@ -204,10 +239,10 @@ internal sealed partial class ZigLowering
             RejectOtherPayload(payload, place);
             return ChoiceType(place, payload, fallback);
         }
-        var result = new SuppliedValue();
+        var result = new SuppliedValue(this);
         result.Meet(new Supplier(payload));
         Join(result, item, fallback);
-        return result.ResultType ?? payload;
+        return result.Settle() ?? payload;
     }
 
     /// <summary>The type of a value that is one of several, each lowered at the type <paramref name="place"/>: that type, or
@@ -234,7 +269,7 @@ internal sealed partial class ZigLowering
     private CType? Settle(FilledTemp target)
     {
         if (target.Beside is { } beside && (target.ResultType is null || target.IsUntyped)) { target.Meet(new Supplier(beside)); }
-        if (target.ResultType is not { } type) { return null; }
+        if (target.Settle() is not { } type) { return null; }
         target.Temp.Type = type;
         foreach (var (store, value) in target.Stores)
         {
@@ -259,7 +294,7 @@ internal sealed partial class ZigLowering
         if (UnionPlace(type) is { } place) { return CoerceToUnionPlace(value, place); }
         if (type.Unqualified is not (CType.Optional or CType.Pointer or CType.Func) && MayBeNull(value))
         {
-            throw new CompileException($"zig: expected type '{type.Describe()}', found '{(IsNullValue(value) ? "@TypeOf(null)" : value.Type.Describe())}'");
+            throw new CompileException(Expected(type, IsNullValue(value) ? "@TypeOf(null)" : ZigName(value.Type)));
         }
         // A choice among `null`s has other arms that do not return; a temp only ever held one.
         if (IsNullValue(value)) { return Unparen(value) is CondExpr or SwitchExpr ? Unparen(value) with { Type = type } : new NullPtr { Type = NullType }; }
@@ -269,7 +304,7 @@ internal sealed partial class ZigLowering
             {
                 // zig converts no number inside an optional.
                 return IsNumber(own) && IsNumber(payload) && !SamePayload(own, payload)
-                    ? throw new CompileException($"zig: expected type '?{NumberName(payload)}', found '?{NumberName(own)}'")
+                    ? throw Mismatch(type, value.Type)
                     : value;
             }
             type = payload;
@@ -306,19 +341,22 @@ internal sealed partial class ZigLowering
         }
     }
 
-    /// <summary>The type two values meet at that are neither both numbers nor optional. Pointers to arrays meet as
-    /// <see cref="PeerOfArrayPointers"/> says, tuples element by element, an enum literal takes the type of the other, and of
-    /// any other two the <paramref name="left"/> one stays (<see cref="PeerSentinel"/>).</summary>
-    private static CType PeerType(CType left, CType right) => (left.Unqualified, right.Unqualified) switch
+    /// <summary>The type two values meet at that are neither both numbers nor optional: the one of them that the other converts
+    /// to. Pointers to arrays meet as <see cref="PeerOfArrayPointers"/> says, slices as <see cref="PeerSentinel"/> does, and tuples
+    /// element by element. Two that do not meet leave the <paramref name="left"/> one, which <see cref="RejectOtherPeers"/>
+    /// refuses.</summary>
+    private CType PeerType(CType left, CType right) => (left.Unqualified, right.Unqualified) switch
     {
         (CType.EnumLiteral a, CType.EnumLiteral b) when a.Name != b.Name => throw new CompileException(
             $"zig: value with comptime-only type '@EnumLiteral()' depends on runtime control flow (`.{a.Name}` or `.{b.Name}`): declare its type"),
-        (CType.EnumLiteral, _) => right,
-        _ => PeerOfArrayPointers(left, right) ?? PeerOfTuples(left, right) ?? PeerSentinel(left, right),
+        (CType.Enum tag, CType.Named union) when IsTagOf(tag, union) => right,
+        (CType.Tuple tuple, CType.Array array) when tuple.Elements.Count == array.Count => right,
+        _ => PeerOfArrayPointers(left, right) ?? PeerOfTuples(left, right)
+            ?? (left.Unqualified is not CType.Slice && !Coerces(right, left) && Coerces(left, right) ? right : PeerSentinel(left, right)),
     };
 
     /// <summary>The tuple of what the elements of two tuples meet at, or null when they are not two tuples of one length.</summary>
-    private static CType? PeerOfTuples(CType left, CType right)
+    private CType? PeerOfTuples(CType left, CType right)
     {
         if (left.Unqualified is not CType.Tuple a || right.Unqualified is not CType.Tuple b || a.Elements.Count != b.Elements.Count) { return null; }
         var elements = a.Elements.Zip(b.Elements, (x, y) =>
@@ -332,10 +370,13 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>The zig type of a tuple's element: its own, except that a string literal, whose element type is the
-    /// <c>char[N]</c> it points at (<see cref="BuildTupleInit"/>), is a <c>*const [N:0]u8</c>.</summary>
-    private static CType AsPeerElement(CType element) => element.Unqualified is CType.Array { Element.Unqualified: CType.Prim { Name: "char" } } text
-        ? new CType.Pointer((text with { Element = CType.UChar, Sentinel = new(0) }).WithQuals(TypeQual.Const))
-        : element;
+    /// <c>char[N]</c> it points at (<see cref="BuildTupleInit"/>), is a <c>*const [N:0]u8</c>, also in a tuple of its own.</summary>
+    private static CType AsPeerElement(CType element) => element.Unqualified switch
+    {
+        CType.Array { Element.Unqualified: CType.Prim { Name: "char" } } text => new CType.Pointer((text with { Element = CType.UChar, Sentinel = new(0) }).WithQuals(TypeQual.Const)),
+        CType.Tuple tuple => new CType.Tuple(tuple.Elements.Select(AsPeerElement).ToList()),
+        _ => element,
+    };
 
     /// <summary>The type that a pointer to an array, as a string literal is, and another value meet at, or null when neither
     /// is one. Two whose arrays have one length meet at such a pointer, and two of different lengths at a slice. Of one and a

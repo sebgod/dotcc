@@ -93,7 +93,7 @@ internal sealed partial class ZigLowering
         // Declared with a provisional type; retyped below once the result type is resolved. The
         // counter-unique name never collides, so declaring it up front is safe.
         var temp = _symbols.Declare(new Symbol { Name = "__blk" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var target = new LabeledBlockTarget { Label = label, Temp = temp, EndLabel = endLabel, Sink = sink, Beside = beside };
+        var target = new LabeledBlockTarget(this) { Label = label, Temp = temp, EndLabel = endLabel, Sink = sink, Beside = beside };
         _labeledBlocks.Push(target);
         var body = lowerBody();   // each `break :label v` reads `target` via LowerLabeledBreak
         _labeledBlocks.Pop();

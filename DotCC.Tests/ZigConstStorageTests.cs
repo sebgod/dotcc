@@ -88,7 +88,7 @@ public sealed class ZigConstStorageTests
             pub fn main() u8 { return tail()[0] + @as(u8, @intCast(number().* + count(1).*)); }
             """);
         cs.ShouldContain("return (uint*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref root__anon0);");
-        cs.ShouldContain("new Slice<byte>(root__anon1 + 1,");
+        cs.ShouldContain("new ConstSlice<byte>(root__anon1 + 1,");
         cs.ShouldContain("&twice");   // not comptime-known: the frame's own variable, as in zig
     }
 
@@ -227,7 +227,7 @@ public sealed class ZigConstStorageTests
             pub fn main() u8 { return @intCast(views.all[0] + views.tail[0] + views.ptr[2]); }
             """);
         cs.ShouldContain("__o->all = new ConstSlice<ushort>(comptime__anon0, 3UL);");
-        cs.ShouldContain("__o->tail = new Slice<ushort>(comptime__anon0 + 1L, 2UL);");
+        cs.ShouldContain("__o->tail = new ConstSlice<ushort>(comptime__anon0 + 1L, 2UL);");
         cs.ShouldContain("__o->ptr = comptime__anon0;");
         cs.ShouldNotContain("comptime__anon1");
     }

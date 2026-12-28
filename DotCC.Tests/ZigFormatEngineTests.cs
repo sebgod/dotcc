@@ -175,7 +175,7 @@ public sealed class ZigFormatEngineTests
             """);
         cs.ShouldContain("r = (uint?)(uint)(r.Value * (uint)(10));");
         cs.ShouldContain("ZigMem.CopyForwards<byte>(new Slice<byte>(new Slice<byte>(buf + 1,");
-        cs.ShouldMatch(@"CopyArrayResult<byte>\(.*\)\.Ptr, 2\);");
+        cs.ShouldMatch(@"CopyArrayResult<byte>\(.*\)\.Ptr \+ 0, 2\);");
         cs.ShouldContain("_ => throw new System.Diagnostics.UnreachableException(\"unreachable() reached\")");
     }
 

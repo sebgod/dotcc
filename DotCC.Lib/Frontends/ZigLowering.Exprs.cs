@@ -996,7 +996,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException($"enum '{tagEnum.Name}' has no method '{methodName}'");
             }
             var tagFn = (CType.Func)tagMethod.Type.Unqualified;
-            return BuildCall(tagMethod, argItems, tagFn.Params.Count > 0 ? AdjustReceiver(tagRecv, tagFn.Params[0]) : null);
+            return BuildCall(tagMethod, argItems, tagFn.Params.Count > 0 ? AdjustReceiver(tagRecv, tagFn.Params[0], fld.Arg0) : null);
         }
         var recv = LowerExpr(fld.Arg0);
         // A member row of the receiver's curated runtime type (a registry lookup on the type path): `fba.allocator()`,
@@ -1027,7 +1027,7 @@ internal sealed partial class ZigLowering
             && fileOwner.TryResolveFileStructGenericMethod(methodName, fld.Arg0, argItems, caller: this) is { } generic)
         {
             var gfn = (CType.Func)generic.Instance.Type.Unqualified;
-            var gcall = BuildCall(generic.Instance, generic.RuntimeArgs, AdjustReceiver(recv, gfn.Params[0]), generic.Read);
+            var gcall = BuildCall(generic.Instance, generic.RuntimeArgs, AdjustReceiver(recv, gfn.Params[0], fld.Arg0), generic.Read);
             return FoldIfComptimeOnly(fileOwner, generic.Instance, gcall);
         }
         if (EnsureMethodDeclared(container, methodName) is not { } msym)
@@ -1042,7 +1042,7 @@ internal sealed partial class ZigLowering
                     throw new IrUnsupportedException(
                         $"'{container}.{methodName}' takes no parameters — call it as `{container}.{methodName}(…)`, not on an instance");
                 }
-                return BuildCall(constFn, argItems, AdjustReceiver(recv, cfnType.Params[0]));
+                return BuildCall(constFn, argItems, AdjustReceiver(recv, cfnType.Params[0], fld.Arg0));
             }
             // A FIELD holding a function pointer (`w.vtable.drain(w, data, n)`, std.Io.Writer's dispatch):
             // zig calls the field's value, with no receiver, each argument result-located against the
@@ -1078,7 +1078,7 @@ internal sealed partial class ZigLowering
             withReceiver.AddRange(argItems);
             var (instance, runtimeArgs, read) = genericOwner.ResolveGenericInstance(msym, genericMethod, withReceiver, argScope: this);
             var ifn = (CType.Func)instance.Type.Unqualified;
-            var icall = BuildCall(instance, runtimeArgs.Skip(1).ToList(), AdjustReceiver(recv, ifn.Params[0]), read);
+            var icall = BuildCall(instance, runtimeArgs.Skip(1).ToList(), AdjustReceiver(recv, ifn.Params[0], fld.Arg0), read);
             return FoldIfComptimeOnly(genericOwner, instance, icall);
         }
         var mfn = (CType.Func)msym.Type.Unqualified;
@@ -1087,7 +1087,7 @@ internal sealed partial class ZigLowering
             throw new IrUnsupportedException(
                 $"'{container}.{methodName}' takes no parameters — call it as `{container}.{methodName}(…)`, not on an instance");
         }
-        var receiver = AdjustReceiver(recv, mfn.Params[0]);
+        var receiver = AdjustReceiver(recv, mfn.Params[0], fld.Arg0);
         return BuildCall(msym, argItems, receiver);
     }
 
@@ -1251,8 +1251,8 @@ internal sealed partial class ZigLowering
     /// (Zig UFCS auto-ref/deref): a value receiver to a <c>*Self</c> method takes its address (a
     /// var/param operand is marked address-taken; a non-lvalue is materialized to a temp by the
     /// backend's <c>&amp;rvalue</c> rule); a pointer receiver to a value-<c>Self</c> method is
-    /// dereferenced; matching forms (both pointer or both value) pass through unchanged.</summary>
-    private static CExpr AdjustReceiver(CExpr recv, CType paramType)
+    /// dereferenced. What comes out goes into the parameter as any other argument does.</summary>
+    private CExpr AdjustReceiver(CExpr recv, CType paramType, Item source)
     {
         var paramIsPtr = paramType.Unqualified is CType.Pointer;
         var recvIsPtr = recv.Type.Unqualified is CType.Pointer;
@@ -1262,14 +1262,16 @@ internal sealed partial class ZigLowering
             {
                 s.AddressTaken = true;
             }
-            return new Unary(UnOp.AddrOf, recv) { Type = new CType.Pointer(recv.Type) };
+            // The address of a constant is no `*Self`, so a method that may write to it is not to be called on one.
+            recv = new Unary(UnOp.AddrOf, recv) { Type = new CType.Pointer(IsConstStorage(recv) || IsTemporary(source) ? recv.Type.WithQuals(TypeQual.Const) : recv.Type) };
         }
+        if (paramIsPtr) { RejectOtherType(recv, paramType, null); }
         if (!paramIsPtr && recvIsPtr)
         {
             var pointee = ((CType.Pointer)recv.Type.Unqualified).Pointee;
-            return new Unary(UnOp.Deref, recv) { Type = pointee, IsLValue = true };
+            recv = new Unary(UnOp.Deref, recv) { Type = pointee, IsLValue = true };
         }
-        return recv;
+        return paramIsPtr ? recv : AtPeerType(recv, paramType);   // `fn f(s: ?Self)`, `fn f(s: anyerror!Self)`
     }
 
     /// <summary>The operands of <c>a and b</c> / <c>a or b</c>: the left as usual, the right under its own hoist buffer
@@ -1475,7 +1477,14 @@ internal sealed partial class ZigLowering
                 ? (ResolveEnumLit(Tok(lel.Arg1), en), right)
                 : (LowerExpr(l), right);
         }
-        return (LowerExpr(l), LowerExpr(r));
+        var (a, b) = (LowerExpr(l), LowerExpr(r));
+        // A union beside a value of its tag enum (`u == U.off`) is compared by its tag, as beside a literal.
+        return (a.Type.Unqualified, b.Type.Unqualified) switch
+        {
+            (CType.Named union, CType.Enum tag) when IsTagOf(tag, union) => (UnionTagOrSelf(a), b),
+            (CType.Enum tag, CType.Named union) when IsTagOf(tag, union) => (a, UnionTagOrSelf(b)),
+            _ => (a, b),
+        };
     }
 
     /// <summary>A tagged union compared against a tag literal (<c>u == .off</c>, task #109) compares its TAG, as zig

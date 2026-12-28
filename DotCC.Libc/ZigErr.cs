@@ -136,6 +136,14 @@ public static class ErrUnion
     public static ZeroOptional<T> OrNull<T>(ZeroErrUnion<T> u) where T : struct
         => u.IsErr ? default : ZeroOptional<T>.Some;
 
+    /// <summary>An <c>E![]T</c> as the <c>E![]const T</c> that zig sees in it.</summary>
+    public static ErrUnion<ConstSlice<T>> Const<T>(ErrUnion<Slice<T>> u)
+        => u.IsErr ? ErrUnion<ConstSlice<T>>.Err(u.Code) : ErrUnion<ConstSlice<T>>.Ok(u.Value);
+
+    /// <summary><see cref="Const{T}(ErrUnion{Slice{T}})"/> of a slice of pointers.</summary>
+    public static ErrUnion<ConstPtrSlice<T>> Const<T>(ErrUnion<PtrSlice<T>> u)
+        => u.IsErr ? ErrUnion<ConstPtrSlice<T>>.Err(u.Code) : ErrUnion<ConstPtrSlice<T>>.Ok(u.Value);
+
     /// <summary><c>u catch fallback</c> — yield the payload on success, else
     /// <paramref name="fallback"/>. No propagation. The lowering only uses this when
     /// <paramref name="fallback"/> is side-effect-free (a literal / variable), so

@@ -141,7 +141,7 @@ public sealed class ZigUnreachableValueTests
     public void An_array_with_another_sentinel_or_none_is_not_one_that_a_sentinel_array_takes(string main)
         => Should.Throw<CompileException>(() => EmitZig("const Held = struct { t: [3:0]u8 };\nfn taken(v: [3:0]u8) u8 { return v[0]; }\n"
                 + $"pub fn main() u8 {{ const y: [3]u8 = .{{ 1, 2, 3 }}; _ = &y; {main} }}\n"))
-            .Message.ShouldContain("expected type 'unsigned char[3:0]'");
+            .Message.ShouldMatch(@"expected type '\??\[3:0\]u8', found '\[3(:1)?\]u8'");
 
     [Fact]
     public void A_global_a_result_and_a_field_store_the_sentinel()
@@ -185,7 +185,7 @@ public sealed class ZigUnreachableValueTests
     [Fact]
     public void A_string_literal_is_a_pointer_that_no_sentinel_array_takes()
         => Should.Throw<CompileException>(() => EmitZig("fn last(v: [4:0]u8) u8 { return v[3]; }\npub fn main() u8 { return last(\"ab\" ++ \"cd\"); }\n"))
-            .Message.ShouldContain("expected type 'unsigned char[4:0]'");
+            .Message.ShouldContain("expected type '[4:0]u8'");
 
     [Fact]
     public void An_array_of_function_pointers_is_copied_as_words()

@@ -78,7 +78,7 @@ internal sealed partial class ZigLowering
     {
         var n = _blockLabelCounter++;
         var temp = _symbols.Declare(new Symbol { Name = "__vcf" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var rt = new FilledTemp { Temp = temp, Sink = sink, Beside = beside };
+        var rt = new FilledTemp(this) { Temp = temp, Sink = sink, Beside = beside };
         // The cond/subject is lowered before the branches (left-to-right C# argument evaluation), and
         // the first branch's FillValueTemp fixes rt.ResultType so a sink-less switch/if still types.
         CStmt filler = rhs.Content switch
@@ -165,7 +165,7 @@ internal sealed partial class ZigLowering
         var n = _loopValueCounter++;
         var endLabel = "__lv" + n + "_end";
         var temp = _symbols.Declare(new Symbol { Name = "__lv" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var target = new LoopValueTarget { Temp = temp, EndLabel = endLabel, Label = label, Sink = sink, Beside = beside };
+        var target = new LoopValueTarget(this) { Temp = temp, EndLabel = endLabel, Label = label, Sink = sink, Beside = beside };
 
         // Lower the loop with the value target active so a `break v` inside resolves to it. The cond /
         // iterable is lowered before the body (it can't `break`), so it never references the temp.
