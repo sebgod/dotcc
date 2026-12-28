@@ -604,7 +604,8 @@ internal sealed partial class ZigLowering
             // `&std.Target.x86.cpu.x86_64_v3`: a const of a container another module declares.
             if (dotted.Arg0.Content is Zig.Field && TryResolveModuleNestedType(dotted.Arg0) is { Type: var nestedType, Owner: var owner }
                 && ContainerTypeName(nestedType) is { } nested
-                && owner._containerConsts.TryGetValue(nested, out var nestedConsts) && nestedConsts.TryGetValue(dottedName, out var entry))
+                && owner._containerConsts.TryGetValue(nested, out var nestedConsts) && nestedConsts.TryGetValue(dottedName, out var entry)
+                && owner.TryContainerTypeConst(nested, dottedName) is null)
             {
                 return owner.StaticContainerConst(nested, dottedName, entry.typeItem, entry.rhs);
             }
@@ -627,7 +628,10 @@ internal sealed partial class ZigLowering
         {
             found = (cn, Tok(f.Arg2), member.typeItem, member.rhs);
         }
-        return found is var (container, name, typeItem, rhs) ? StaticContainerConst(container, name, typeItem, rhs) : null;
+        // A TYPE const (`const I = Inner;`) has no storage: a path through it (`&C.I.two`) names a member of the type.
+        return found is var (container, name, typeItem, rhs) && TryContainerTypeConst(container, name) is null
+            ? StaticContainerConst(container, name, typeItem, rhs)
+            : null;
     }
 
     /// <summary>The const at the root of the place being lowered by <see cref="LowerConstPlace"/>, and its static.</summary>

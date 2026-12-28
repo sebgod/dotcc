@@ -12642,7 +12642,8 @@ public sealed class ZigOracleTests
         .Concat(ZigPeerOptionalPrograms.Programs.Select(p => new object[] { p.Name, p.Source, 200, "" }))
         .Concat(ZigPlacePrograms.Programs.Select(p => new object[] { p.Name, p.Source, 200, "" }))
         .Concat(ZigStringElementPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }))
-        .Concat(ZigZeroSizePrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }));
+        .Concat(ZigZeroSizePrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }))
+        .Concat(ZigContainerVarPathPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }));
 
     private static string Norm(string s) => s.ReplaceLineEndings("\n").TrimEnd('\n');
 
@@ -12731,6 +12732,10 @@ public sealed class ZigOracleTests
 
     private static IEnumerable<object[]> AllMultiFilePrograms => new[]
     {
+        // A container `var` of another module, through the module and through a local alias (GH #453).
+        new object[] { "container_var_path_two_files",
+            ZigContainerVarPathPrograms.TwoFileMain, "m.zig", ZigContainerVarPathPrograms.TwoFileModule,
+            ZigContainerVarPathPrograms.TwoFileExit, "" },
         // std.Target's shape (road-to-zig-std, the target-identity segment T1/T2): a module-qualified NESTED
         // type (`tgt.Cpu.Arch`, `tgt.Cpu.Arch.Family`: the module prefix, then the owner's nested containers)
         // and a container nested in an ENUM body, with methods (`arch.family()`). 64 - 16 - 38 + 10 + 22 = 42.

@@ -230,59 +230,23 @@ internal sealed partial class ZigLowering
                     ? $"zig `{stdPath}` is a type, not a value"
                     : $"zig std path `{stdPath}` is not modeled (values: {string.Join(" / ", ZigCuratedStd.Paths(CuratedShape.Value))})");
         }
-        if (fld.Arg0.Content is Zig.Ident cbid
-            && _symbols.Resolve(Tok(cbid.Arg0)) is null
-            && TryLookupContainerType(Tok(cbid.Arg0), out var cbaseTy)
-            && ContainerTypeName(cbaseTy) is { } cContainer
-            && _containerConsts.TryGetValue(cContainer, out var cconsts)
-            && cconsts.TryGetValue(fieldName, out var centry))
+        // A member of a CONTAINER, however the base spells it: a name (`Type.NAME`, only when no symbol of that name is in
+        // scope), a type call (`Decimal(T).min_exponent`, std.fmt.parse_float's convertSlow; `G(u8).s`) or a dotted path
+        // (`Outer.Inner.NAME`, an alias `C.I.s`, another module's `m.C.s`). The base resolves once, for every arm below.
+        var baseNamesValue = fld.Arg0.Content is Zig.Ident baseIdent && _symbols.Resolve(Tok(baseIdent.Arg0)) is not null;
+        var baseType = MemberBaseType(fld.Arg0);
+        var baseContainer = !baseNamesValue && baseType is not null ? ContainerTypeName(baseType) : null;
+        if (baseContainer is not null)
         {
-            // A namespaced container const — re-lower its RHS (comptime; inlined per use).
-            return LowerContainerConst(cContainer, fieldName, centry.typeItem, centry.rhs);
+            // A namespaced container const: re-lower its RHS (comptime; inlined per use), in the module that declares it.
+            if (TryLowerContainerConstAnywhere(baseContainer, fieldName) is { } containerConst) { return containerConst; }
+            // A namespaced container `var` (Milestone R, part 6): the mangled global's VarRef, an lvalue, so
+            // `Type.name = x` / `+= x` write through it (GH #453).
+            if (TryLowerContainerVarAnywhere(baseContainer, fieldName) is { } containerVar) { return containerVar; }
         }
-        // The same through an alias of a container ANOTHER module reified (`const D = std.enums.EnumIndexer(E);`
-        // then `D.count`): the const lowers in the module that declares it.
-        if (fld.Arg0.Content is Zig.Ident obid
-            && _symbols.Resolve(Tok(obid.Arg0)) is null
-            && TryLookupContainerType(Tok(obid.Arg0), out var obaseTy)
-            && ContainerTypeName(obaseTy) is { } oContainer
-            && TryLowerContainerConstAnywhere(oContainer, fieldName) is { } otherConst)
-        {
-            return otherConst;
-        }
-        // `Decimal(T).min_exponent` — a const of the struct a type-returning CALL names (std.fmt.parse_float's
-        // convertSlow): the call reifies (memoized), and the const lowers in the module that declares it.
-        if (fld.Arg0.Content is Zig.CallArgs
-            && TryEvalTypeReturningCall(fld.Arg0, out var calledType) && ContainerTypeName(calledType) is { } calledContainer
-            && TryLowerContainerConstAnywhere(calledContainer, fieldName) is { } calledConst)
-        {
-            return calledConst;
-        }
-        // A namespaced container `var` (Milestone R, part 6) — `Type.name` resolves to the
-        // mangled global's VarRef (an lvalue, so `Type.name = x` / `+= x` write through it).
-        if (fld.Arg0.Content is Zig.Ident cvid
-            && _symbols.Resolve(Tok(cvid.Arg0)) is null
-            && TryLookupContainerType(Tok(cvid.Arg0), out var cvBaseTy)
-            && ContainerTypeName(cvBaseTy) is { } cvContainer
-            && EnsureContainerVar(cvContainer, fieldName) is { } cvSym)
-        {
-            return new VarRef(cvSym) { Type = cvSym.Type, IsLValue = true };
-        }
-        if (fld.Arg0.Content is Zig.Ident bid && TryLookupContainerType(Tok(bid.Arg0), out var baseTy) && MemberOfEnum(baseTy, fieldName) is { } enumMember)
+        if (baseType is not null && MemberOfEnum(baseType, fieldName) is { } enumMember)
         {
             return enumMember;
-        }
-        // `Number.Mode.decimal` / `Outer.Inner.NAME` — the same two forms through a QUALIFIED
-        // nested container base (a nested enum's member, a nested container's const).
-        if (fld.Arg0.Content is Zig.Field && TryResolveQualifiedNestedType(fld.Arg0) is { } qualifiedBase)
-        {
-            if (MemberOfEnum(qualifiedBase, fieldName) is { } qualifiedMember) { return qualifiedMember; }
-            if (ContainerTypeName(qualifiedBase) is { } qContainer
-                && _containerConsts.TryGetValue(qContainer, out var qconsts)
-                && qconsts.TryGetValue(fieldName, out var qentry))
-            {
-                return LowerContainerConst(qContainer, fieldName, qentry.typeItem, qentry.rhs);
-            }
         }
         // `E.member` where E is a registered error set (Milestone X, part 2) — the
         // set-qualified form of `error.member`, resolving to the same flat code (membership
@@ -296,11 +260,11 @@ internal sealed partial class ZigLowering
         }
         // `Allocating.drain` — a container's own FUNCTION named as a value (std.Io.Writer.Allocating's vtable
         // literal, `.drain = Allocating.drain`): declared on demand, then a function reference as a bare one is.
-        if (fld.Arg0.Content is Zig.Ident methodBase && _symbols.Resolve(Tok(methodBase.Arg0)) is null
-            && TryLookupContainerType(Tok(methodBase.Arg0), out var methodBaseType)
-            && ContainerTypeName(methodBaseType) is { } methodContainer
-            && EnsureMethodDeclared(methodContainer, fieldName) is { Kind: SymKind.Func } containerFn
-            && !_genericFns.ContainsKey(containerFn))
+        // Declared by the module that owns the container, as a static call through the same path is (GH #453).
+        if (baseContainer is not null
+            && (_moduleGraph?.OwnerOfContainer(baseContainer) ?? this) is var methodOwner
+            && methodOwner.EnsureMethodDeclared(baseContainer, fieldName) is { Kind: SymKind.Func } containerFn
+            && !methodOwner._genericFns.ContainsKey(containerFn))
         {
             return FunctionValue(containerFn);
         }

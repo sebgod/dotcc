@@ -1,0 +1,114 @@
+#nullable enable
+
+namespace DotCC.FunctionalTests;
+
+/// <summary>The zig programs of GH #453: a container's <c>var</c> is found through any path that names its container.
+/// Each names the exit code zig gives it. Run by <see cref="ZigContainerVarPathRunTests"/> and compared with zig by
+/// <see cref="ZigOracleTests"/>.</summary>
+public static class ZigContainerVarPathPrograms
+{
+    /// <summary>The programs, as (name, source, exit).</summary>
+    public static readonly (string Name, string Source, int Exit)[] Programs =
+    [
+        ("container_var_path_compound_store", """
+            const C = struct { const Inner = struct { var s: u32 = 4; }; };
+            pub fn main() u8 { C.Inner.s += 1; return @intCast(C.Inner.s); }
+            """, 5),
+        ("container_var_path_address", """
+            const C = struct { const Inner = struct { var s: u32 = 4; }; };
+            pub fn main() u8 { const p = &C.Inner.s; p.* += 1; C.Inner.s *= 2; return @intCast(p.*); }
+            """, 10),
+        ("container_var_path_three_levels", """
+            const C = struct { const D = struct { const E = struct { var s: u8 = 4; const k: u8 = 3; }; }; };
+            pub fn main() u8 { C.D.E.s = C.D.E.k + 1; return C.D.E.s; }
+            """, 4),
+        ("container_var_path_alias", """
+            const C = struct { const Inner = struct { var s: u32 = 4; fn bump() void { s += 1; } }; const I = Inner; };
+            pub fn main() u8 { C.Inner.bump(); C.I.s += 1; return @intCast(C.Inner.s); }
+            """, 6),
+        ("container_var_path_element_and_field", """
+            const C = struct { const Inner = struct { var a = [3]u8{ 1, 2, 3 }; const P = struct { x: u8 }; var p = P{ .x = 5 }; }; };
+            pub fn main() u8 { C.Inner.a[1] = 7; C.Inner.p.x += 1; return C.Inner.a[1] * 10 + C.Inner.p.x; }
+            """, 76),
+        ("container_var_path_generic_nested", """
+            fn G(comptime T: type) type { return struct { const Inner = struct { var s: T = 4; }; }; }
+            pub fn main() u8 { G(u8).Inner.s += 1; G(u16).Inner.s += 3; return G(u8).Inner.s * 10 + @as(u8, @intCast(G(u16).Inner.s)); }
+            """, 57),
+        // The sibling spellings in one file: a var of a container nested in an enum, a generic's own var, its nested
+        // container's, and a pointer to another instance's.
+        ("container_var_path_sibling_spellings", """
+            const C = struct {
+                const E = enum {
+                    a,
+                    b,
+                    const In = struct { var n: u8 = 5; };
+                };
+            };
+            fn G(comptime T: type) type {
+                return struct {
+                    var s: T = 1;
+                    const Inner = struct { var s: T = 4; };
+                };
+            }
+            pub fn main() u8 {
+                C.E.In.n += 1;
+                G(u8).s += 1;
+                G(u8).Inner.s += 1;
+                const p = &G(u16).s;
+                p.* += 7;
+                return C.E.In.n * 10 + G(u8).s + G(u8).Inner.s + @as(u8, @intCast(G(u16).s));
+            }
+            """, 75),
+        // A function of a container named as a value through a path (the same resolved base).
+        ("container_var_path_function_value", """
+            const C = struct { const Inner = struct { var s: u8 = 4; fn two() u8 { s += 2; return s; } }; const I = Inner; };
+            fn G(comptime T: type) type { return struct { fn three() T { return 3; } }; }
+            pub fn main() u8 {
+                const f = &C.Inner.two;
+                const g = &C.I.two;
+                const h = &G(u8).three;
+                _ = f();
+                return g() * 10 + h();
+            }
+            """, 83),
+    ];
+
+    /// <summary>The module <c>m.zig</c> of <see cref="TwoFileMain"/>.</summary>
+    public const string TwoFileModule = """
+        pub const C = struct {
+            pub var s: u8 = 1;
+            pub const Inner = struct {
+                pub var s: u8 = 4;
+                pub const k: u8 = 3;
+                pub fn two() u8 { return 2; }
+            };
+            pub const I = Inner;
+        };
+        pub fn G(comptime T: type) type {
+            return struct {
+                pub var s: T = 1;
+                pub const Inner = struct { pub var s: T = 4; };
+            };
+        }
+        """;
+
+    /// <summary>The root of the two-file program: the vars of another module's containers, through the module and
+    /// through a local alias of the container.</summary>
+    public const string TwoFileMain = """
+        const m = @import("m.zig");
+        const C = m.C;
+        pub fn main() u8 {
+            m.C.s += 1;
+            C.s += 1;
+            m.C.Inner.s += 1;
+            C.Inner.s += 1;
+            m.C.I.s += 1;
+            m.G(u8).s += 1;
+            m.G(u8).Inner.s += 2;
+            return m.C.s * 10 + m.C.Inner.s + C.Inner.k + m.G(u8).s * 10 + m.G(u8).Inner.s;
+        }
+        """;
+
+    /// <summary>What zig returns for <see cref="TwoFileMain"/>.</summary>
+    public const int TwoFileExit = 66;
+}
