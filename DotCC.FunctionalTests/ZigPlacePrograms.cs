@@ -644,6 +644,90 @@ public static class ZigPlacePrograms
                 return verdict();
             }
             """),
+        // `&.{}` has the type of the place: an empty slice, an array of no elements, or a value whose fields have their
+        // defaults (GH #583). Beside a slice, or an array behind a pointer, it is an empty slice. Where no type is wanted it is a
+        // pointer to a tuple, as `&.{ 1, 2 }` is, which is read through.
+        ("place_empty_literal", That + """
+            const Options = struct {
+                depth: u8 = 3,
+                name: []const u8 = "none",
+                tags: []const []const u8 = &.{},
+                next: ?*const Options = null,
+            };
+            const Holder = struct {
+                options: *const Options = &.{},
+                text: [:0]const u8 = &.{},
+                parts: *const [0]u8 = &.{},
+                empty: *const [0:0]u8 = &.{},
+            };
+            const defaults: *const Options = &.{};
+            const nothing: *const [0]u8 = &.{};
+            var words: [2][]const u8 = .{ &.{}, "two" };
+            fn depth(options: *const Options) u8 {
+                return options.depth + @as(u8, @intCast(options.name.len));
+            }
+            fn count(items: []const []const u8) usize {
+                return items.len;
+            }
+            fn made() *const Options {
+                return &.{};
+            }
+            fn some(k: u8) []const u8 {
+                return if (k == 1) &.{} else "abc";
+            }
+            fn text(k: u8, s: [:0]const u8) usize {
+                const t = if (k == 1) &.{} else s;
+                if (@TypeOf(t) != []const u8) return 99;
+                return t.len;
+            }
+            fn numbers(k: u8, s: []u16) usize {
+                const t = switch (k) {
+                    1 => &.{},
+                    else => s,
+                };
+                if (@TypeOf(t) != []const u16) return 99;
+                return t.len;
+            }
+            fn maybe(k: u8, s: ?[]const u8) ?usize {
+                const t = if (k == 1) &.{} else s;
+                return if (t) |x| x.len else null;
+            }
+            fn length(of: anytype) usize {
+                const s: []const u8 = of;
+                return s.len;
+            }
+            fn elements(of: anytype) usize {
+                return of.len;
+            }
+            fn sum(of: anytype) u8 {
+                return of[0] + of.@"1";
+            }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                _ = &k;
+                const h: Holder = .{};
+                that(h.options.depth == 3 and h.options.name.len == 4 and h.options.next == null);
+                that(h.text.len == 0 and h.text[h.text.len] == 0);
+                that(h.parts.len == 0 and h.empty.len == 0 and h.empty[0] == 0);
+                that(depth(&.{}) == 7 and depth(&.{ .depth = 1 }) == 5 and depth((&.{})) == 7);
+                that(defaults.depth == 3 and nothing.len == 0 and made().tags.len == 0);
+                that(count(&.{}) == 0 and count(&.{ "a", "b" }) == 2 and words[0].len == 0);
+                const z: [:0]const u8 = &.{};
+                const p: [*:0]const u8 = z.ptr;
+                that(z.len == 0 and p[0] == 0);
+                var o: ?*const Options = null;
+                o = &.{};
+                that(o.?.depth == 3);
+                that(some(k).len == 0 and some(2).len == 3);
+                that(text(k, "abcd") == 0 and text(2, "abcd") == 4);
+                var pair = [_]u16{ 1, 2 };
+                that(numbers(k, &pair) == 0 and numbers(3, &pair) == 2);
+                that(maybe(k, "x").? == 0 and maybe(2, "xy").? == 2 and maybe(2, null) == null);
+                that(length(&.{}) == 0 and length("abc") == 3);
+                that(elements(&.{}) == 0 and elements(&.{ 1, true, "x" }) == 3 and sum(&.{ k, 2 }) == 3);
+                return verdict();
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>

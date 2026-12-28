@@ -665,6 +665,8 @@ internal sealed partial class ZigLowering
     {
         // Under the comptime interpreter a value is comptime memory already.
         if (_loweringForComptimeEval > 0) { return operand; }
+        // An array without elements has an address as well, and that is no null.
+        if (operand is StackArray { Elems.Count: 0 } none) { operand = none with { Elems = [ZeroOf(none.Element)] }; }
         var local = Unparen(operand) switch
         {
             VarRef { Sym: { IsGlobal: false } s } => s,
@@ -898,7 +900,7 @@ internal sealed partial class ZigLowering
     private static bool IsTemporary(Item item) => item.Content switch
     {
         Zig.Grouped g => IsTemporary(g.Arg1),
-        Zig.TypedStructInit or Zig.CallArgs or Zig.IntLit or Zig.FloatLit or Zig.CharLit => true,
+        Zig.TypedStructInit or Zig.AnonStructInit or Zig.AnonStructInitEmpty or Zig.CallArgs or Zig.IntLit or Zig.FloatLit or Zig.CharLit => true,
         _ => TypedByOperands(item).Count > 0,
     };
 

@@ -77,8 +77,9 @@ internal sealed partial class ZigLowering
                 }
                 // A tuple subscript `t[N]` (N a literal) reads the Nth element → `.ItemN+1`
                 // (Milestone G). A tuple has no runtime indexing (the field is statically named),
-                // so a non-literal index is rejected.
-                if (baseExpr.Type.Unqualified is CType.Tuple tup)
+                // so a non-literal index is rejected. A pointer to one tuple is indexed as the tuple.
+                if (TupleOf(baseExpr) is { Type.Unqualified: CType.Tuple tup } tuple
+                    && (ReferenceEquals(tuple, baseExpr) || PointerSizeOfValue(ix.Arg0) is not ("many" or "c")))
                 {
                     if (idx is not LitInt { Value: { } n })
                     {
@@ -90,7 +91,7 @@ internal sealed partial class ZigLowering
                         throw new IrUnsupportedException(
                             $"zig tuple index {n} is out of range (the tuple has {tup.Elements.Count} element(s))");
                     }
-                    return new TupleIndex(baseExpr, (int)n, tup.Elements[(int)n]) { Type = tup.Elements[(int)n] };
+                    return new TupleIndex(tuple, (int)n, tup.Elements[(int)n]) { Type = tup.Elements[(int)n] };
                 }
                 // A slice subscript indexes through its data pointer: `s[i]` → `s.Ptr[i]`.
                 if (baseExpr.Type.Unqualified is CType.Slice slc)

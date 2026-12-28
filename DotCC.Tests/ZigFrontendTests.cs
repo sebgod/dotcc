@@ -3549,7 +3549,7 @@ public sealed class ZigFrontendTests
         // A fixed `[3]u8` sink with two elements is a clear error (Zig requires the count to match).
         var ex = Should.Throw<CompileException>(() =>
             EmitZig("pub fn main() u8 { const a: [3]u8 = .{ 1, 2 }; return a[0]; }\n"));
-        ex.Message.ShouldContain("expects 3");
+        ex.Message.ShouldContain("expected 3 array elements; found 2");
     }
 
     [Fact]

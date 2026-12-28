@@ -290,6 +290,15 @@ internal sealed partial class ZigLowering
         return LowerFieldOfValue(LowerExpr(fld.Arg0), fld.Arg0, fieldName, impureBeforeBase);
     }
 
+    /// <summary>The tuple that a value is, or that it points at, which zig dereferences by itself. Null for any other
+    /// value.</summary>
+    private static CExpr? TupleOf(CExpr value) => value.Type.Unqualified switch
+    {
+        CType.Tuple => value,
+        CType.Pointer { Pointee: { Unqualified: CType.Tuple } pointee } => new Unary(UnOp.Deref, value) { Type = pointee, IsLValue = true },
+        _ => null,
+    };
+
     /// <summary>The field <paramref name="fieldName"/> of the value <paramref name="structExpr"/>, lowered from
     /// <paramref name="baseItem"/>: a struct's, a slice's or an array's, read through a pointer when the value is one.
     /// <paramref name="impureBeforeBase"/> is <see cref="_hoistImpureSeen"/> as it was before the value was lowered; a
@@ -341,14 +350,10 @@ internal sealed partial class ZigLowering
             return new LitInt(arrLen.ToString(System.Globalization.CultureInfo.InvariantCulture), arrLen) { Type = CType.ULong };
         }
         // A TUPLE's `.len` is its element count (std.StaticStringMap.initComptime's `kvs_list.len` over `.{ .{ "one", 1 }, … }`).
-        if (fieldName == "len" && structExpr.Type.Unqualified is CType.Tuple lenTuple)
-        {
-            var tupleLen = lenTuple.Elements.Count;
-            return new LitInt(tupleLen.ToString(System.Globalization.CultureInfo.InvariantCulture), tupleLen) { Type = CType.ULong };
-        }
+        if (fieldName == "len" && TupleOf(structExpr) is { Type.Unqualified: CType.Tuple lenTuple }) { return ZigLen(lenTuple.Elements.Count); }
         // A TUPLE's `@"0"` field (std.StaticStringMap's `kv.@"0"`, task #100): its element by position, as `t[0]`. The
         // name arrives legalized (`_0`); a tuple has no named fields, so a numeric one is always a position.
-        if (structExpr.Type.Unqualified is CType.Tuple fieldTuple
+        if (TupleOf(structExpr) is { Type.Unqualified: CType.Tuple fieldTuple } tuple
             && int.TryParse(fieldName.TrimStart('_'), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var position))
         {
             if (position >= fieldTuple.Elements.Count)
@@ -356,7 +361,7 @@ internal sealed partial class ZigLowering
                 throw new CompileException(
                     $"zig: index {position} outside tuple of length {fieldTuple.Elements.Count}");
             }
-            return new TupleIndex(structExpr, position, fieldTuple.Elements[position]) { Type = fieldTuple.Elements[position] };
+            return new TupleIndex(tuple, position, fieldTuple.Elements[position]) { Type = fieldTuple.Elements[position] };
         }
         // `.len` through a pointer to an array (`tables.len` with `tables = &small`, std.fmt.float.render's table
         // pointers): the pointee's comptime count, as zig reads it.

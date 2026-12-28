@@ -6020,7 +6020,7 @@ public sealed class ZigStdHelperShapesTests
                 const a: [3]u8 = [3]u8{};
                 return a[0];
             }
-            """)).Message.ShouldContain("empty array literal");
+            """)).Message.ShouldContain("expected 3 array elements; found 0");
     }
 
     [Fact]
