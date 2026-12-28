@@ -115,6 +115,7 @@ file-scope-multi-decl
 fizzbuzz
 flexible-array-member
 flexible-array-storage
+float-constant-compare
 float-limits
 float-literal-suffix
 fn-typed-params

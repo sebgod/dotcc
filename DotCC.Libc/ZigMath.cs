@@ -307,6 +307,22 @@ public static class ZigMath
         return !Float128.IsZero(r) && Float128.IsNegative(r) != Float128.IsNegative(b) ? r + b : r;
     }
 
+    /// <summary><c>@min(a, b)</c> of floats: a NaN operand yields the other one, as zig's does.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Min(double a, double b) => double.MinNumber(a, b);
+
+    /// <summary><c>@min(a, b)</c> of <c>f32</c> floats.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float Min(float a, float b) => float.MinNumber(a, b);
+
+    /// <summary><c>@max(a, b)</c> of floats: a NaN operand yields the other one, as zig's does.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double Max(double a, double b) => double.MaxNumber(a, b);
+
+    /// <summary><c>@max(a, b)</c> of <c>f32</c> floats.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float Max(float a, float b) => float.MaxNumber(a, b);
+
     /// <summary><c>@min(a, b)</c> of <c>f128</c> floats: a NaN operand yields the other one, as zig's does.</summary>
     public static Float128 Min(Float128 a, Float128 b)
         => Float128.IsNaN(a) ? b : Float128.IsNaN(b) ? a : a < b ? a : b;
@@ -314,6 +330,28 @@ public static class ZigMath
     /// <summary><c>@max(a, b)</c> of <c>f128</c> floats: a NaN operand yields the other one, as zig's does.</summary>
     public static Float128 Max(Float128 a, Float128 b)
         => Float128.IsNaN(a) ? b : Float128.IsNaN(b) ? a : a > b ? a : b;
+
+    /// <summary><c>@divTrunc(a, b)</c> of floats.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double DivTrunc(double a, double b) => System.Math.Truncate(a / b);
+
+    /// <summary><c>@divTrunc(a, b)</c> of <c>f32</c> floats.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float DivTrunc(float a, float b) => System.MathF.Truncate(a / b);
+
+    /// <summary><c>@divTrunc(a, b)</c> of <c>f128</c> floats.</summary>
+    public static Float128 DivTrunc(Float128 a, Float128 b) => Float128.Truncate(a / b);
+
+    /// <summary><c>@divFloor(a, b)</c> of floats.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double DivFloor(double a, double b) => System.Math.Floor(a / b);
+
+    /// <summary><c>@divFloor(a, b)</c> of <c>f32</c> floats.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static float DivFloor(float a, float b) => System.MathF.Floor(a / b);
+
+    /// <summary><c>@divFloor(a, b)</c> of <c>f128</c> floats.</summary>
+    public static Float128 DivFloor(Float128 a, Float128 b) => Float128.Floor(a / b);
 
     /// <summary><c>@divFloor(a, b)</c> — division rounding toward negative infinity (unlike C#'s <c>/</c>,
     /// toward zero). For non-negative operands the two coincide.</summary>

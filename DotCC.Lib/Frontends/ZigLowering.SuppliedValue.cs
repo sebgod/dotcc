@@ -111,7 +111,7 @@ internal sealed partial class ZigLowering
     private readonly HashSet<Symbol> _untypedTemps = new();
 
     /// <summary>Whether a value is an untyped number, <c>comptime_int</c> or <c>comptime_float</c>.</summary>
-    private bool IsUntypedNumber(Item item, CExpr value) => value is LitFloat || value is VarRef { Sym: var temp } && _untypedTemps.Contains(temp)
+    private bool IsUntypedNumber(Item item, CExpr value) => IsUntypedFloat(value) || value is VarRef { Sym: var temp } && _untypedTemps.Contains(temp)
         || IntegerTypeOf(value.Type) is not null && IsUntypedInteger(item, value);
 
     /// <summary>The next supplier of <paramref name="target"/>, lowered at the type that the value is wanted at.</summary>

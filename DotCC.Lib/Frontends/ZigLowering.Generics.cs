@@ -443,7 +443,8 @@ internal sealed partial class ZigLowering
         // `anytype` parameters bound to a pointer to a container TYPE (task #85): comptime type seeds, not runtime slots.
         var typePointerArgs = new HashSet<string>(System.StringComparer.Ordinal);
         // `comptime kvs_list: anytype` fed a tuple literal (std.StaticStringMap.initComptime, task #100): the tuple's comptime
-        // value keys the instance by digest and the body reads it as a comptime aggregate, not a runtime slot.
+        // value keys the instance by digest and the body reads it as a comptime aggregate, not a runtime slot. So does an
+        // untyped float given to any `anytype`.
         var comptimeTupleArgs = new Dictionary<string, (IrModule.ComptimeValue value, CType type)>(System.StringComparer.Ordinal);
         // `comptime` integer params taken as ordinary ones (task #171): see the ComptimeValue case.
         var interpretedParams = new HashSet<string>(System.StringComparer.Ordinal);
@@ -484,6 +485,10 @@ internal sealed partial class ZigLowering
                 case ParamKind.AnyType when argScope.TypePointerArg(argItems[i]) is { } pointedType:
                     typeSeeds.Add(new TypeSeed(g.Params[i].Name, pointedType.Unqualified));
                     typePointerArgs.Add(g.Params[i].Name);
+                    break;
+                case ParamKind.AnyType when argScope.ComptimeFloatAnytypeArg(Read(argItems[i])) is { } floatArg:
+                    comptimeTupleArgs[g.Params[i].Name] = (floatArg, CType.Double);
+                    anytypeSeeds.Add((g.Params[i].Name, CType.Double));
                     break;
                 case ParamKind.AnyType when g.Params[i].Comptime && argScope.ComptimeTupleArg(argItems[i]) is { } tupleArg:
                     comptimeTupleArgs[g.Params[i].Name] = tupleArg;
@@ -902,21 +907,14 @@ internal sealed partial class ZigLowering
     /// <c>anytype</c> parameter binds its value (<see cref="ComptimeIntAnytypeArg"/>).</summary>
     private HashSet<Symbol> _comptimeIntConsts => _shared.ComptimeIntConsts;
 
-    /// <summary>The comptime_int VALUE of an <c>anytype</c> argument (a literal, an untyped const, or a
-    /// comptime_int-typed expression) at full 128-bit width, or null for any other argument.
+    /// <summary>The comptime_int VALUE of an <c>anytype</c> argument (<see cref="IsUntypedItem"/>, or a comptime_int-typed
+    /// expression) at full 128-bit width, or null for any other argument.
     /// <paramref name="read"/> is the argument lowered ahead of the call.</summary>
     private System.Int128? ComptimeIntAnytypeArg(Item argItem, ReadArgument read)
     {
-        while (argItem.Content is Zig.Grouped g) { argItem = g.Arg1; }
         if (read.Value is not { } lowered) { return null; }
         while (lowered is Paren p) { lowered = p.Inner; }
-        var untypedConst = argItem.Content is Zig.Ident { Arg0: var constTok } && _symbols.Resolve(Tok(constTok)) is { } constSym
-                           && _comptimeIntConsts.Contains(constSym);
-        if (argItem.Content is not Zig.IntLit && !untypedConst && lowered.Type?.Unqualified is not CType.Prim { IsComptimeInt: true })
-        {
-            return null;
-        }
-        return ComptimeInt128(lowered);
+        return IsUntypedItem(argItem) || lowered.Type?.Unqualified is CType.Prim { IsComptimeInt: true } ? ComptimeInt128(lowered) : null;
     }
 
     /// <summary>Lower one queued instantiation body (drained after pass 2). Hands the pre-resolved
@@ -952,12 +950,18 @@ internal sealed partial class ZigLowering
         finally { _currentInstantiation = outerInstantiation; }
     }
 
-    /// <summary>Declare each comptime STRUCT seed in the innermost scope, as the aggregate the interpreter holds.</summary>
+    /// <summary>Declare each comptime STRUCT seed in the innermost scope, as the aggregate the interpreter holds, and each untyped
+    /// float as the literal it is.</summary>
     private void DeclareAggregateSeeds(IEnumerable<(string Name, IrModule.ComptimeValue Value, CType Type)> seeds)
     {
         foreach (var (name, value, type) in seeds)
         {
-            _ir.ComptimeGlobals[_symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = type })] = value;
+            var symbol = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = type });
+            _ir.ComptimeGlobals[symbol] = value;
+            if (value is IrModule.CtFloat { Value: var number })
+            {
+                _comptimeFloatConsts[symbol] = new LitFloat(number.ToString("R", System.Globalization.CultureInfo.InvariantCulture)) { Type = CType.Double };
+            }
         }
     }
 

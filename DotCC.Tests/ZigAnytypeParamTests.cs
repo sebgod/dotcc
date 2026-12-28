@@ -43,15 +43,16 @@ public sealed class ZigAnytypeParamTests
     [Fact]
     public void Distinct_inferred_types_get_distinct_instances()
     {
-        // add(@as(i32, 3), …) infers (i32, i32) and add(1.5, 2.5) infers (f64, f64): two specializations
+        // add(@as(i32, 3), …) infers (i32, i32) and add(@as(f64, 1.5), …) infers (f64, f64): two specializations
         // mangled by the INFERRED argument types, each a runtime slot (unlike a comptime TYPE arg). The
         // `@TypeOf(a)` return type resolves to the first param's inferred type. (A bare `3` is a
-        // `comptime_int`, which instantiates per value instead: see the comptime_int pin below.)
+        // `comptime_int` and a bare `1.5` a `comptime_float`, which instantiate per value instead: see the
+        // comptime_int pin below.)
         var cs = EmitZig("""
             fn add(a: anytype, b: anytype) @TypeOf(a) { return a + b; }
             pub fn main() u8 {
                 const i: i32 = add(@as(i32, 3), @as(i32, 4));
-                const f: f64 = add(1.5, 2.5);
+                const f: f64 = add(@as(f64, 1.5), @as(f64, 2.5));
                 return @intCast(i + @as(i32, @intFromFloat(f)));
             }
             """);

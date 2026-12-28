@@ -1337,16 +1337,7 @@ internal sealed partial class ZigLowering
         }
         // An operator over a SIMD vector is element-wise, a comparison a lane mask (T5).
         if (TryVectorBinary(op, left, right) is { } vectorOp) { return vectorOp; }
-        // An untyped float literal beside an `f128` operand is a comptime_float coerced to it, so it is the binary128
-        // nearest its spelling (`q > 0.1`), not the double nearest it (task #214).
-        if (left.Type.Unqualified is CType.Float128Type && RetypeFloatLiteralTree(right, CType.Float128, _comptimeFloatConsts) is { } quadRight)
-        {
-            right = quadRight;
-        }
-        else if (right.Type.Unqualified is CType.Float128Type && RetypeFloatLiteralTree(left, CType.Float128, _comptimeFloatConsts) is { } quadLeft)
-        {
-            left = quadLeft;
-        }
+        (left, right) = (BesideFloat(left, right), BesideFloat(right, left));
         // `1 << 52` (std.fmt.parse_float's `1 << (1 + fractional_bits)`, FloatInfo's `2 << 52`): an untyped literal is a
         // comptime_int, which is unbounded, but its C# `int` would shift by the count MOD 32 (`1 << 52` == `1 << 20`, a
         // silent wrong answer). It widens to the comptime_int carrier, unless the count is a constant below 31 (the result
