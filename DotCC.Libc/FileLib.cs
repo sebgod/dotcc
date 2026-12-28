@@ -60,42 +60,51 @@ public static unsafe partial class Libc
         public Stream? Stream;          // null for the console + socket kinds
         public Socket? Socket;          // socket kind only (BSD sockets, SocketLib)
         public StreamFileWriter? Writer; // lazy, file kind only
-        public StreamFileReader? Reader; // lazy, file kind only
         public bool IsTemporary;        // tmpfile(): the file goes when the stream does
         public bool Eof;
         public bool Err;
-        public int Pushback = -1;       // one byte pushed back by ungetc (-1 = none)
-        public int PendingWide = -1;    // one wchar_t pending for the wide reader
-                                        // (a stashed low surrogate, or an ungetwc
-                                        // pushback); -1 = none. See ReadWideFrom.
+        public int PendingLowSurrogate = -1; // the low half of a surrogate pair whose high half the wide
+                                        // reader has handed out, read before the pushback; -1 = none.
         public System.Text.Decoder? ConsoleOut; // console output kinds: assembles the
                                         // UTF-8 bytes written, a sequence split
                                         // across writes included. See ConsoleWrite.
         public byte[]? ConsoleIn;       // console input: the UTF-8 bytes of the last
         public int ConsoleInPos, ConsoleInLen; // char read, handed out one at a time.
         public int ConsoleCarry = -1;   // a char read past a lone high surrogate (-1 = none)
-        public byte[] Held = [];        // bytes a scan read too far and could not give back to
-        public int HeldPos;             // the backing (see UnreadBytes); read before it.
 
-        /// <summary>How many bytes a scan gave back that are still to be read again. The backing
-        /// stream stands this far past where the program does.</summary>
-        public int GivenBack => (Reader is { HasPushback: true } ? 1 : 0) + Held.Length - HeldPos;
+        private byte[] _pushed = [];    // what was pushed back, a stack: the next byte to read is last.
 
-        /// <summary>Forget the bytes a scan gave back, as a seek does.</summary>
-        public void DropGivenBack()
+        /// <summary>How many bytes are pushed back and still to be read. A file's stream stands this far
+        /// past where the program does.</summary>
+        public int PushedCount { get; private set; }
+
+        /// <summary>Push <paramref name="bytes"/> back, to be read in their order before anything pushed
+        /// earlier and before the backing. There is no limit, as with glibc; C promises one byte.</summary>
+        public void PushBack(ReadOnlySpan<byte> bytes)
         {
-            Reader?.ResetPushback();
-            Held = [];
-            HeldPos = 0;
+            if (PushedCount + bytes.Length > _pushed.Length)
+            {
+                Array.Resize(ref _pushed, Math.Max(PushedCount + bytes.Length, Math.Max(8, _pushed.Length * 2)));
+            }
+            for (int i = bytes.Length - 1; i >= 0; i--) { _pushed[PushedCount++] = bytes[i]; }
+        }
+
+        /// <summary>Take the next pushed byte. <see cref="PushedCount"/> must not be zero.</summary>
+        public byte TakePushed() => _pushed[--PushedCount];
+
+        /// <summary>Forget what was pushed back and the low half still to be handed out, as a seek
+        /// does.</summary>
+        public void DropPushback()
+        {
+            PushedCount = 0;
+            PendingLowSurrogate = -1;
         }
 
         /// <summary>Forget everything read ahead of the program or pushed back by it, for a slot that
         /// takes a new backing: none of it belongs to the new one.</summary>
         public void DropInput()
         {
-            DropGivenBack();
-            Pushback = -1;
-            PendingWide = -1;
+            DropPushback();
             ConsoleCarry = -1;
             ConsoleInPos = ConsoleInLen = 0;
         }
@@ -278,10 +287,8 @@ public static unsafe partial class Libc
 
     private static int ReadByteSlot(FileSlot s)
     {
-        // A byte pushed back by ungetc is returned before touching the stream
-        // (covers fgetc / getc / getchar / fgets — the common ungetc consumers).
-        if (s.Pushback >= 0) { int p = s.Pushback; s.Pushback = -1; return p; }
-        if (s.HeldPos < s.Held.Length) { return s.Held[s.HeldPos++]; }
+        // What ungetc, ungetwc or a scan pushed back comes first, whatever the backing is.
+        if (s.PushedCount > 0) { return s.TakePushed(); }
         // Socket-backed fd: one byte off the connection (fgetc on an fdopen'd socket).
         if (s.Kind == FileSlot.K.Socket) { return SocketReadByte(s); }
         int r;
@@ -291,7 +298,7 @@ public static unsafe partial class Libc
             // returns EOF there but sets the ERROR indicator (not the EOF one), so
             // file:read reports (nil, msg, errno) rather than a plain-EOF nil.
             if (!st.CanRead) { errno = EBADF; s.Err = true; return -1; }
-            r = (s.Reader ??= new StreamFileReader(st)).Read(); // holds what a scan put back
+            r = st.ReadByte();
         }
         else
         {
@@ -304,18 +311,24 @@ public static unsafe partial class Libc
     /// <summary>Read one <c>wchar_t</c> (a UTF-16 code unit) from <paramref name="f"/>,
     /// decoding dotcc's narrow encoding (UTF-8) off the byte reader — the wide
     /// counterpart of <see cref="ReadByteFrom"/>, byte-stream-consistent (it shares
-    /// the same underlying bytes and the <c>ungetc</c> pushback). A code point above
+    /// the same underlying bytes and pushback). A code point above
     /// U+FFFF yields a UTF-16 surrogate pair: the high half is returned now and the
     /// low half stashed in the slot for the next call. A malformed sequence yields
-    /// U+FFFD. Returns -1 (<c>WEOF</c>) at end of input. Also honors a wide pushback
-    /// set by <see cref="UngetWideTo"/>.</summary>
+    /// U+FFFD. Returns -1 (<c>WEOF</c>) at end of input.</summary>
     internal static int ReadWideFrom(FILE* f) => Slot(f) is { } s ? ReadWideSlot(s) : -1;
 
-    private static int ReadWideSlot(FileSlot s)
+    private static int ReadWideSlot(FileSlot s) => ReadWideSlot(s, stackalloc byte[4], out _);
+
+    /// <summary><see cref="ReadWideSlot(FileSlot)"/>, saying which bytes it read:
+    /// <paramref name="raw"/> (4 bytes or more) gets the first <paramref name="length"/> of them, none for
+    /// a low half that was waiting.</summary>
+    private static int ReadWideSlot(FileSlot s, Span<byte> raw, out int length)
     {
-        if (s.PendingWide >= 0) { int p = s.PendingWide; s.PendingWide = -1; return p; }
+        length = 0;
+        if (s.PendingLowSurrogate >= 0) { int p = s.PendingLowSurrogate; s.PendingLowSurrogate = -1; return p; }
         int b0 = ReadByteSlot(s);
         if (b0 < 0) { return -1; }
+        raw[length++] = (byte)b0;
         if (b0 < 0x80) { return b0; }
         int n, cp;
         if ((b0 & 0xE0) == 0xC0) { n = 1; cp = b0 & 0x1F; }
@@ -325,27 +338,56 @@ public static unsafe partial class Libc
         for (int i = 0; i < n; i++)
         {
             int b = ReadByteSlot(s);
-            if (b < 0 || (b & 0xC0) != 0x80) { return 0xFFFD; }   // truncated / invalid
+            if (b < 0) { return 0xFFFD; }             // truncated
+            raw[length++] = (byte)b;
+            if ((b & 0xC0) != 0x80) { return 0xFFFD; }   // invalid
             cp = (cp << 6) | (b & 0x3F);
         }
         if (cp > 0xFFFF)
         {
             cp -= 0x10000;
-            s.PendingWide = 0xDC00 + (cp & 0x3FF);    // low surrogate returned next call
-            return 0xD800 + (cp >> 10);               // high surrogate now
+            s.PendingLowSurrogate = 0xDC00 + (cp & 0x3FF);    // low surrogate returned next call
+            return 0xD800 + (cp >> 10);                       // high surrogate now
         }
         return cp;
     }
 
     /// <summary>Push one <c>wchar_t</c> back so the next <see cref="ReadWideFrom"/>
-    /// returns it (the wide <c>ungetc</c>). Only one is held; pushing <c>WEOF</c> or
-    /// when one is already pending fails. Clears the slot's EOF flag.</summary>
+    /// returns it (the wide <c>ungetc</c>): its UTF-8 bytes go onto the stream's pushback, so
+    /// <c>fgetc</c> sees them too. A surrogate half goes back to its pair where it can: a high half
+    /// pushed while its low half waits puts the pair's four bytes back, and a low half with nothing
+    /// waiting waits again. A half on its own takes its own three-byte form. Pushing <c>WEOF</c>
+    /// fails. Clears the slot's EOF flag.</summary>
     internal static int UngetWideTo(FILE* f, int c)
     {
-        if (c < 0 || Slot(f) is not { } s || s.PendingWide >= 0) { return -1; }
-        s.PendingWide = c & 0xFFFF;
+        if (c < 0 || Slot(f) is not { } s) { return -1; }
+        char unit = (char)c;
         s.Eof = false;
-        return c & 0xFFFF;
+        if (char.IsLowSurrogate(unit) && s.PendingLowSurrogate < 0)
+        {
+            s.PendingLowSurrogate = unit;
+            return unit;
+        }
+        Span<byte> utf8 = stackalloc byte[4];
+        int length;
+        if (char.IsHighSurrogate(unit) && s.PendingLowSurrogate >= 0)
+        {
+            length = new System.Text.Rune(unit, (char)s.PendingLowSurrogate).EncodeToUtf8(utf8);
+            s.PendingLowSurrogate = -1;
+        }
+        else if (System.Text.Rune.TryCreate(unit, out var rune))
+        {
+            length = rune.EncodeToUtf8(utf8);
+        }
+        else
+        {
+            utf8[0] = (byte)(0xE0 | (unit >> 12));
+            utf8[1] = (byte)(0x80 | ((unit >> 6) & 0x3F));
+            utf8[2] = (byte)(0x80 | (unit & 0x3F));
+            length = 3;
+        }
+        s.PushBack(utf8[..length]);
+        return unit;
     }
 
     // ---------------------------------------------------------------------
@@ -359,66 +401,22 @@ public static unsafe partial class Libc
     /// error indicators are set the same way. -1 at the end or on an error.</summary>
     internal static int ScanReadByte(FileSlot s) => ReadByteSlot(s);
 
-    /// <summary>Give back the bytes a scan read and did not use, so the next reader gets them. A file
-    /// takes one byte in its reader's lookahead, which <c>ftell</c> and <c>fseek</c> allow for, and
-    /// seeks back over more. A console or socket, which cannot seek, holds them in the slot.</summary>
-    internal static void UnreadBytes(FileSlot s, ReadOnlySpan<byte> bytes)
-    {
-        if (bytes.IsEmpty) { return; }
-        if (s is { Kind: FileSlot.K.File, Stream: { } st } && s.HeldPos >= s.Held.Length)
-        {
-            var reader = s.Reader ??= new StreamFileReader(st);
-            if (bytes.Length == 1 && !reader.HasPushback) { reader.Unread(bytes[0]); return; }
-            if (bytes.Length > 1 && st.CanSeek)
-            {
-                st.Position = FilePosition(s, st) - bytes.Length;
-                reader.ResetPushback();
-                return;
-            }
-        }
-        var rest = s.Held.AsSpan(s.HeldPos);
-        var held = new byte[bytes.Length + rest.Length];
-        bytes.CopyTo(held);
-        rest.CopyTo(held.AsSpan(bytes.Length));
-        s.Held = held;
-        s.HeldPos = 0;
-    }
+    /// <summary>Give back the bytes a scan read and did not use, so the next reader gets them. The
+    /// end-of-file indicator stays as the scan left it.</summary>
+    internal static void UnreadBytes(FileSlot s, ReadOnlySpan<byte> bytes) => s.PushBack(bytes);
 
     /// <summary>The next <c>wchar_t</c> for a wide scan, read as <c>fgetwc</c> reads it.
-    /// <paramref name="pending"/> says the unit was waiting in the slot, and <paramref name="mark"/> is the
-    /// file position its bytes start at (-1 where there is no going back to one).</summary>
-    internal static int ScanReadWide(FileSlot s, out long mark, out bool pending)
-    {
-        pending = s.PendingWide >= 0;
-        mark = !pending && s.Pushback < 0 && s.HeldPos >= s.Held.Length
-            && s is { Kind: FileSlot.K.File, Stream: { CanSeek: true } st }
-            ? FilePosition(s, st)
-            : -1;
-        return ReadWideSlot(s);
-    }
+    /// <paramref name="raw"/> (4 bytes) gets the <paramref name="length"/> bytes it came from, none for a
+    /// low half that was waiting.</summary>
+    internal static int ScanReadWide(FileSlot s, Span<byte> raw, out int length) => ReadWideSlot(s, raw, out length);
 
-    /// <summary>Give back the unit the last <see cref="ScanReadWide"/> returned. A file seeks back to where
-    /// its bytes start. Elsewhere its UTF-8 bytes are held, and a high surrogate takes the low one still
-    /// pending with it, so neither half is lost.</summary>
-    internal static void ScanUnreadWide(FileSlot s, int unit, long mark, bool pending)
+    /// <summary>Give back the unit the last <see cref="ScanReadWide"/> returned: exactly the bytes it read,
+    /// which takes back the low half a high one left waiting. A unit that read none waits again.</summary>
+    internal static void ScanUnreadWide(FileSlot s, int unit, ReadOnlySpan<byte> raw)
     {
-        if (pending) { s.PendingWide = unit; return; }
-        if (mark >= 0 && s.Stream is { } st)
-        {
-            st.Position = mark;
-            s.Reader?.ResetPushback();
-            s.PendingWide = -1;
-            return;
-        }
-        System.Text.Rune rune;
-        if (char.IsHighSurrogate((char)unit) && s.PendingWide >= 0 && char.IsLowSurrogate((char)s.PendingWide))
-        {
-            rune = new System.Text.Rune((char)unit, (char)s.PendingWide);
-            s.PendingWide = -1;
-        }
-        else if (!System.Text.Rune.TryCreate((char)unit, out rune)) { rune = System.Text.Rune.ReplacementChar; }
-        Span<byte> utf8 = stackalloc byte[4];
-        UnreadBytes(s, utf8[..rune.EncodeToUtf8(utf8)]);
+        if (raw.IsEmpty) { s.PendingLowSurrogate = unit; return; }
+        s.PendingLowSurrogate = -1;
+        UnreadBytes(s, raw);
     }
 
     // ---------------------------------------------------------------------
@@ -496,7 +494,6 @@ public static unsafe partial class Libc
         slot.Kind = FileSlot.K.File;
         slot.Stream = newStream;
         slot.Writer = null;
-        slot.Reader = null;
         slot.Eof = false;
         slot.Err = false;
         return stream;
@@ -622,16 +619,17 @@ public static unsafe partial class Libc
 
     /// <summary>Move a file slot, for <c>fseek</c> and <c>lseek</c>, and return the new position.
     /// <c>SEEK_CUR</c> counts from where the program stands (what <c>ftell</c> says), which is before
-    /// the bytes a scan gave back. Those are dropped, and the end-of-file indicator is cleared.</summary>
+    /// what was pushed back. A move that succeeds drops that and clears the end-of-file
+    /// indicator.</summary>
     private static long SeekSlot(FileSlot s, Stream st, long offset, int whence)
     {
         long pos = whence switch
         {
-            SEEK_CUR => st.Seek(offset - s.GivenBack, SeekOrigin.Current),
+            SEEK_CUR => st.Seek(offset - s.PushedCount, SeekOrigin.Current),
             SEEK_END => st.Seek(offset, SeekOrigin.End),
             _ => st.Seek(offset, SeekOrigin.Begin),
         };
-        s.DropGivenBack();
+        s.DropPushback();
         s.Eof = false;
         return pos;
     }
@@ -664,7 +662,6 @@ public static unsafe partial class Libc
             slot.Stream?.Dispose();
             slot.Stream = null;
             slot.Writer = null;
-            slot.Reader = null;
             // Mark the table entry reusable by a later fopen.
             lock (_filesLock)
             {
@@ -757,8 +754,9 @@ public static unsafe partial class Libc
         return FilePosition(slot, st);
     }
 
-    /// <summary>Where a file stream stands for the program: before the bytes a scan gave back.</summary>
-    private static long FilePosition(FileSlot slot, Stream st) => st.Position - slot.GivenBack;
+    /// <summary>Where a file stream stands for the program: before what was pushed back. Negative after an
+    /// <c>ungetc</c> at the start of the file, where C leaves the position indeterminate.</summary>
+    private static long FilePosition(FileSlot slot, Stream st) => st.Position - slot.PushedCount;
 
     /// <summary><c>rewind(stream)</c> ≡ <c>fseek(stream, 0, SEEK_SET)</c> and
     /// clears the error indicator.</summary>
@@ -785,19 +783,19 @@ public static unsafe partial class Libc
     /// <summary>
     /// <c>ungetc(c, stream)</c> — push one byte back so the next read on
     /// <paramref name="stream"/> returns it (Lua's number/look-ahead lexing in
-    /// liolib leans on this). C guarantees a single character of pushback, so a
-    /// second <c>ungetc</c> with no intervening read fails — as does pushing
-    /// <c>EOF</c>. Clears the EOF indicator on success. Returns the pushed byte,
-    /// or <c>EOF</c> on failure. The byte is honored by <see cref="ReadByteFrom"/>
-    /// (fgetc / getc / getchar / fgets).
+    /// liolib leans on this). Any number of bytes may be pushed, read last one
+    /// first, as with glibc (C promises one). Pushing <c>EOF</c> fails. Clears the
+    /// EOF indicator on success. Returns the pushed byte, or <c>EOF</c> on failure.
+    /// Every reader sees it; <c>fseek</c> drops it and <c>ftell</c> counts it.
     /// </summary>
     public static int ungetc(int c, FILE* stream)
     {
         var slot = Slot(stream);
-        if (slot == null || c == -1 || slot.Pushback >= 0) { return -1; }
-        slot.Pushback = c & 0xFF;
+        if (slot == null || c == -1) { return -1; }
+        byte b = (byte)c;
+        slot.PushBack(new ReadOnlySpan<byte>(in b));
         slot.Eof = false;
-        return c & 0xFF;
+        return b;
     }
 
     /// <summary>
@@ -1025,7 +1023,7 @@ public static unsafe partial class Libc
     }
 
     // ---------------------------------------------------------------------
-    // File-backed writer and reader adapters
+    // File-backed writer adapter and the synthetic /dev/full
     // ---------------------------------------------------------------------
 
     /// <summary>
@@ -1081,30 +1079,5 @@ public static unsafe partial class Libc
         public override long Seek(long offset, SeekOrigin origin) => 0;
         public override void SetLength(long value) { }
         protected override void Dispose(bool disposing) { /* never flushes / throws */ }
-    }
-
-    /// <summary>
-    /// Byte-at-a-time reader over a <see cref="Stream"/> with a one-byte lookahead, which holds the byte a
-    /// scan read too far. It hands out bytes and never decodes UTF-8, which would desync the position
-    /// <c>ftell</c> reports.
-    /// </summary>
-    internal sealed class StreamFileReader
-    {
-        private readonly Stream _s;
-        private int _pushed = -1;
-        public StreamFileReader(Stream s) { _s = s; }
-
-        public bool HasPushback => _pushed >= 0;
-        public void ResetPushback() => _pushed = -1;
-
-        /// <summary>Make <paramref name="b"/> the next byte read. The lookahead must be free.</summary>
-        public void Unread(byte b) => _pushed = b;
-
-        /// <summary>The next byte, or -1 at the end. A write-only stream reads as ended, not as a fault.</summary>
-        public int Read()
-        {
-            if (_pushed >= 0) { int r = _pushed; _pushed = -1; return r; }
-            return _s.CanRead ? _s.ReadByte() : -1;
-        }
     }
 }

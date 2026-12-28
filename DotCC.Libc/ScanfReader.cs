@@ -151,8 +151,8 @@ public unsafe ref struct ScanfReader
         private readonly Libc.FileSlot? _slot;   // the stream's, null when it is not open
         private fixed int _ahead[4];   // units read from the stream and not yet used, -1 for its end
         private int _held;
-        private long _mark;   // where a wide unit's bytes start, see Libc.ScanReadWide
-        private bool _pending;
+        private fixed byte _raw[4];   // the bytes a wide unit came from, see Libc.ScanReadWide
+        private int _rawLength;
 
         /// <summary>The units read so far (<c>%n</c>).</summary>
         public int Count;
@@ -206,11 +206,17 @@ public unsafe ref struct ScanfReader
             {
                 if (_held > 0 && _ahead[_held - 1] < 0) { return -1; }
                 int u = _slot is not { } s ? -1
-                    : Wide ? Libc.ScanReadWide(s, out _mark, out _pending)
+                    : Wide ? ReadWide(s)
                     : Libc.ScanReadByte(s);
                 _ahead[_held++] = u;
             }
             return _ahead[ahead];
+        }
+
+        /// <summary>The next unit of a wide stream, keeping the bytes it came from.</summary>
+        private int ReadWide(Libc.FileSlot s)
+        {
+            fixed (byte* raw = _raw) { return Libc.ScanReadWide(s, new Span<byte>(raw, 4), out _rawLength); }
         }
 
         /// <summary>Use up the unit <see cref="Peek"/> returned.</summary>
@@ -232,7 +238,10 @@ public unsafe ref struct ScanfReader
             if (_slot is not { } s) { return; }
             if (Wide)
             {
-                if (_held > 0 && _ahead[0] >= 0) { Libc.ScanUnreadWide(s, _ahead[0], _mark, _pending); }
+                if (_held > 0 && _ahead[0] >= 0)
+                {
+                    fixed (byte* raw = _raw) { Libc.ScanUnreadWide(s, _ahead[0], new ReadOnlySpan<byte>(raw, _rawLength)); }
+                }
             }
             else
             {

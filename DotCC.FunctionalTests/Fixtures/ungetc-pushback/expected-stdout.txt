@@ -1,0 +1,20 @@
+1
+72
+after the scan 2
+ftell 1
+then 2
+at the end -1
+cba2
+ftell 1
+[Q ]
+fread 3 [x12]
+fgets [y 34]
+eof -1
+feof 1
+feof 0
+k feof 0
+-1 feof 1
+ungetc EOF -1 feof 1
+0 0
+233 233
+1
