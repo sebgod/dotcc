@@ -389,7 +389,10 @@ public static unsafe partial class Libc
     /// On Windows ".." is first removed from the text of <paramref name="path"/>
     /// (<see cref="Path.GetFullPath(string)"/>), because Windows does so before it opens a
     /// file: "link\.." names the directory holding the link, the one <c>open</c> and
-    /// <c>fopen</c> reach. A ".." inside a link's target applies after links either way.</para></summary>
+    /// <c>fopen</c> reach. A link's target is collapsed the same way, against the directory the
+    /// link is in, before it is followed. A link or junction to a volume name
+    /// (<c>Volume{GUID}</c>, a volume mounted in a folder) is kept by name, as POSIX keeps a
+    /// mount point.</para></summary>
     public static byte* realpath(byte* path, byte* resolved)
     {
         if (path == null) { errno = EINVAL; return null; }
@@ -446,14 +449,12 @@ public static unsafe partial class Libc
             var next = done.EndsWith(separator) ? done + name : done + separator + name;
             var (failed, isDirectory, target) = lookup(next);
             if (failed != 0) { error = failed; return null; }
-            if (target != null)
+            if (target != null && !(windows && IsVolumeNameTarget(target)))
             {
                 if (++links > MaxLinksFollowed) { error = ELOOP; return null; }
-                // "\x" on Windows is rooted on the drive of the link that names it.
-                if (windows && Path.IsPathRooted(target) && !Path.IsPathFullyQualified(target))
-                {
-                    target = Path.GetFullPath(target, done);
-                }
+                // Windows applies a target's ".." to the text, from the link's directory, before
+                // it follows any link the text names. This also puts "\x" on that link's drive.
+                if (windows) { target = Path.GetFullPath(target, done); }
                 Enter(target);   // a relative target goes on from the link's own directory
                 continue;
             }
@@ -476,6 +477,21 @@ public static unsafe partial class Libc
             var names = text[anchor.Length..].Split(windows ? new[] { '\\', '/' } : new[] { '/' });
             for (var i = names.Length - 1; i >= 0; i--) { todo.Push(names[i]); }
         }
+    }
+
+    /// <summary>Whether a Windows link target names a volume by its GUID
+    /// (<c>Volume{GUID}\...</c>, with or without <c>\\?\</c> or <c>\??\</c> in front).
+    /// <see cref="FileSystemInfo.LinkTarget"/> drops the prefix of a junction, and what is left
+    /// is not a relative path.</summary>
+    internal static bool IsVolumeNameTarget(string target)
+    {
+        var name = target.AsSpan();
+        if (name.StartsWith(@"\\?\") || name.StartsWith(@"\??\")) { name = name[4..]; }
+        const string prefix = "Volume";
+        var end = name.IndexOf('\\');
+        if (end >= 0) { name = name[..end]; }
+        return name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            && Guid.TryParseExact(name[prefix.Length..], "B", out _);
     }
 
     /// <summary>What one name on the host is, for <see cref="ResolveLinks"/>. The name is a
