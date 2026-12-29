@@ -117,7 +117,7 @@ internal sealed partial class ZigLowering
             // (a clean bool) and emit the ERROR branch as the C# `if`, success as `else` — so no `!`
             // is needed. NOTE: this is a value inspection (`.IsErr`), NOT `try`, so it never throws a
             // ZigErrorReturn — the error is handled HERE and does not propagate to the function's
-            // boundary catch. The captured error binds as `CType.ErrorSet` (rendered `ushort`, the
+            // boundary catch. The captured error binds as a `CType.ErrorSetType` of the union's set (rendered `ushort`, the
             // flat global code), so `e == error.Foo` compares codes (Milestone N) — what un-erased
             // the part-3 cut: a USED named `|e|` is now valid in both compilers.
             var errStmts = new List<CStmt>();
@@ -125,8 +125,9 @@ internal sealed partial class ZigLowering
             {
                 if (errCapName is not null && errCapName != "_")
                 {
-                    var errSym = DeclareCapture(errCapName, CType.ErrorSet);
-                    errStmts.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(condRef, "Code", false) { Type = CType.ErrorSet }) }));
+                    var errorType = ErrorOf(eu);
+                    var errSym = DeclareCapture(errCapName, errorType);
+                    errStmts.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(condRef, "Code", false) { Type = errorType }) }));
                 }
                 if (elseItem is not null) { errStmts.Add(LowerStmt(elseItem)); }
             }
@@ -394,8 +395,9 @@ internal sealed partial class ZigLowering
         using var elseScope = EnterSymbolScope();
         if (errCapName is not null && errCapName != "_")
         {
-            var errSym = _symbols.Declare(new Symbol { Name = errCapName, Kind = SymKind.Var, Type = CType.ErrorSet });
-            elseStmts.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(condRef, "Code", false) { Type = CType.ErrorSet }) }));
+            var errorType = ct is CType.ErrorUnion failed ? ErrorOf(failed) : CType.ErrorSet;
+            var errSym = _symbols.Declare(new Symbol { Name = errCapName, Kind = SymKind.Var, Type = errorType });
+            elseStmts.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(condRef, "Code", false) { Type = errorType }) }));
         }
         var elseVal = LowerCaptureBranch(elseItem, sink, elseStmts);
         elseScope.Dispose();

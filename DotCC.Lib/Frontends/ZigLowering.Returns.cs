@@ -54,16 +54,20 @@ internal sealed partial class ZigLowering
         {
             // `return error.X;` or the set-qualified `return E.X;` (Milestone X, part 2) — both an
             // error return (the same flat code). Part 3: validate `E.X` membership, then reject an
-            // error outside the function's DECLARED set (a good compiler rejects illegal programs).
+            // error outside the set of the function's return type (a good compiler rejects illegal programs).
             string? errName = null;
             if (IsErrorLit(valueItem, out var bareName)) { errName = bareName; }
-            else if (TryErrorSetMember(valueItem, out var qSet, out var qName)) { ValidateSetMember(qSet, qName); errName = qName; }
+            else if (TryErrorSetMember(valueItem, out var qSet, out var spelled, out var qName))
+            {
+                ValidateSetMember(qSet, spelled, qName);
+                // `E.X` has the type E, so the whole of E has to fit the function's set, not only X.
+                if (!qSet.GoesInto(eu.Set)) { throw new CompileException(Expected(eu, ZigSetName(qSet))); }
+                errName = qName;
+            }
             if (errName is not null)
             {
-                CheckReturnedErrorInSet(errName);
-                var code = ErrorCode(errName);
-                var codeLit = new LitInt(code.ToString(CultureInfo.InvariantCulture), code) { Type = CType.ErrorSet };
-                return ReturnErrorUnion(new ErrUnionErr(codeLit) { Type = eu }, eu);
+                CheckReturnedErrorInSet(errName, eu);
+                return ReturnErrorUnion(new ErrUnionErr(LowerErrorLit(errName)) { Type = eu }, eu);
             }
             // Every other value takes the union as its result type (GH #433), as at any other error-union place: an
             // error value is the failure, a plain one the success, a union passes, arm by arm.
@@ -148,7 +152,7 @@ internal sealed partial class ZigLowering
     /// (<see cref="CatchesInPlace"/>);</item>
     /// <item>otherwise the union is bound to a single-eval <c>__cE</c> temp, and the ternary <c>__cE.IsErr ? b : __cE.Value</c>
     /// runs <c>b</c> only on error;</item>
-    /// <item>a capture <c>catch |e| b</c> binds <c>e</c> to the flat error code (<see cref="CType.ErrorSet"/>) after that temp,
+    /// <item>a capture <c>catch |e| b</c> binds <c>e</c> to the flat error code (<see cref="CType.ErrorSetType"/>) after that temp,
     /// then the same ternary with <c>e</c> in scope for <c>b</c>.</item>
     /// </list>
     /// The left operand must be an error union.</summary>
@@ -186,8 +190,9 @@ internal sealed partial class ZigLowering
             union = HoistCatchUnion(union, pre);
             if (capName != "_")
             {
-                var errSym = DeclareCapture(capName, CType.ErrorSet);
-                pre.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(union, "Code", false) { Type = CType.ErrorSet }) }));
+                var errorType = ErrorOf(eu);
+                var errSym = DeclareCapture(capName, errorType);
+                pre.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(union, "Code", false) { Type = errorType }) }));
             }
         }
         // The fallback runs only on error, so what it hoists stays with it (task #203).
@@ -346,7 +351,7 @@ internal sealed partial class ZigLowering
         Zig.FbContinueLabel c => LowerLabeledLoopJump(Tok(c.Arg2), isContinue: true),
         Zig.FbContinueLabelValue c => LowerSwitchContinue(Tok(c.Arg2), c.Arg3),
         Zig.FbBlock b        => LowerStmt(b.Arg0),
-        Zig.SwitchExprEmpty  => new ExprStmt(UnreachableCall()),   // `catch |err| switch (err) {}`: an empty error set
+        Zig.SwitchExprEmpty empty => new ExprStmt(LowerEmptySwitch(empty)),   // `catch |err| switch (err) {}`: an empty error set
         Zig.IfElseExpr { Arg4: null, Arg7: null } j when IsNoreturnArm(j.Arg5) && IsNoreturnArm(j.Arg8) => LowerIfExits(j.Arg2, () => LowerExitArm(j.Arg5), () => LowerExitArm(j.Arg8)),
         _ => throw new IrUnsupportedException("internal: fallback arm " + (arm.Content?.GetType().Name ?? "null")),
     };
@@ -482,8 +487,9 @@ internal sealed partial class ZigLowering
             var onFail = new List<CStmt>();
             if (capture is { } cap && cap != "_")
             {
-                var errSym = DeclareCapture(cap, CType.ErrorSet);
-                onFail.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(lhsRef, "Code", false) { Type = CType.ErrorSet }) }));
+                var errorType = ct is CType.ErrorUnion failed ? ErrorOf(failed) : CType.ErrorSet;
+                var errSym = DeclareCapture(cap, errorType);
+                onFail.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(lhsRef, "Code", false) { Type = errorType }) }));
             }
             if (switchResult is { } result)
             {

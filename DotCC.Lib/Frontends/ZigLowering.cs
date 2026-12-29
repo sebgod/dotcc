@@ -393,6 +393,8 @@ internal sealed partial class ZigLowering
     {
         RaiseIfPoisoned(name);   // a container whose lazy registration failed raises at this reference
         if (_containerTypes.TryGetValue(name, out var t)) { return t; }
+        // An error set the module declares (`pub const Error = A || error{X};`), named from another module.
+        if (_errorSets.TryGetValue(name, out var errorSet)) { return new CType.ErrorSetType { Set = MembersOf(errorSet) }; }
         // A top-level type ALIAS (`pub const ArgSetType = u32;` in fmt.zig), recorded in pass 0.
         if (_typeAliases.TryGetValue(name, out var alias)) { return alias; }
         if (TryDeferredTypeAlias(name, out var deferred)) { return deferred; }
@@ -446,8 +448,8 @@ internal sealed partial class ZigLowering
 
     /// <summary>The flat global error set: each distinct <c>error.Foo</c> name → a stable
     /// non-zero code (0 is the success sentinel). Shared across the units of one build (the
-    /// caller passes one dictionary) so a given error name gets one code program-wide — V1
-    /// erases the error SET, so a single space suffices. See <see cref="ErrorCode"/>.</summary>
+    /// caller passes one dictionary) so a given error name gets one code program-wide — the
+    /// sets live on the types (CType.ErrorMembers), so a single space suffices. See <see cref="ErrorCode"/>.</summary>
     private readonly Dictionary<string, int> _errorCodes;
 
     /// <summary>The return type of the function whose body is currently being lowered (null
@@ -1361,26 +1363,15 @@ internal sealed partial class ZigLowering
     /// <c>&amp;fba</c> context and a value use can materialize <c>ZigAlloc.FbaAllocator(&amp;fba)</c>.</summary>
     private readonly ZigNameFacts<Symbol> _fbaAllocatorSites;
 
-    /// <summary>Each name bound to an error set (<c>const E = error{A, B};</c>, Milestone N, part 5) and its members, or
-    /// null for a merge (<c>A || B</c>), whose members dotcc does not collect. The runtime code is flat, so a set has no
-    /// value and no declaration of its own; the members are what lets dotcc REJECT an <c>E.member</c> that is not one, and
-    /// a <c>return</c> of an error outside a function's declared set (Milestone X, part 3).</summary>
+    /// <summary>Each name bound to an error set (<c>const E = error{A, B};</c>, <c>const E = A || B;</c> or an alias of
+    /// one). The runtime code is flat, so a set has no value and no declaration of its own; its members ride on the types
+    /// that name it (<see cref="CType.ErrorMembers"/>), and are what lets dotcc REJECT an <c>E.member</c> that is not one,
+    /// and a <c>return</c> of an error outside a function's set.</summary>
     private readonly ZigNameFacts<ErrorSetInfo> _errorSets;
 
-    /// <summary>What dotcc knows about a declared error set: its members, or null when any may be in it.</summary>
-    private sealed record ErrorSetInfo(HashSet<string>? Members);
-
-    /// <summary>An error-union function's RAW return-type AST, recorded in <see cref="DeclareFn"/>
-    /// (pass 1) and resolved to its declared set LAZILY in <see cref="LowerFnBody"/> (pass 2) for the
-    /// foreign-error return check (Milestone X, part 3). Deferred because the <c>const E = error{…}</c>
-    /// set declarations are processed in pass 1.5 (after pass 1's <c>DeclareFn</c>), so the member
-    /// table isn't ready when a signature is declared — but it always is by the time a body is lowered.</summary>
-    private readonly Dictionary<Symbol, (Item retType, bool errUnion)> _fnErrorReturnTypes = new();
-
-    /// <summary>The active function's declared error set (<see cref="_fnErrorSets"/> entry), or null
-    /// when unconstrained — set per body in <see cref="LowerFnBody"/>, mirroring <see cref="_currentFnRet"/>.
-    /// A <c>return error.X</c> / <c>return E.X</c> whose name is outside this set is rejected.</summary>
-    private (string? name, HashSet<string> members)? _currentFnErrorSet;
+    /// <summary>A declared error set: the expression that says which errors it holds, resolved where it is asked for, and
+    /// the container it is written in.</summary>
+    private sealed record ErrorSetInfo(Item Expr, string? Container);
 
     /// <summary>The provable kind of an allocator operand. <c>CHeap</c> = the statically-known
     /// <c>page_allocator</c>/<c>c_allocator</c> default (→ direct <c>Libc.malloc</c>/<c>free</c>);
@@ -2096,6 +2087,7 @@ internal sealed partial class ZigLowering
         if (declared is null && !isLiteralArray && IsStringLiteralValue(init)) { _stringLiteralSyms.Add(sym); }
         if (declared is null && folded is not null && IsUntypedItem(rhsItem)) { _comptimeIntConsts.Add(sym); }
         NoteComptimeFloatConst(sym, isConst, declared, init);
+        NoteErrorConst(sym, isConst, init);
         // Every thread starts at the initial value: a non-zero one is set per thread.
         _ir.Globals.Add(new GlobalVar(sym, init) { PerThreadInit = threadLocal && !_ir.IsZeroInitializer(init) });
         // A top-level CONST aggregate (`const cpu: std.Target.Cpu = .{…}`) or enum is comptime-known, so a comptime

@@ -550,6 +550,7 @@ internal sealed partial class ZigLowering
         });
         if (declared is null && IsStringLiteralValue(init)) { _stringLiteralSyms.Add(sym2); }
         NoteComptimeFloatConst(sym2, isConst, declared, init);
+        NoteErrorConst(sym2, isConst, init);
         if (isConst && declared is null && init is LitStr && AsByteString(TryEvalComptime(initExpr, ComptimeTier.Lowering)) is { } constText) { _constStringLocals[sym2] = constText; }
         // `const value = 42;` is a comptime_int in zig (the lowered local is an `int` carrier): an `anytype` it is
         // passed to binds it as a comptime value (ComptimeIntAnytypeArg).
@@ -725,7 +726,7 @@ internal sealed partial class ZigLowering
     /// type, inserting a <see cref="Cast"/> only when the types differ (a no-op when they match, or are both zig's
     /// <c>void</c>).</summary>
     private static CExpr CoerceRead(CExpr read, CType to)
-        => read.Type.Unqualified.Equals(to.Unqualified) || IsVoidValueType(read.Type) && IsVoidValueType(to) ? read : new Cast(to, read) { Type = to };
+        => read.Type.Unqualified.WithoutErrorSets().Equals(to.Unqualified.WithoutErrorSets()) || IsVoidValueType(read.Type) && IsVoidValueType(to) ? read : new Cast(to, read) { Type = to };
     /// <summary>True when <paramref name="rhsItem"/> is a positional tuple literal (<c>.{e0, e1, …}</c>),
     /// yielding its element expressions in <paramref name="elemItems"/>. A named <c>.{.f = v}</c> (a
     /// struct literal) or the empty <c>.{}</c> is not a positional tuple literal → false (the snapshot

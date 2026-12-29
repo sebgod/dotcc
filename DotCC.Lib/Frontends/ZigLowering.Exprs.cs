@@ -473,6 +473,18 @@ internal sealed partial class ZigLowering
         return new ZigTry(inner) { Type = eu.Payload };
     }
 
+    /// <summary>A <c>try</c> that the program has written (<see cref="LowerTry"/>). The error it propagates leaves the
+    /// function, so zig asks that the function's set holds each one. An inferred set and a test block's take all.</summary>
+    private CExpr LowerWrittenTry(CExpr inner)
+    {
+        var tried = LowerTry(inner);
+        if (_currentFnRet is CType.ErrorUnion place && inner.Type.Unqualified is CType.ErrorUnion { Set: var set } && !set.GoesInto(place.Set))
+        {
+            throw new CompileException(Expected(place, ZigSetName(set)));
+        }
+        return tried;
+    }
+
     private CExpr LowerCallInner(Item calleeItem, Item? argListItem)
         => LowerCallItems(calleeItem, argListItem is null ? new List<Item>() : Flatten(argListItem));
 

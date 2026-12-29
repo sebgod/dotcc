@@ -116,29 +116,19 @@ internal sealed partial class ZigLowering
             fbaSym.AddressTaken = true;
             return true;
         }
-        // `const E = error{A, B};` — an explicit error-set declaration (Milestone N, part 5). dotcc
-        // erases the set into the flat global code space, so register the member names (assigning
-        // each a stable code, in declaration order) and emit NO decl; `E` is then used only as the
-        // (erased) set in an `E!T` return type, where LowerType ignores the set name anyway. An empty
-        // `error{}` (the never-erroring set) has no members to register.
-        if (rhs.Content is Zig.ErrorSet es)
+        // `const E = error{A, B};`, `const E = A || B;` and an alias of either: an error-set declaration. Its members are
+        // worked out where they are asked for (ResolveErrorSet), since an operand may be declared later in the file, so the
+        // binding only keeps the expression. It emits NO decl: the runtime has one flat code space, in which the members of
+        // a literal get their codes here, in declaration order.
+        if (IsErrorSetExpr(rhs, 0))
         {
-            var members = new HashSet<string>(System.StringComparer.Ordinal);
-            foreach (var member in WalkErrSetMembers(es.Arg2)) { ErrorCode(member); members.Add(member); }
-            _errorSets.Bind(name, new ErrorSetInfo(members));   // the members for the membership checks (Milestone X, part 3)
-            return true;
-        }
-        // `const E = A || B || …;` — an error-set MERGE (road-to-zig-std). Zig's `||` unions error sets;
-        // dotcc erases the set into the flat global code space, so a merge is just another (erased) set.
-        // Register E as a known set name so `E!T` / an `IsTypeName(E)` check resolve, but leave it
-        // UNCONSTRAINED (no member list) — the union's full membership spans operands that
-        // may live in other, not-yet-resolved modules (`Io.Cancelable`), so `TryDeclaredErrorSet` treats
-        // it as `anyerror`-like and enforces no membership (matching the erased model). Emit no decl.
-        // Member `error{…}` literal operands still get their codes assigned (via LowerErrorLit paths on
-        // use); here we only need the erased type name.
-        if (rhs.Content is Zig.ErrSetMerge)
-        {
-            _errorSets.Bind(name, new ErrorSetInfo(null));
+            var bare = rhs;
+            while (bare.Content is Zig.Grouped g) { bare = g.Arg1; }
+            if (bare.Content is Zig.ErrorSet es)
+            {
+                foreach (var member in WalkErrSetMembers(es.Arg2)) { ErrorCode(member); }
+            }
+            _errorSets.Bind(name, new ErrorSetInfo(rhs, _currentContainer));
             return true;
         }
         // A type-as-value alias (wall-plan W1): `const T = i32;` / `const P = *T;` / `const List =
@@ -458,8 +448,8 @@ internal sealed partial class ZigLowering
         }
     }
 
-    /// <summary>True for a type-FORMER node (<c>*T</c>, <c>?T</c>, <c>[]T</c>, <c>[N]T</c>, <c>E!T</c>, a fn or
-    /// tuple type, and their aligned / sentinel forms): a spelling that can only be a type, so a caller
+    /// <summary>True for a type-FORMER node (<c>*T</c>, <c>?T</c>, <c>[]T</c>, <c>[N]T</c>, <c>E!T</c>, <c>error{…}</c>,
+    /// <c>A || B</c>, a fn or tuple type, and their aligned / sentinel forms): a spelling that can only be a type, so a caller
     /// may classify it as one before lowering anything.</summary>
     private static bool IsTypeFormer(Item item) => item.Content
         is Zig.TyPointer or Zig.TyPtrConst or Zig.TyPointerPointer or Zig.TyPointerPointerConst or Zig.TyCPtr or Zig.TyCPtrConst
@@ -470,7 +460,7 @@ internal sealed partial class ZigLowering
         or Zig.TySentSliceExpr or Zig.TySentSliceConstExpr or Zig.TySentSliceAlignExpr
         or Zig.TySentSliceConstAlignExpr or Zig.TySentPtrExpr or Zig.TySentPtrConstExpr
         or Zig.TyArray or Zig.TySentArray or Zig.ErrUnion or Zig.TyTuple or Zig.TyIf
-        or Zig.TyFn;
+        or Zig.TyFn or Zig.ErrorSet or Zig.ErrSetMerge;
 
     /// <summary>True when a struct MEMBER <c>const</c>'s RHS is a TYPE: a type former, a call to a
     /// type-returning generic, a type name, or an <c>if</c> whose then-arm is one of those
@@ -701,10 +691,11 @@ internal sealed partial class ZigLowering
         Zig.TyIf ti => TryFoldComptimeCondition(ti.Arg2) is { } takenArm
             ? LowerType(takenArm ? ti.Arg4 : ti.Arg6)
             : throw new IrUnsupportedException("zig type: an `if` in a type position needs a condition known at compile time"),
-        // `E!T` error-union type → CType.ErrorUnion(T). V1 erases the error SET (Arg0, the
-        // Suffix naming the set), so `anyerror!T` and a named `E!T` lower identically — the
-        // payload is what the backend renders (`ErrUnion<T>`). See [[CType.ErrorUnion]].
-        Zig.ErrUnion eu => new CType.ErrorUnion(LowerType(eu.Arg2)),
+        // `E!T` error-union type → CType.ErrorUnion(T) with the set of `E` (Arg0). The backend renders the payload alone
+        // (`ErrUnion<T>`). See [[CType.ErrorUnion]].
+        Zig.ErrUnion eu => new CType.ErrorUnion(LowerType(eu.Arg2)) { Set = ErrorSetOf(eu.Arg0) },
+        // `error{A, B}` and `A || B` as types of their own.
+        Zig.ErrorSet or Zig.ErrSetMerge => new CType.ErrorSetType { Set = ErrorSetOf(type) },
         // `[]T` / `[]const T` slice → CType.Slice (the runtime Slice<T> / ConstSlice<T> fat
         // pointer). `[]const T` carries the `const` on the element, so the backend renders it
         // as `ConstSlice<T>` — element-only const, like the pointer forms above. See
@@ -1126,11 +1117,10 @@ internal sealed partial class ZigLowering
         if (TryResolveModuleTypeAlias(name, out var fileType)) { return fileType; }
         if (TryDeferredTypeAlias(name, out var deferredAlias)) { return deferredAlias; }
         // An error-set name used as a plain VALUE type — `fn f(e: E)`, `var x: E`, a non-`!T`
-        // error return `fn g() E` — or the open `anyerror`. Lowers to the flat erased error code
-        // (`CType.ErrorSet`, rendered `ushort`): the error VALUE itself, NOT an `E!T` error union
-        // (handled separately as `Zig.ErrUnion`). Set membership stays erased at runtime; the
-        // declared-set table only drives the compile-time rejection in part 3a. (Milestone X, part 3b.)
-        if (name == "anyerror" || _errorSets.ContainsKey(name)) { return CType.ErrorSet; }
+        // error return `fn g() E` — or the open `anyerror`. Rendered as the flat error code (`ushort`): the error VALUE
+        // itself, NOT an `E!T` error union (handled separately as `Zig.ErrUnion`). The members ride on the type.
+        if (name == "anyerror") { return new CType.ErrorSetType { Set = CType.ErrorMembers.Any }; }
+        if (_errorSets.TryGetValue(name, out var errorSet)) { return new CType.ErrorSetType { Set = MembersOf(errorSet) }; }
         if (TryLowerPrim(name, out var prim)) { return prim; }
         RaiseIfSkippedDecl(name);   // a type this module declares, whose declaration did not parse
         return LowerPrim(name);

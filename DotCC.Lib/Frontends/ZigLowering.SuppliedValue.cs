@@ -92,7 +92,10 @@ internal sealed partial class ZigLowering
         {
             var payload = PeerOfSuppliers(suppliers.Where(s => !IsError(s))
                 .Select(s => s.Type?.Unqualified is CType.ErrorUnion union ? s with { Type = union.Payload } : s).ToList());
-            return new(new CType.ErrorUnion(payload.Type ?? NullType), payload.Untyped);
+            // The union can fail with what each error among the values is, and with what each union among them can.
+            var errors = suppliers.Select(s => s.Type?.Unqualified switch { CType.ErrorSetType e => e.Set, CType.ErrorUnion u => u.Set, _ => null })
+                .OfType<CType.ErrorMembers>().Aggregate((a, b) => a.Union(b));
+            return new(new CType.ErrorUnion(payload.Type ?? NullType) { Set = errors }, payload.Untyped);
         }
         if (suppliers.Any(s => s.Type is null || s.Type.Unqualified is CType.Optional))
         {
@@ -378,7 +381,7 @@ internal sealed partial class ZigLowering
     /// <summary>A tuple with each of its elements at the type it has in <paramref name="type"/>.</summary>
     private CExpr TupleAt(CExpr value, CType.Tuple type)
     {
-        if (IsUnreachableCallExpr(value) || value.Type.Unqualified is not CType.Tuple own || own.Equals(type)) { return value; }
+        if (IsUnreachableCallExpr(value) || value.Type.Unqualified is not CType.Tuple own || own.WithoutErrorSets().Equals(type.WithoutErrorSets())) { return value; }
         switch (value)
         {
             case Paren p: return TupleAt(p.Inner, type);
@@ -400,6 +403,8 @@ internal sealed partial class ZigLowering
     /// <paramref name="left"/> one, which <see cref="RejectOtherPeers"/> refuses.</summary>
     private CType PeerType(CType left, CType right) => (left.Unqualified, right.Unqualified) switch
     {
+        // Two errors meet at the set of both.
+        (CType.ErrorSetType a, CType.ErrorSetType b) => new CType.ErrorSetType { Set = a.Set.Union(b.Set) },
         (CType.EnumLiteral a, CType.EnumLiteral b) when a.Name != b.Name => throw new CompileException(
             $"zig: value with comptime-only type '@EnumLiteral()' depends on runtime control flow (`.{a.Name}` or `.{b.Name}`): declare its type"),
         (CType.Enum tag, CType.Named union) when IsTagOf(tag, union) => right,

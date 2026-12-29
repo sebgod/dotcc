@@ -614,11 +614,12 @@ internal sealed partial class ZigLowering
             var exit = NaturalExit(natural);
             if (errName != "_")
             {
-                var code = _symbols.Declare(new Symbol { Name = "__err" + _loopLabelCounter++, Kind = SymKind.Var, Type = CType.ErrorSet });
+                var errorType = ErrorOf(eu);
+                var code = _symbols.Declare(new Symbol { Name = "__err" + _loopLabelCounter++, Kind = SymKind.Var, Type = errorType });
                 caught = (code, errName);
                 exit = new Block([
-                    new ExprStmt(new Assign(null, new VarRef(code) { Type = CType.ErrorSet, IsLValue = true },
-                        new Member(capRef, "Code", false) { Type = CType.ErrorSet }) { Type = CType.ErrorSet }),
+                    new ExprStmt(new Assign(null, new VarRef(code) { Type = errorType, IsLValue = true },
+                        new Member(capRef, "Code", false) { Type = errorType }) { Type = errorType }),
                     .. exit.Stmts]);
             }
             var isErr = new Member(capRef, "IsErr", false) { Type = CType.Bool };
@@ -714,9 +715,10 @@ internal sealed partial class ZigLowering
             DeclStmt? bound = null;
             if (caught is { } error)
             {
-                stmts.Add(new DeclStmt(new List<LocalDecl> { new(error.Code, new DefaultLit { Type = CType.ErrorSet }) }));
-                var name = _symbols.Declare(new Symbol { Name = error.Name, Kind = SymKind.Var, Type = CType.ErrorSet });
-                bound = new DeclStmt(new List<LocalDecl> { new(name, new VarRef(error.Code) { Type = CType.ErrorSet, IsLValue = true }) });
+                var errorType = error.Code.Type;
+                stmts.Add(new DeclStmt(new List<LocalDecl> { new(error.Code, new DefaultLit { Type = errorType }) }));
+                var name = _symbols.Declare(new Symbol { Name = error.Name, Kind = SymKind.Var, Type = errorType });
+                bound = new DeclStmt(new List<LocalDecl> { new(name, new VarRef(error.Code) { Type = errorType, IsLValue = true }) });
             }
             elseStmt = LowerOutsideLoop(elseItem);
             if (bound is not null) { elseStmt = new Block([bound, elseStmt]); }

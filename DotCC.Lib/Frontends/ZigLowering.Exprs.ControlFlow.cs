@@ -17,7 +17,7 @@ internal sealed partial class ZigLowering
         switch (expr.Content)
         {
             // A switch with no prongs (std's unicode.zig, over an empty error set) has no value to reach: it is `unreachable`.
-            case Zig.SwitchExprEmpty: return UnreachableCall();
+            case Zig.SwitchExprEmpty empty: return LowerEmptySwitch(empty);
             case Zig.Grouped g:
             {
                 // A parenthesized value-position control-flow construct — `( if … )` / `( switch … )` /

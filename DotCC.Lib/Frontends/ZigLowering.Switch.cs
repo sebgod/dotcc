@@ -270,6 +270,7 @@ internal sealed partial class ZigLowering
             }
         }
         var subject = LowerExpr(subjectItem);
+        RejectUnhandledErrors(subject.Type, prongsItem);
         if (UnionSubject(subject) is { Info: var info })
         {
             return LowerUnionSwitch(subject, prongsItem, info);
@@ -293,8 +294,8 @@ internal sealed partial class ZigLowering
         var sections = new List<SwitchSection>();
         var prongs = Flatten(prongsItem);
         // A switch over an error value binds a prong capture to that error (`error.ReadFailed, error.EndOfStream => |e|
-        // return e`, `else => |e| return e` all through std.Io.Reader, task #202): dotcc erases error sets, so the narrowed
-        // error zig binds is the subject's code. The subject is read once into a temp when a capture reads it again.
+        // return e`, `else => |e| return e` all through std.Io.Reader, task #202): the narrowed error zig binds is the
+        // subject's code. The subject is read once into a temp when a capture reads it again.
         var errorType = subject.Type is { Unqualified: CType.ErrorSetType } et ? et : null;
         var errorSwitch = errorType is not null;
         var pre = new List<CStmt>();
@@ -309,14 +310,14 @@ internal sealed partial class ZigLowering
             var view = DecomposeProng(prongItem);
             if (errorSwitch && view.CaptureName is not null && prongItem.Content is not Zig.InlineProng)
             {
-                sections.Add(LowerErrorCaptureSection(prongItem, subject));
+                sections.Add(LowerErrorCaptureSection(prongItem, prongsItem, subject));
                 continue;
             }
             // `inline 0, 1, 2, 3 => |count| { … }` (std.hash.XxHash32's finalize, task #87): one section per case value, the
             // capture a comptime constant of that value (so the body's `inline for (0..count)` unrolls).
             if (prongItem.Content is Zig.InlineProng inlineProng)
             {
-                sections.AddRange(LowerInlineProngSections(inlineProng.Arg1, subject));
+                sections.AddRange(LowerInlineProngSections(prongItem, prongsItem, subject));
                 continue;
             }
             if (view.CaptureName is not null)
@@ -353,7 +354,7 @@ internal sealed partial class ZigLowering
 
     /// <summary>One section of an error switch whose prong captures the error (<c>… => |e| return e</c>, task #202): the
     /// capture is bound to the subject's code in the section's own scope, then the prong body runs.</summary>
-    private SwitchSection LowerErrorCaptureSection(Item prongItem, CExpr subject)
+    private SwitchSection LowerErrorCaptureSection(Item prongItem, Item prongsItem, CExpr subject)
     {
         var prong = DecomposeProng(prongItem);
         var labels = LowerCaseVals(prong.CaseVals, subject);
@@ -363,7 +364,7 @@ internal sealed partial class ZigLowering
         {
             if (prong.CaptureName is { } cap && cap != "_")
             {
-                var capSym = DeclareCapture(cap, subject.Type);
+                var capSym = DeclareCapture(cap, ProngCaptureType(subject.Type, prongItem, prongsItem));
                 stmts.Add(new DeclStmt(new List<LocalDecl> { new(capSym, subject) }));
             }
             stmts.Add(LowerRuntimeProngBody(prong));
@@ -378,9 +379,10 @@ internal sealed partial class ZigLowering
     /// <summary>The sections of an <c>inline</c> prong of a runtime integer switch: the body instantiated once per case
     /// value (a range expands, up to 256 values), each with its <c>|x|</c> capture bound as a comptime constant of that
     /// value. <c>inline else</c> would need the subject type's whole value set, and is a loud cut.</summary>
-    private List<SwitchSection> LowerInlineProngSections(Item innerProng, CExpr subject)
+    private List<SwitchSection> LowerInlineProngSections(Item inlineItem, Item prongsItem, CExpr subject)
     {
-        var prong = DecomposeProng(innerProng);
+        var captured = ProngCaptureType(subject.Type, inlineItem, prongsItem);
+        var prong = DecomposeProng(inlineItem.Content is Zig.InlineProng inline ? inline.Arg1 : inlineItem);
         if (prong.CaseVals.Content is Zig.CaseElse)
         {
             throw new IrUnsupportedException("zig `inline else =>` in a runtime switch is not supported yet (list the case values)");
@@ -401,8 +403,8 @@ internal sealed partial class ZigLowering
                 {
                     if (prong.CaptureName is { } cap && cap != "_")
                     {
-                        var capSym = _symbols.Declare(new Symbol { Name = cap, Kind = SymKind.Var, Type = subject.Type });
-                        _comptimeVars[capSym] = (v, subject.Type);
+                        var capSym = _symbols.Declare(new Symbol { Name = cap, Kind = SymKind.Var, Type = captured });
+                        _comptimeVars[capSym] = (v, captured);
                     }
                     lowered = LowerSelectedProng(prong);
                 }
@@ -661,7 +663,7 @@ internal sealed partial class ZigLowering
     }
     /// <summary>One case value: lowered at the zig type <paramref name="place"/> of the subject, and an integer one that names a
     /// comptime const (std.sort.pdq's `max_swaps => .decreasing`, `const max_swaps = 4 * 3;`) folded to a literal, since a C#
-    /// case label must be a constant of the subject's type.</summary>
+    /// case label must be a constant of the subject's type. So is one that names an error const.</summary>
     private CExpr CaseLabelValue(Item item, CType sink, CType place)
     {
         CExpr lowered;
@@ -669,6 +671,10 @@ internal sealed partial class ZigLowering
         if (lowered is not LitInt && sink.Unqualified is CType.Prim { Integer: true } && ComptimeLong(lowered) is { } v)
         {
             return ComptimeVarLit(v, sink);
+        }
+        if (lowered is not LitInt && KnownError(lowered) is { } error)
+        {
+            return LowerErrorLit(error, (lowered.Type.Unqualified as CType.ErrorSetType)?.Set);
         }
         return lowered;
     }
@@ -742,6 +748,7 @@ internal sealed partial class ZigLowering
         if (TryFoldComptimeIntSwitch(subjectItem, prongsItem, sink) is { } folded) { return folded; }
         var subjectImpure = _hoistImpureSeen;
         var subject = LowerExpr(subjectItem);
+        RejectUnhandledErrors(subject.Type, prongsItem);
         // A tagged union is compared by its tag: the labels below are lowered at the tag enum.
         var union = UnionSubject(subject);
         if (union is { Info: var info, IsPointer: var isPtr })
@@ -788,7 +795,7 @@ internal sealed partial class ZigLowering
                 : new SwitchExprArm(LowerCaseVals(pe.CaseVals, subject), value));
         }
         // A Zig switch over an error set or enum is exhaustive — real zig proves the prongs cover
-        // every member, so no `else` is required. dotcc erases an error set to a flat `ushort` and
+        // every member, so no `else` is required. dotcc renders an error set as a flat `ushort` and
         // an enum value can hold any backing int, so C# can't prove coverage and rejects the switch
         // EXPRESSION (CS8509 "not all values covered"). Mirror the union-switch fix: with no `else`,
         // collapse the LAST arm to the `_` default — for an exhaustive switch (which valid Zig

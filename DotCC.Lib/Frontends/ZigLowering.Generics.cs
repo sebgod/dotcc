@@ -773,9 +773,6 @@ internal sealed partial class ZigLowering
                     Type = new CType.Func(ret, runtimeParams.Select(p => p.Item2).ToList(), false),
                     IsGlobal = true,
                 }, qualify: g.Owner is null);   // a method's mangled name carries its (qualified) owner
-                // An error-union generic: register the instance's raw return-type AST so its body resolves
-                // its declared error set in LowerFnBodyCore (the same lazy resolution a plain fn gets).
-                if (ret is CType.ErrorUnion) { _fnErrorReturnTypes[instanceSym] = (g.RetType, g.ErrUnion); }
                 // The closure idiom (`fn asc(comptime T: type) fn (…) bool { return struct { … }.inner; }`):
                 // reify the anonymous struct NOW, with this instance's seeds live, so a comptime function
                 // argument can name the method before the instance body is drained.
@@ -1174,12 +1171,15 @@ internal sealed partial class ZigLowering
             CType.Enum e => e.Name,
             // Spelled out, since `?T` and `E!T` sanitize to one name and would share an instantiation.
             CType.Optional o => "opt_" + MangleType(o.Inner),
-            CType.ErrorUnion eu => "err_" + MangleType(eu.Payload),
+            CType.ErrorUnion eu => "err_" + (eu.Set == CType.ErrorMembers.Unknown ? "" : MangleErrorSet(eu.Set) + "_") + MangleType(eu.Payload),
+            // A set that is not known keeps the plain `anyerror`.
+            CType.ErrorSetType set when set.Set != CType.ErrorMembers.Unknown => MangleErrorSet(set.Set),
             CType.Pointer ptr => (ptr.Pointee.IsConst ? "pc_" : "p_") + MangleType(ptr.Pointee),   // `*const T` is not `*T`
             CType.Slice { Sentinel: { } end } s => MangleType(s with { Sentinel = null }) + SentinelMangle(new ZigSentinel(end)),
             CType.Array { Sentinel: { } last } a => MangleType(a with { Sentinel = null }) + SentinelMangle(new ZigSentinel(last)),
             CType.Vector v => "v" + v.Count.ToString(CultureInfo.InvariantCulture) + "_" + MangleType(v.Element),
-            _ => SanitizeIdent(t.Describe()),
+            // `Describe` names no set, so the sets inside follow it: `[]error{A}` is not `[]error{B}`.
+            _ => SanitizeIdent(t.Describe()) + MangleErrorSetsIn(t),
         };
     }
 
