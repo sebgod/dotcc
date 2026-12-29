@@ -92,7 +92,7 @@ internal sealed partial class ZigLowering
             case CType.ErrorUnion union:
                 return [SamePart("Code", CType.ErrorSet), Unless(Part(a, "IsErr", CType.Bool), SamePart("Value", union.Payload))];
             case CType.Tuple tuple:
-                return tuple.Elements.Select((element, i) => Same(new TupleIndex(a, i, element) { Type = element }, new TupleIndex(b, i, element) { Type = element }, element));
+                return tuple.Elements.Select((element, i) => Same(ElementOfTuple(a, tuple, i), ElementOfTuple(b, tuple, i), element));
             case CType.Named { Name: var name } when _unions.TryGetValue(name, out var tagged):
                 CExpr Payload(CExpr of, string variant, CType payload) => Part(Part(of, tagged.PayloadFieldName, new CType.Named(tagged.PayloadTypeName!)), variant, payload);
                 return tagged.Variants.Where(variant => !IsVoid(variant.Value))

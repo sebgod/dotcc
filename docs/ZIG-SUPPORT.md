@@ -929,7 +929,8 @@ deconstruction. The headline use is multiple return values.
 |---|---|
 | tuple TYPE `struct { T1, T2, … }` (return / param / var) | `System.ValueTuple<T1, …>` (any arity: empty → non-generic `ValueTuple`, > 7 nests via `TRest`) |
 | positional literal `.{ a, b }` | `new System.ValueTuple<…>(a, b)` — element types from the tuple sink, or inferred from the elements |
-| `t[N]` (literal `N`) | `.ItemN+1` (ValueTuple's 1-based fields), a place like any other: `t[0] = x`, `&t[0]` (the address had been that of a copy) |
+| `t[N]` (literal `N`) | `.ItemN+1` (ValueTuple's 1-based fields), a place like any other: `t[0] = x`, `&t[0]` (the address had been that of a copy), `if (t[0]) \|*x\|` |
+| an array in a tuple, `struct { [2]u8, u8 }` | `System.ValueTuple<ZigArr_byte_2, byte>`: the array lies in the tuple (GH #607), so a copy of the tuple is one of the array, a returned tuple takes it along, and `const a = t[0];` is a copy; `t[0][i] = x`, `&t[0]` and `t[0][1..]` reach it where it lies, and that of a compile-time constant is static data. (It had been a pointer to the elements, which copies shared and a returned tuple left behind.) A string, a pointer and a function pointer are an `nint` there, since C# takes no pointer as a type argument. Pins in `ZigTupleArrayTests`; programs `tuple_*` |
 | `const a, const b = e;` | a single-eval temp + per-binder `.ItemN` reads (a brace-less `Seq`, so the binders land in the enclosing scope) |
 
 So a function returns `struct { u8, u8 }`, the caller writes `const lo, const hi = minmax(…);`, and
@@ -947,8 +948,7 @@ new+existing, typed binders (`const a: T, …`), and the `_` discard. A tuple-li
 element-wise in source order (faithful to Zig's sequential, non-snapshotting semantics — so a swap
 needs `a, b = .{ b, a }` to *not* swap, which it doesn't); a non-literal tuple RHS single-evals.
 
-**V1 limits** (documented, not silent): arity 1..7 (an empty tuple and arity > 7 — which would need
-ValueTuple's `TRest` nesting — are deferred); destructuring a non-tuple aggregate and nested
+**V1 limits** (documented, not silent): destructuring a non-tuple aggregate and nested
 destructure are deferred; a literal that mixes positional + named fields is rejected; and a runtime
 (non-literal) tuple index is rejected.
 

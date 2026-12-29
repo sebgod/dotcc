@@ -660,9 +660,7 @@ internal sealed partial class ZigLowering
         var tmpRef = new VarRef(tmp) { Type = tup, IsLValue = true };
         for (int i = 0; i < binders.Count; i++)
         {
-            var et = tup.Elements[i];
-            var read = new TupleIndex(tmpRef, i, et) { Type = et };
-            stmts.Add(LowerDestructBinder(binders[i], elemItem: null, snapshotRead: read));
+            stmts.Add(LowerDestructBinder(binders[i], elemItem: null, snapshotRead: ElementOfTuple(tmpRef, tup, i)));
         }
         return new Seq(stmts);
     }
@@ -697,6 +695,11 @@ internal sealed partial class ZigLowering
         var sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = symType });
         _runtimeNames[sym] = !isConst || IsRuntimeValue(value);
         if (isConst && declType is null && elemItem is not null && IsUntypedItem(elemItem)) { _comptimeIntConsts.Add(sym); }
+        // The snapshot is this statement's own, so its array can be the local's. The array that a literal names is another's.
+        if (elemItem is not null && symType.Unqualified is CType.Array { Count: not null } array && IsArrayLvalue(value) && !IsStringLiteralValue(value))
+        {
+            return ArrayValueCopyDecl(sym, array, value);
+        }
         return ResultTempDecl(sym, symType, value);
     }
     /// <summary>Assign a destructure element to an existing lvalue (or discard it for <c>_</c>). The
@@ -714,7 +717,9 @@ internal sealed partial class ZigLowering
         CExpr value = elemItem is not null
             ? LowerExprSink(elemItem, target.Type)
             : CoerceRead(snapshotRead!, target.Type);
-        return StoreStatement(target, value);
+        // As in any other store, an array's elements go into the one that is there.
+        return target.Type.Unqualified is CType.Array { Count: not null } array && StringArrayType(target) is null
+            ? new ExprStmt(ArrayElementCopy(target, value, array)) : StoreStatement(target, value);
     }
     /// <summary>Coerce a snapshot read (a <c>__tupN.ItemK</c> CExpr) to a binder's declared/lvalue
     /// type, inserting a <see cref="Cast"/> only when the types differ (a no-op when they match, or are both zig's

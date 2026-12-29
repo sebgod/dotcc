@@ -1375,6 +1375,7 @@ internal sealed partial class ZigLowering
         VarRef or LitInt => true,
         Paren p => IsPureRowPointer(p.Inner),
         Member m => IsPureRowPointer(m.Base),
+        TupleIndex t => IsPureReread(t.Tuple),
         Cast c => IsPureRowPointer(c.Operand),
         Binary b => IsPureRowPointer(b.Left) && IsPureRowPointer(b.Right),
         // A chained slice (`input[input.len - 4 ..][0..4]`, std.hash.XxHash3's hash8): the inner slice is built from pure parts.
@@ -1391,35 +1392,36 @@ internal sealed partial class ZigLowering
     private CExpr BuildArrayInit(IReadOnlyList<Item> posItems, CType.Array arr)
     {
         if (arr.Count is { } n && posItems.Count != n) { throw new CompileException($"zig: expected {n} array elements; found {posItems.Count}"); }
-        var elems = LowerArrayElems(posItems, arr.Element);
-        var arrType = arr.Count is null ? new CType.Array(arr.Element, posItems.Count) : arr;
-        // A multi-dimensional literal (`.{ .{ 1, 2, 3 }, .{ 4, 5, 6 } }` at a `[2][3]u8`, task #152) is one flat run of the
-        // innermost element, as the array is laid out and indexed (`g[1][0]` is `(g + 1 * 3)[0]`): each row literal, itself
-        // already flat, is spliced in. A row of array pointers was what it lowered to before, which did not build.
-        // A row NAMING an array (`.{ row, .{ 4, 5, 6 } }`) is spliced in as reads of its flat elements, a copy by value.
-        if (arr.Element.Unqualified is CType.Array rowType)
+        return ArrayOfElements(LowerArrayElems(posItems, arr.Element), arr.Count is null ? new CType.Array(arr.Element, posItems.Count) : arr);
+    }
+
+    /// <summary>The array of type <paramref name="arr"/> with the elements <paramref name="elems"/>, in a literal's form. A
+    /// multi-dimensional one (<c>.{ .{ 1, 2, 3 }, .{ 4, 5, 6 } }</c> at a <c>[2][3]u8</c>, task #152) is one flat run of the
+    /// innermost element, as the array is laid out and indexed (<c>g[1][0]</c> is <c>(g + 1 * 3)[0]</c>): each row literal,
+    /// itself already flat, is spliced in, and a row that names an array (<c>.{ row, .{ 4, 5, 6 } }</c>) as reads of its flat
+    /// elements, a copy by value.</summary>
+    private static StackArray ArrayOfElements(IReadOnlyList<CExpr> elems, CType.Array arr)
+    {
+        if (arr.Element.Unqualified is not CType.Array rowType) { return new StackArray(arr.Element, Terminated(arr, elems)) { Type = arr }; }
+        var flat = new List<CExpr>();
+        var rowCount = FlatElementCount(rowType);
+        foreach (var row in elems)
         {
-            var flat = new List<CExpr>();
-            var rowCount = FlatElementCount(rowType);
-            foreach (var row in elems)
+            if (row is StackArray literalRow) { flat.AddRange(literalRow.Elems); continue; }
+            // Its elements are read one by one, so a row cut out of an array (`input[0..16].*`, std.hash.XxHash3's mix16, task
+            // #176) has to start at a pointer without effects.
+            if (row is not (VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref, Operand: VarRef or LitStr }) && !IsPureRowPointer(row))
             {
-                if (row is StackArray literalRow) { flat.AddRange(literalRow.Elems); continue; }
-                // Its elements are read one by one, so a row cut out of an array (`input[0..16].*`, std.hash.XxHash3's mix16, task
-                // #176) has to start at a pointer without effects.
-                if (row is not (VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref, Operand: VarRef or LitStr }) && !IsPureRowPointer(row))
-                {
-                    throw new IrUnsupportedException(
-                        "zig multi-dimensional array literal: a row must be a literal `.{ … }` or name an array (a local, field or element); "
-                        + $"this row is a {row.GetType().Name}");
-                }
-                for (var k = 0; k < rowCount; k++)
-                {
-                    flat.Add(new DotCC.Ir.Index(row, new LitInt(k.ToString(CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = arr.FlatElement });
-                }
+                throw new IrUnsupportedException(
+                    "zig multi-dimensional array literal: a row must be a literal `.{ … }` or name an array (a local, field or element); "
+                    + $"this row is a {row.GetType().Name}");
             }
-            return new StackArray(arr.FlatElement, Terminated(arrType, flat)) { Type = arrType };
+            for (var k = 0; k < rowCount; k++)
+            {
+                flat.Add(new DotCC.Ir.Index(row, new LitInt(k.ToString(CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = arr.FlatElement });
+            }
         }
-        return new StackArray(arr.Element, Terminated(arrType, elems)) { Type = arrType };
+        return new StackArray(arr.FlatElement, Terminated(arr, flat)) { Type = arr };
     }
 
     /// <summary>Lower the positional elements of an array literal, each at <paramref name="element"/>

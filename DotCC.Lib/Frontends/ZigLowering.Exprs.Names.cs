@@ -299,6 +299,11 @@ internal sealed partial class ZigLowering
         _ => null,
     };
 
+    /// <summary>The element at <paramref name="position"/> of <paramref name="tuple"/>, which names a place when that
+    /// does.</summary>
+    private static TupleIndex ElementOfTuple(CExpr tuple, CType.Tuple type, int position)
+        => new(tuple, position, type.Elements[position]) { Type = type.Elements[position], IsLValue = tuple.IsLValue };
+
     /// <summary>The field <paramref name="fieldName"/> of the value <paramref name="structExpr"/>, lowered from
     /// <paramref name="baseItem"/>: a struct's, a slice's or an array's, read through a pointer when the value is one.
     /// <paramref name="impureBeforeBase"/> is <see cref="_hoistImpureSeen"/> as it was before the value was lowered; a
@@ -361,7 +366,7 @@ internal sealed partial class ZigLowering
                 throw new CompileException(
                     $"zig: index {position} outside tuple of length {fieldTuple.Elements.Count}");
             }
-            return new TupleIndex(tuple, position, fieldTuple.Elements[position]) { Type = fieldTuple.Elements[position] };
+            return ElementOfTuple(tuple, fieldTuple, position);
         }
         // `.len` through a pointer to an array (`tables.len` with `tables = &small`, std.fmt.float.render's table
         // pointers): the pointee's comptime count, as zig reads it.

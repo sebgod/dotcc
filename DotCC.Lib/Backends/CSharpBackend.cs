@@ -2112,7 +2112,7 @@ internal sealed partial class CSharpBackend
     private bool StoredAsNint(CExpr e) => e switch
     {
         VarRef v => NintStorage(v.Sym),
-        TupleIndex t => CSharpTarget.IsPointerLikeTupleElement(t.Element),
+        TupleIndex t => t.Element.IsPointerLowered,
         Paren p => StoredAsNint(p.Inner),
         _ => false,
     };
@@ -2131,10 +2131,11 @@ internal sealed partial class CSharpBackend
         _ => Expr(e),
     };
 
-    /// <summary>The <c>ValueTuple</c> field that holds the element <paramref name="ti"/> names.</summary>
-    private string TupleField(TupleIndex ti)
+    /// <summary>The <c>ValueTuple</c> field that holds the element <paramref name="ti"/> names, of the object
+    /// <paramref name="held"/> when that is not the tuple itself.</summary>
+    private string TupleField(TupleIndex ti, string? held = null)
     {
-        var field = new StringBuilder(Sub(ti.Tuple, PPostfix));
+        var field = new StringBuilder(held ?? Sub(ti.Tuple, PPostfix));
         // The elements of size zero before this one are not stored.
         var at = ti.Tuple.Type.Unqualified is CType.Tuple holder ? holder.Elements.Take(ti.Index).Count(_target.StoresTupleElement) : ti.Index;
         while (at >= 7) { field.Append(".Rest"); at -= 7; }
@@ -2929,8 +2930,18 @@ internal sealed partial class CSharpBackend
             // element lives in the nested `TRest` ValueTuple: chain `.Rest` (one per 7) then `.Item`.
             case TupleIndex ti:
                 if (IsZeroSizeAccess(ti)) { return ZeroSizeRead(ti); }
-                // A pointer-like element is carried as nint (see CSharpTarget.TupleElementType): cast back on read.
-                return CSharpTarget.IsPointerLikeTupleElement(ti.Element)
+                // An array lies in the tuple, and is the pointer to its elements there: in the optional that holds the tuple,
+                // not in a copy of it, and in an object where the tuple is only a value.
+                if (ti.Element.Unqualified is CType.Array)
+                {
+                    if (Placed(ti) is var place && !ReferenceEquals(place, ti)) { return RenderNode(place); }
+                    if (!NamesObject(ti.Tuple) && ObjectOf(ti.Tuple) is { } held) { return ($"({Cs(ti.Type)})&{TupleField(ti, held)}", PUnary); }
+                    return RootsAtGlobal(ti)
+                        ? ($"({Cs(ti.Type)})System.Runtime.CompilerServices.Unsafe.AsPointer(ref {TupleField(ti)})", PUnary)
+                        : ($"({Cs(ti.Type)})&{TupleField(ti)}", PUnary);
+                }
+                // A pointer-like element is carried as nint (see CSharpTarget.TypeArgument): cast back on read.
+                return ti.Element.IsPointerLowered
                     ? ($"(({Cs(ti.Element.Unqualified)})({TupleField(ti)}))", PPrimary)
                     : (TupleField(ti), PPostfix);
             // A bare unresolved identifier: the backend escapes the raw name.
@@ -4149,8 +4160,8 @@ internal sealed partial class CSharpBackend
         CExpr Pass(CExpr operand, CType type)
         {
             var name = $"__a{passed.Count}";
-            var pointer = CSharpTarget.IsPointerLikeTupleElement(type);
-            lambdaTypes.Add(_target.TupleElementType(type));
+            var pointer = type.IsPointerLowered || type.Unqualified is CType.Array;   // an array goes as the pointer to its elements
+            lambdaTypes.Add(pointer ? "nint" : Cs(type.Unqualified));
             passed.Add(pointer ? $"(nint)({CoercedArg(operand, type)})" : IsVoidParam(operand.Type) ? AsUnit(operand) : CoercedArg(operand, type));
             return pointer ? new Cast(type, new NameRef(name) { Type = CType.ULong }) { Type = type } : new NameRef(name) { Type = type };
         }
@@ -4850,11 +4861,11 @@ internal sealed partial class CSharpBackend
                 if (HasEffect(e)) { before.Add(AsUnit(e)); }
                 continue;
             }
-            var text = CSharpTarget.IsPointerLikeTupleElement(type)
+            var text = type.IsPointerLowered
                 ? $"(nint)({Coerced(e, type)})"   // a pointer-like element rides as nint (CS0306)
                 : Coerced(e, type);
             // The cast gives C# the element's type to infer: a bare `5` would make it an int.
-            if (before.Count > 0) { text = $"({TupleElementCs(type)})({text})"; }
+            if (before.Count > 0) { text = $"({_target.TypeArgument(type)})({text})"; }
             for (var k = before.Count - 1; k >= 0; k--) { text = $"Unit.After({before[k]}, {text})"; }
             before.Clear();
             types.Add(type);
@@ -4863,7 +4874,7 @@ internal sealed partial class CSharpBackend
         // Effects with no stored element after them follow the last one, or the empty tuple.
         if (vals.Count > 0 && before.Count > 0)
         {
-            vals[^1] = $"({TupleElementCs(types[^1])})({vals[^1]})";
+            vals[^1] = $"({_target.TypeArgument(types[^1])})({vals[^1]})";
             foreach (var effect in before) { vals[^1] = $"Unit.Then({vals[^1]}, {effect})"; }
         }
         var ctor = BuildValueTupleCtor(types, vals);
@@ -4880,19 +4891,16 @@ internal sealed partial class CSharpBackend
         if (types.Count == 0) { return "default(System.ValueTuple)"; }
         if (types.Count <= 7)
         {
-            var ta = string.Join(", ", types.Select(TupleElementCs));
+            var ta = string.Join(", ", types.Select(_target.TypeArgument));
             return $"new System.ValueTuple<{ta}>({string.Join(", ", vals)})";
         }
-        var headTypes = string.Join(", ", types.Take(7).Select(TupleElementCs));
+        var headTypes = string.Join(", ", types.Take(7).Select(_target.TypeArgument));
         var restTypes = types.Skip(7).ToList();
         var restTypeStr = Cs(new CType.Tuple(restTypes));   // the nested TRest ValueTuple type
         var headVals = string.Join(", ", vals.Take(7));
         var restCtor = BuildValueTupleCtor(restTypes, vals.Skip(7).ToList());
         return $"new System.ValueTuple<{headTypes}, {restTypeStr}>({headVals}, {restCtor})";
     }
-
-    /// <summary>A tuple element's C# type (a pointer-like one as <c>nint</c>, see CSharpTarget.TupleElementType).</summary>
-    private string TupleElementCs(CType t) => CSharpTarget.IsPointerLikeTupleElement(t) ? "nint" : Cs(t.Unqualified);
 
     /// <summary>True for a zig <c>void</c> parameter (or argument) type, which the C# emit erases: C# has
     /// no void parameter, and zig's void carries no data. A C <c>f(void)</c> never reaches here as a

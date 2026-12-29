@@ -119,16 +119,19 @@ internal sealed class CSharpTarget : ITarget
     /// <summary>Render a <c>System.ValueTuple</c> type of arbitrary arity: empty → the non-generic
     /// <c>System.ValueTuple</c>; 1..7 → <c>ValueTuple&lt;T1, …&gt;</c>; &gt; 7 → the first 7 plus an
     /// 8th <c>TRest</c> that is itself a <c>ValueTuple</c> of the remaining elements (C#'s open-arity
-    /// ValueTuple nesting).</summary>
+    /// ValueTuple nesting). An element is what stands for its type as a type argument (<see cref="TypeArgument"/>): a pointer, as
+    /// the string literal in std.fmt's <c>.{ "hey", x }</c>, is an <c>nint</c>, which the backend converts where the tuple is
+    /// made and at each read. An array lies in the tuple, as zig has it (GH #607), so a copy of the tuple is one of the array
+    /// too; it is read as the pointer to its elements there.</summary>
     private string RenderValueTuple(IReadOnlyList<CType> all)
     {
         var elems = all.Where(StoresTupleElement).ToList();
         if (elems.Count == 0) { return "System.ValueTuple"; }
         if (elems.Count <= 7)
         {
-            return "System.ValueTuple<" + string.Join(", ", elems.Select(TupleElementType)) + ">";
+            return "System.ValueTuple<" + string.Join(", ", elems.Select(TypeArgument)) + ">";
         }
-        var head = string.Join(", ", elems.Take(7).Select(TupleElementType));
+        var head = string.Join(", ", elems.Take(7).Select(TypeArgument));
         var rest = RenderValueTuple(elems.Skip(7).ToList());
         return "System.ValueTuple<" + head + ", " + rest + ">";
     }
@@ -136,16 +139,6 @@ internal sealed class CSharpTarget : ITarget
     /// <summary>Whether the emitted <c>ValueTuple</c> holds a field for this element: one of size zero takes no room
     /// (GH #483), where C# would give it a byte, or a pointer for an array of no elements.</summary>
     internal bool StoresTupleElement(CType element) => !IsZeroSize(element);
-
-    /// <summary>A tuple element's C# type: a pointer-like element (a pointer, an array, a function pointer) rides as
-    /// <c>nint</c>, since C# forbids a pointer type argument (CS0306), e.g. the string literal in std.fmt's
-    /// <c>.{ "hey", x }</c>; the backend converts it at construction and on each element read.</summary>
-    internal string TupleElementType(CType element) =>
-        IsPointerLikeTupleElement(element) ? "nint" : RenderType(element.Unqualified);
-
-    /// <summary>Whether a tuple element is carried as <c>nint</c> (see <see cref="TupleElementType"/>).</summary>
-    internal static bool IsPointerLikeTupleElement(CType element) =>
-        element.Unqualified is CType.Pointer or CType.Array or CType.Func;
 
     public string RenderIntLit(LitInt lit) =>
         lit.Type.Unqualified is CType.Prim { Integer: true, Bytes: >= 16 } p128

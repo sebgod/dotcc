@@ -424,12 +424,12 @@ internal sealed partial class ZigLowering
         {
             using var symbolScope = EnterSymbolScope();
             var copy = new List<CStmt>();
+            Symbol? elemSym = null;
+            var elemType = tuple.Elements[k];
             if (elemName != "_")
             {
-                var elemType = tuple.Elements[k];
-                var elemSym = _symbols.Declare(new Symbol { Name = elemName, Kind = SymKind.Var, Type = elemType });
+                elemSym = _symbols.Declare(new Symbol { Name = elemName, Kind = SymKind.Var, Type = elemType });
                 _runtimeNames[elemSym] = IsRuntimeValue(tupleRef);
-                copy.Add(new DeclStmt(new List<LocalDecl> { new(elemSym, new TupleIndex(tupleRef, k, elemType) { Type = elemType }) }));
             }
             if (index is { name: var indexName, start: var start } && indexName != "_")
             {
@@ -445,6 +445,7 @@ internal sealed partial class ZigLowering
             _inlineUnrollDepth++;
             try { copy.Add(LowerStmt(bodyItem)); }
             finally { _inlineUnrollDepth--; }
+            if (elemSym is not null) { copy.Insert(0, BindPayload(elemSym, ElementOfTuple(tupleRef, tuple, k), [copy[^1]])); }
             symbolScope.Dispose();
             if (!unroll.Add(new Block(copy))) { break; }
         }
