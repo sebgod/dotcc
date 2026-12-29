@@ -6,10 +6,11 @@ using System.Linq;
 namespace DotCC.FunctionalTests;
 
 /// <summary>The zig programs of a function that <c>comptime</c> calls for what it does or finds wrong, not for a value
-/// (<c>comptime check()</c>, <c>try comptime check()</c>, GH #606), and of functions that give the same when they run and when
-/// they are evaluated. Run by <see cref="ZigOptionalRunTests"/> and compared with zig by the <c>comptime_*</c> rows of
-/// <see cref="ZigOracleTests"/>. Each checks many values, in the order they are written, and returns 200 when all are right,
-/// else the number of the first wrong one.</summary>
+/// (<c>comptime check()</c>, <c>try comptime check()</c>, GH #606), of functions that give the same when they run and when
+/// they are evaluated, and of ones that ask which it is (<c>@inComptime()</c>, GH #611). Run by
+/// <see cref="ZigOptionalRunTests"/> and compared with zig by the <c>comptime_*</c> rows of <see cref="ZigOracleTests"/>. Each
+/// checks many values, in the order they are written, and returns 200 when all are right, else the number of the first wrong
+/// one.</summary>
 public static class ZigComptimeRunPrograms
 {
     /// <summary>A sum of values, which two evaluations of one function are compared by.</summary>
@@ -338,6 +339,114 @@ public static class ZigComptimeRunPrograms
                 that(lanes(u32, 0x01020304, 7));
                 that(lanes(u40, 0x0102030405, 7));
                 that(lanes(u64, 0x0102030405060708, 7));
+                return verdict();
+            }
+            """),
+        ("comptime_asked", ZigPlacePrograms.That + """
+            const E = enum { run, at };
+            fn held() u8 {
+                const x = @inComptime();
+                const y: bool = !x;
+                return @as(u8, @intFromBool(x)) * 4 + @as(u8, @intFromBool(y)) * 2 + @intFromBool(@inComptime());
+            }
+            fn stored(k: u8) u8 {
+                const S = struct {
+                    a: bool,
+                    n: u8,
+                    fn twice(s: @This()) u8 {
+                        return if (@inComptime()) s.n * 2 else s.n * 3;
+                    }
+                };
+                const s: S = .{ .a = @inComptime(), .n = k };
+                var o: ?bool = @inComptime();
+                if (o) |v| {
+                    if (v) return s.twice() + 1;
+                }
+                o = null;
+                return if (s.a) 9 else s.twice();
+            }
+            fn sized() usize {
+                const n = if (@inComptime()) 4 else 5;
+                var a: [n]u8 = undefined;
+                a[0] = 1;
+                return a.len;
+            }
+            fn picked() E {
+                return switch (@inComptime()) {
+                    true => .at,
+                    false => .run,
+                };
+            }
+            fn told(comptime b: bool) u8 {
+                return if (b) 1 else 2;
+            }
+            fn argument() u8 {
+                return told(@inComptime()) * 10 + plain(@inComptime());
+            }
+            fn plain(b: bool) u8 {
+                return if (b) 1 else 2;
+            }
+            fn more(k: u8) bool {
+                if (@inComptime()) return k > 5;
+                return k > 3;
+            }
+            fn generic(comptime T: type, k: T) u8 {
+                if (more(5) and k > 0) return 1;
+                if (!more(5) or k == 7) return 3;
+                return 2;
+            }
+            fn count(comptime T: type) T {
+                var n: T = 0;
+                inline for (0..3) |i| {
+                    if (@inComptime()) n += 1 else n += i;
+                    const x = @inComptime();
+                    if (x and i == 1) n += 10;
+                }
+                while (n < 6 and !@inComptime()) n += 2;
+                return n;
+            }
+            fn Sized() type {
+                if (@inComptime()) return [3]u8;
+                return [4]u8;
+            }
+            fn asks() bool {
+                return @inComptime();
+            }
+            fn steps(n: u8) u8 {
+                if (n == 0) return if (asks()) 1 else 2;
+                return steps(n - 1) + 1;
+            }
+            fn swap(a: *u8, b: *u8) void {
+                const t = a.*;
+                a.* = b.*;
+                b.* = if (@inComptime()) t + 1 else t;
+            }
+            fn swaps(k: u8) u8 {
+                var l = [_]u8{ k, k + 1 };
+                swap(&l[0], &l[1]);
+                return l[0] * 10 + l[1];
+            }
+            pub fn main() u8 {
+                that(held() == 2);
+                that((comptime held()) == 5);
+                that(stored(3) == 9);
+                that((comptime stored(3)) == 7);
+                that(sized() == 5);
+                that((comptime sized()) == 4);
+                that(picked() == .run);
+                that((comptime picked()) == .at);
+                that(argument() == 12);
+                that((comptime argument()) == 11);
+                that(generic(u8, 1) == 1);
+                that((comptime generic(u8, 1)) == 3);
+                that(generic(u8, 0) == 2);
+                that(count(u16) == 7);
+                that((comptime count(u16)) == 13);
+                that(@sizeOf(Sized()) == 3);
+                that(steps(2) == 4);
+                that((comptime steps(3)) == 4);
+                that(swaps(1) == 21);
+                that((comptime swaps(1)) == 22);
                 return verdict();
             }
             """),

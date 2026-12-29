@@ -452,12 +452,6 @@ internal sealed partial class ZigLowering
     }
     private CStmt LowerIfStmt(Item condItem, Item thenItem, Item? elseItem)
     {
-        // `if (@inComptime()) { … } else { … }` (std.mem.swap): both arms stay. Emitted code takes the runtime one (the
-        // condition renders `false`), and the comptime interpreter, which reads `@inComptime()` as true, the other.
-        if (IsInComptimeTest(condItem))
-        {
-            return new If(LowerExpr(condItem), LowerStmt(thenItem), elseItem is { } inElse ? LowerStmt(inElse) : null);
-        }
         // A COMPTIME TAG condition (road-to-zig-std S3a) — `builtin.cpu.arch == .x86_64`,
         // `builtin.os.tag != .windows`. Folded before the operand is lowered at all, because the
         // untaken arm is exactly the platform code that must not be lowered: the inline asm, the

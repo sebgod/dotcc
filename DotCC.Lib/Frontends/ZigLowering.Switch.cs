@@ -664,8 +664,9 @@ internal sealed partial class ZigLowering
     /// case label must be a constant of the subject's type.</summary>
     private CExpr CaseLabelValue(Item item, CType sink, CType place)
     {
-        var lowered = LowerExprSink(item, place);
-        if (lowered is not LitInt && sink.Unqualified is CType.Prim { Integer: true } && _ir.ConstEval(lowered) is { } v)
+        CExpr lowered;
+        using (EnterComptimeArgument()) { lowered = LowerExprSink(item, place); }   // zig evaluates it at compile time
+        if (lowered is not LitInt && sink.Unqualified is CType.Prim { Integer: true } && ComptimeLong(lowered) is { } v)
         {
             return ComptimeVarLit(v, sink);
         }
@@ -837,7 +838,7 @@ internal sealed partial class ZigLowering
         {
             using (EnterThrowawayHoist())
             {
-                try { return _ir.EvalComptimeValue(LowerExpr(item)) as IrModule.CtInt; }
+                try { return Foresee(LowerExpr(item)) as IrModule.CtInt; }
                 catch (IrUnsupportedException) { return null; }
             }
         }

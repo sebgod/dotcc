@@ -502,7 +502,7 @@ internal sealed partial class ZigLowering
                 using (EnterThrowawayHoist()) { called = LowerExpr(expr); }
             }
             catch (IrUnsupportedException) { }
-            if (called?.Type.Unqualified is CType.Enum calledEnum && _ir.EvalComptimeValue(called) is IrModule.CtInt { Value: var calledValue }
+            if (called?.Type.Unqualified is CType.Enum calledEnum && Foresee(called) is IrModule.CtInt { Value: var calledValue }
                 && _enumMembers.TryGetValue(calledEnum.Name, out var calledMembers)
                 && calledMembers.FirstOrDefault(m => (System.Int128)m.Value.ConstValue == calledValue).Key is { } calledMember)
             {

@@ -134,7 +134,7 @@ internal sealed partial class IrModule
         ComptimeValue? value = null;
         try
         {
-            value = EvalComptime(init);
+            value = AtComptime(init);
             if (value is CtArray flat) { value = Shaped(flat, sym.Type); }
             return value;
         }
@@ -157,6 +157,35 @@ internal sealed partial class IrModule
     /// The result is a fresh copy, never an alias of a value another variable holds.</summary>
     internal ComptimeValue? EvalComptimeValue(CExpr e) =>
         TryEvalTop(e, allowCalls: true) is { } v ? CloneComptime(v, e.Type) : null;
+
+    /// <summary>The value that <paramref name="e"/> will have when the program comes to it, as far as that can be told now:
+    /// <see cref="EvalComptimeValue"/> for an expression that zig does not evaluate at compile time. The functions it calls
+    /// run as the program runs them, and <paramref name="asked"/> says that one of them does something else at compile time
+    /// (<see cref="AsksInComptime"/>).</summary>
+    internal ComptimeValue? ForeseeValue(CExpr e, out bool asked)
+    {
+        var outer = _asked;
+        _asked = false;
+        try { return TryEvalTop(e, allowCalls: true, atComptime: false) is { } v ? CloneComptime(v, e.Type) : null; }
+        finally { (asked, _asked) = (_asked, outer); }
+    }
+
+    /// <summary>Whether the functions that the interpreter runs are called at compile time in the program too, and not only
+    /// looked at ahead of time (<see cref="ForeseeValue"/>).</summary>
+    private bool _calledAtComptime = true;
+
+    /// <summary>Whether the evaluation has come through a function of <see cref="AsksInComptime"/>.</summary>
+    private bool _asked;
+
+    /// <summary>Evaluate what zig evaluates at compile time wherever it stands: a <c>comptime</c> expression, the initializer
+    /// of a constant.</summary>
+    private ComptimeValue? AtComptime(CExpr e)
+    {
+        var outer = _calledAtComptime;
+        _calledAtComptime = true;
+        try { return EvalComptime(e); }
+        finally { _calledAtComptime = outer; }
+    }
 
     /// <summary>The array that a constant of type <paramref name="type"/> holds when it is declared as a copy of
     /// <paramref name="source"/>: an array, or a pointer to the first element copied. <paramref name="constants"/> gives the
@@ -346,11 +375,11 @@ internal sealed partial class IrModule
     /// <summary>The top-level eval entry: reset the step budget + call frame, then evaluate. A
     /// <see cref="ComptimeAbort"/> (a body construct the interpreter doesn't evaluate) maps to null
     /// (not a compile-time constant); the step-budget overflow surfaces as a loud error.</summary>
-    private ComptimeValue? TryEvalTop(CExpr e, bool allowCalls)
+    private ComptimeValue? TryEvalTop(CExpr e, bool allowCalls, bool atComptime = true)
     {
         // Re-entrant: a body lowered on demand (DemandFuncBody) may fold a constant of its own while an
         // outer evaluation is suspended mid-call, so the outer frame, budget and mode are put back.
-        var (steps, frame, calls) = (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls);
+        var (steps, frame, calls, called) = (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls, _calledAtComptime);
         // The reason a miss is reported for is the OUTERMOST evaluation's: a nested one (a fold during a body lowered on
         // demand) keeps its miss to itself, so the outer diagnostic names what actually stopped the outer evaluation.
         var (outerMiss, nested) = (ComptimeMiss, _topEvalDepth > 0);
@@ -359,12 +388,13 @@ internal sealed partial class IrModule
         _comptimeSteps = 0;
         _comptimeFrame = null;
         _comptimeAllowCalls = allowCalls;
+        _calledAtComptime = atComptime;
         try { return EvalComptime(e); }
         catch (ComptimeAbort ex) { ComptimeMiss ??= ex.Message; return null; }
         catch (ComptimeGoto) { return null; }   // a backward or stray jump: not evaluated
         finally
         {
-            (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls) = (steps, frame, calls);
+            (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls, _calledAtComptime) = (steps, frame, calls, called);
             _topEvalDepth--;
             if (nested) { ComptimeMiss = outerMiss; }
         }
@@ -379,7 +409,8 @@ internal sealed partial class IrModule
     /// body is not something the interpreter runs; <see cref="ComptimeMiss"/> then says why.</summary>
     internal ComptimeValue? EvalComptimeBlock(CStmt body, Symbol result, bool returnIsResult = false)
     {
-        var (steps, frame, calls) = (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls);
+        var (steps, frame, calls, called) = (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls, _calledAtComptime);
+        _calledAtComptime = true;
         _comptimeSteps = 0;
         var local = new Dictionary<Symbol, ComptimeValue>();
         _comptimeFrame = local;
@@ -395,7 +426,7 @@ internal sealed partial class IrModule
         // A function's whole-body `comptime { … return x; }` (task #100): an early `return` IS the block's result.
         catch (ComptimeReturn r) when (returnIsResult) { return r.Value is { } rv ? CloneComptime(rv) : null; }
         catch (ComptimeReturn) { ComptimeMiss ??= "a `return` inside a const's initializer block"; return null; }
-        finally { (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls) = (steps, frame, calls); }
+        finally { (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls, _calledAtComptime) = (steps, frame, calls, called); }
     }
 
     /// <summary>A comptime block run ONE STATEMENT AT A TIME against a persistent frame (task #100): the front end lowers a
@@ -416,7 +447,8 @@ internal sealed partial class IrModule
     /// for the lowering of the next statement.</summary>
     internal (bool Returned, ComptimeValue? Value)? RunComptimeSessionStmt(ComptimeSession session, CStmt stmt)
     {
-        var (steps, frame, calls) = (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls);
+        var (steps, frame, calls, called) = (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls, _calledAtComptime);
+        _calledAtComptime = true;
         _comptimeSteps = session.Steps;
         _comptimeFrame = session.Frame;
         _comptimeAllowCalls = true;
@@ -432,7 +464,7 @@ internal sealed partial class IrModule
         finally
         {
             session.Steps = _comptimeSteps;
-            (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls) = (steps, frame, calls);
+            (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls, _calledAtComptime) = (steps, frame, calls, called);
             foreach (var (sym, value) in session.Frame) { ComptimeGlobals[sym] = value; }
         }
     }
@@ -449,6 +481,15 @@ internal sealed partial class IrModule
     /// bodies).</summary>
     internal System.Func<Symbol, bool>? DemandFuncBody { get; set; }
 
+    /// <summary>The functions that ask whether they run at compile time (zig's <c>@inComptime()</c>), found as their bodies
+    /// were lowered for the program, where the answer is no.</summary>
+    internal HashSet<Symbol> AsksInComptime { get; } = new();
+
+    /// <summary>Asked for the body that a function of <see cref="AsksInComptime"/> has at compile time, which is another one
+    /// than the program's: the two answers settle conditions, constants and sizes while the body is lowered. Null while the
+    /// body is being lowered. Installed by the Zig front-end with <see cref="DemandFuncBody"/>.</summary>
+    internal System.Func<Symbol, FuncDef?>? DemandComptimeBody { get; set; }
+
     private static bool InLongRange(System.Int128 v) =>
         v >= long.MinValue && v <= long.MaxValue;
 
@@ -458,14 +499,25 @@ internal sealed partial class IrModule
     internal CExpr? ResolveComptimeFold(CExpr inner)
     {
         ComptimeMiss = null;
-        if (TryEvalTop(inner, allowCalls: true) is not { } v) { return null; }
+        var outer = _asked;
+        _asked = false;
+        try
+        {
+            if (TryEvalTop(inner, allowCalls: true) is not { } v) { return null; }
+            // An enum-typed call (`comptime Indexer.keyForIndex(i)`) evaluates to its tag integer, which C# will not store
+            // into the enum without a cast (`E key = 0UL;` had been emitted).
+            return inner.Type?.Unqualified is CType.Enum or CType.ErrorUnion ? SpliceAt(v, inner.Type) : Splice(v);
+        }
         // A value with no C# literal form (a struct with a non-zero inline-array field: std.Target's
         // `Feature.Set{ .ints = … }`) keeps the expression it came from. The fold's callee is interpreted, so
-        // it is pure, and running it yields the same value.
-        // An enum-typed call (`comptime Indexer.keyForIndex(i)`) evaluates to its tag integer, which C# will not store
-        // into the enum without a cast (`E key = 0UL;` had been emitted).
-        try { return inner.Type?.Unqualified is CType.Enum or CType.ErrorUnion ? SpliceAt(v, inner.Type) : Splice(v); }
-        catch (UnspliceableComptime) { return inner; }
+        // it is pure, and running it yields the same value, unless it does something else at compile time.
+        catch (UnspliceableComptime) when (!_asked) { return inner; }
+        catch (UnspliceableComptime)
+        {
+            ComptimeMiss = "a value that C# has no literal for, of a function that does something else at runtime (`@inComptime()`)";
+            return null;
+        }
+        finally { _asked = outer; }
     }
 
     /// <summary>A comptime value C# cannot write as a literal (see <see cref="ResolveComptimeFold"/>).</summary>
@@ -890,10 +942,6 @@ internal sealed partial class IrModule
                     ? new CtInt(big, i.Type)
                     : null;
 
-            // `@inComptime()`: true inside an interpreted call or block; a lowering-time fold (no frame) sees the runtime
-            // `false`, so runtime code keeps its runtime branch.
-            case LitBool { InComptime: true } when _comptimeFrame is not null:
-                return new CtBool(true);
             case LitBool lb:
                 return new CtBool(lb.Value);
 
@@ -928,7 +976,7 @@ internal sealed partial class IrModule
                 // needs the value DURING lowering, before the post-pass runs).
                 // A LIVE reference to a comptime aggregate variable (E3) reads the current value instead, but for a constant
                 // made from one, which keeps the value the variable had there.
-                return EvalComptime(cf.Live && _constantInits is null ? cf.Inner : cf.Resolved ?? cf.Inner);
+                return AtComptime(cf.Live && _constantInits is null ? cf.Inner : cf.Resolved ?? cf.Inner);
 
             case Cast c:
                 return EvalCast(c);
@@ -1720,6 +1768,11 @@ internal sealed partial class IrModule
             return null;
         }
         var fn = FindFuncDef(cs);
+        if (fn is not null && AsksInComptime.Contains(cs))
+        {
+            _asked = true;
+            if (_calledAtComptime) { fn = DemandComptimeBody?.Invoke(cs); }
+        }
         if (fn is null || fn.Variadic || fn.Params.Count != c.Args.Count)
         {
             ComptimeMiss ??= $"a call to '{cs.Name}' (no lowered body with {c.Args.Count} parameters)";

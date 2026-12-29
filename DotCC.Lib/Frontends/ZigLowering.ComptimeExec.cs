@@ -42,6 +42,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     "`comptime` here is only supported on a `var`/`const` value declaration");
         }
+        using var comptime = EnterComptime();   // the initializer of one is evaluated at compile time
         // A comptime STRING var (`comptime var literal: []const u8 = "";`, std.Io.Writer.print).
         if (AsLitStr(TryEvalComptime(initItem)) is LitStr initStr)
         {

@@ -63,6 +63,7 @@ internal sealed class ZigFrontend : IFrontend
         var moduleGraph = new ZigModuleGraph(stdRoot);
         // The comptime engine's E2: while Zig lowers, the interpreter may ask for a callee's body now.
         ir.DemandFuncBody = moduleGraph.TryLowerBodyOnDemand;
+        ir.DemandComptimeBody = moduleGraph.ComptimeBody;
         var files = new List<(string Path, string Source, Item Tree)>();
         foreach (var path in paths)
         {
@@ -113,6 +114,7 @@ internal sealed class ZigFrontend : IFrontend
         // rejected any runtime call to it, so its runtime copy, which C# could not spell, goes.
         ir.Functions.RemoveAll(f => ZigLowering.HasComptimeOnlySignature(f.Sym));
         ir.DemandFuncBody = null;
+        ir.DemandComptimeBody = null;
         if (asObject)
         {
             privates.AddRange(ir.Functions.Skip(functionsOfC).Select(f => f.Sym).Concat(ir.Globals.Skip(globalsOfC).Select(g => g.Sym))
