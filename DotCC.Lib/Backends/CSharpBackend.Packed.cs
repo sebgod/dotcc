@@ -151,9 +151,12 @@ internal sealed partial class CSharpBackend
     // ---- a property has no address, and C# will not store into what it gives ----
 
     /// <summary>Whether <paramref name="m"/> names a field of a packed struct that is a property.</summary>
-    private bool IsPackedProperty(Member m) =>
-        IrModule.MemberOwner(m) is { } owner && _module is { } module && module.IsPackedStruct(owner.Name)
-        && module.FieldPlaceOf(owner.Name, m.Field) is { Field.IsBitField: true };
+    private bool IsPackedProperty(Member m) => IrModule.MemberOwner(m) is { } owner && IsPackedProperty(owner, m.Field);
+
+    /// <summary>Whether the field <paramref name="name"/> of <paramref name="owner"/> is a property of a packed struct.</summary>
+    private bool IsPackedProperty(CType owner, string name) =>
+        owner.Unqualified is CType.Named named && _module is { } module && module.IsPackedStruct(named.Name)
+        && module.FieldPlaceOf(named.Name, name) is { Field.IsBitField: true };
 
     /// <summary>The outermost packed property that <paramref name="lvalue"/> is, or lies inside of by value, with the names
     /// of the fields that lead from it to the lvalue (none when the lvalue is the property). Null when no property is on the
