@@ -15,7 +15,7 @@ internal sealed partial class ZigLowering
 {
     /// <summary>Lower a captured <c>if</c> statement: <c>if (opt) |x|</c> over an optional, an optional pointer or an
     /// error union (with <c>else |e|</c>). <paramref name="byRef"/> is the by-ref form <c>if (opt) |*x|</c> (task #94):
-    /// <c>x</c> points AT the payload in place (a value optional's through <c>ZigMem.OptionalPayload</c>, an optional
+    /// <c>x</c> points AT the payload in place (a value optional's <c>o.?</c>, an optional
     /// pointer's own slot), so the condition is used as the lvalue it names rather than copied.</summary>
     private CStmt LowerIfCapture(Item condItem, string capName, Item thenItem, Item? elseItem, string? errCapName,
         bool byRef = false, bool thenCaptured = true)
@@ -46,10 +46,19 @@ internal sealed partial class ZigLowering
         var pre = new List<CStmt>();
         CExpr condRef;
         // By ref, the condition IS the storage the capture points into (`@field(init_values, tag)`), so a repeatable
-        // lvalue is used as is; anything else is a temporary, and the capture points into that.
+        // lvalue is used as is, and any other is reached through its address, evaluated once (`list[next()].o`). What is no
+        // place is a temporary, and the capture points into that.
+        var isConst = byRef && IsReadOnly(condItem, cond);
         if (cond is VarRef || byRef && cond.IsLValue && IsRepeatableLValue(cond))
         {
             condRef = cond;
+        }
+        else if (byRef && cond.IsLValue && !IsTemporary(condItem) && !IsPartOfPicked(condItem, cond))
+        {
+            var place = AddressOfLValue(cond);
+            var tmp = _symbols.Declare(new Symbol { Name = "__cap", Kind = SymKind.Var, Type = place.Type });
+            pre.Add(new DeclStmt(new List<LocalDecl> { new(tmp, place) }));
+            condRef = new Unary(UnOp.Deref, new VarRef(tmp) { Type = place.Type, IsLValue = true }) { Type = cond.Type, IsLValue = true };
         }
         else
         {
@@ -69,15 +78,14 @@ internal sealed partial class ZigLowering
                     "zig `if (optional) |x| … else |e|`: an optional has no error to capture (use a plain `else`)");
             }
             test = new Member(condRef, "HasValue", false) { Type = CType.Bool };
-            payloadInit = new Member(condRef, "Value", false) { Type = opt.Inner };
+            payloadInit = new Member(condRef, "Value", false) { Type = opt.Inner, IsLValue = true };
             payloadType = opt.Inner;
             if (byRef)
             {
                 // Into a `const` optional, or one that a call returned, the capture is a `*const T` (a store through it is
                 // rejected, task #95).
-                payloadType = new CType.Pointer(IsConstStorage(cond) || IsTemporary(condItem) ? opt.Inner.WithQuals(TypeQual.Const) : opt.Inner);
-                payloadInit = new Call("ZigMem.OptionalPayload", new List<CExpr> { AddressOfLValue(condRef) },
-                    new List<CType> { new CType.Pointer(cond.Type) }) { Type = payloadType };
+                payloadType = new CType.Pointer(isConst ? opt.Inner.WithQuals(TypeQual.Const) : opt.Inner);
+                payloadInit = AddressOfLValue(payloadInit) with { Type = payloadType };
             }
         }
         else if (IsNullablePointer(ct))
@@ -94,7 +102,7 @@ internal sealed partial class ZigLowering
             {
                 // `|*p|` of an optional pointer points at the pointer variable itself (a `*const` one when the variable is).
                 payloadInit = AddressOfLValue(condRef);
-                if (IsConstStorage(cond) || IsTemporary(condItem)) { payloadInit = payloadInit with { Type = new CType.Pointer(cond.Type.WithQuals(TypeQual.Const)) }; }
+                if (isConst) { payloadInit = payloadInit with { Type = new CType.Pointer(cond.Type.WithQuals(TypeQual.Const)) }; }
                 payloadType = payloadInit.Type;
             }
         }
@@ -117,7 +125,7 @@ internal sealed partial class ZigLowering
             {
                 if (errCapName is not null && errCapName != "_")
                 {
-                    var errSym = _symbols.Declare(new Symbol { Name = errCapName, Kind = SymKind.Var, Type = CType.ErrorSet });
+                    var errSym = DeclareCapture(errCapName, CType.ErrorSet);
                     errStmts.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(condRef, "Code", false) { Type = CType.ErrorSet }) }));
                 }
                 if (elseItem is not null) { errStmts.Add(LowerStmt(elseItem)); }
@@ -128,7 +136,7 @@ internal sealed partial class ZigLowering
             {
                 if (capName != "_")
                 {
-                    var okSym = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = eu.Payload });
+                    var okSym = DeclareCapture(capName, eu.Payload);
                     okStmts.Add(new DeclStmt(new List<LocalDecl> { new(okSym, new Member(condRef, "Value", false) { Type = eu.Payload }) }));
                 }
                 okStmts.Add(LowerStmt(thenItem));
@@ -149,7 +157,7 @@ internal sealed partial class ZigLowering
         var thenStmts = new List<CStmt>();
         using (EnterSymbolScope())
         {
-            var capSym = capName == "_" ? null : _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
+            var capSym = capName == "_" ? null : DeclareCapture(capName, payloadType);
             thenStmts.Add(LowerStmt(thenItem));
             if (capSym is not null) { thenStmts.Insert(0, BindPayload(capSym, payloadInit, thenStmts)); }
         }
@@ -165,6 +173,15 @@ internal sealed partial class ZigLowering
         }
         return ifStmt;
     }
+    /// <summary>Declare what a payload capture binds. zig assigns to none ("cannot assign to constant"), whether it holds the
+    /// payload or the pointer to it.</summary>
+    private Symbol DeclareCapture(string name, CType type)
+    {
+        var capture = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = type });
+        _zigConstBindings.Add(capture);
+        return capture;
+    }
+
     /// <summary><c>&amp;lvalue</c>, marking the variable at its root address-taken, as <c>&amp;x</c> in source does.</summary>
     private static CExpr AddressOfLValue(CExpr lvalue)
     {
@@ -368,7 +385,7 @@ internal sealed partial class ZigLowering
         // then-branch: bind the payload to `x`, then lower the then value (which may use `x`).
         var thenStmts = new List<CStmt>();
         using var thenScope = EnterSymbolScope();
-        var capSym = capName == "_" ? null : _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
+        var capSym = capName == "_" ? null : DeclareCapture(capName, payloadType);
         var thenVal = LowerCaptureBranch(thenItem, sink, thenStmts);
         if (capSym is not null) { thenStmts.Insert(0, BindPayload(capSym, payloadInit, [.. thenStmts, new ExprStmt(thenVal)])); }
         thenScope.Dispose();

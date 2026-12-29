@@ -331,7 +331,7 @@ internal sealed partial class ZigLowering
             {
                 if (capture is { } cap && cap != "_")
                 {
-                    var capSym = _symbols.Declare(new Symbol { Name = cap, Kind = SymKind.Var, Type = subject.Type });
+                    var capSym = DeclareCapture(cap, subject.Type);
                     stmts.Add(new DeclStmt(new List<LocalDecl> { new(capSym, subject) }));
                 }
                 var stmt = body();

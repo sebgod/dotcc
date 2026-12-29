@@ -186,7 +186,7 @@ internal sealed partial class ZigLowering
             union = HoistCatchUnion(union, pre);
             if (capName != "_")
             {
-                var errSym = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = CType.ErrorSet });
+                var errSym = DeclareCapture(capName, CType.ErrorSet);
                 pre.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(union, "Code", false) { Type = CType.ErrorSet }) }));
             }
         }
@@ -482,7 +482,7 @@ internal sealed partial class ZigLowering
             var onFail = new List<CStmt>();
             if (capture is { } cap && cap != "_")
             {
-                var errSym = _symbols.Declare(new Symbol { Name = cap, Kind = SymKind.Var, Type = CType.ErrorSet });
+                var errSym = DeclareCapture(cap, CType.ErrorSet);
                 onFail.Add(new DeclStmt(new List<LocalDecl> { new(errSym, new Member(lhsRef, "Code", false) { Type = CType.ErrorSet }) }));
             }
             if (switchResult is { } result)

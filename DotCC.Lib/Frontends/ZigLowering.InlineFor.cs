@@ -249,7 +249,7 @@ internal sealed partial class ZigLowering
                 var elem = elementAt(i);
                 var type = captures[k].ByRef ? new CType.Pointer(element) : element;
                 if (captures[k].ByRef) { elem = new Unary(UnOp.AddrOf, elem) { Type = type }; }
-                var sym = _symbols.Declare(new Symbol { Name = captures[k].Name, Kind = SymKind.Var, Type = type });
+                var sym = DeclareCapture(captures[k].Name, type);
                 decls.Add(new DeclStmt(new List<LocalDecl> { new(sym, elem) }));
             }
             _inlineUnrollDepth++;

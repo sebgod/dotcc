@@ -1834,15 +1834,16 @@ internal sealed partial class ZigLowering
     /// points at, with that array type, or (null, null): an explicit <c>&amp;</c> strips back to its operand, a variable is
     /// retyped (the two share one C# representation, the element pointer), and any other value is read through. An element
     /// or a field is not retyped in place: an array-typed <c>all[1]</c> means a row of a two-dimensional array, and an
-    /// array-typed field its inline storage, neither of which is the pointer stored there (GH #375).</summary>
+    /// array-typed field its inline storage, neither of which is the pointer stored there (GH #375). An array-typed call is an
+    /// array that the function returns, a value that nobody stores to.</summary>
     private static (CExpr? Array, CType.Array? Type) PointedArray(CExpr value)
     {
         if (value.Type.Unqualified is not CType.Pointer { Pointee.Unqualified: CType.Array pa }) { return (null, null); }
         return Unparen(value) switch
         {
             Unary { Op: UnOp.AddrOf, Operand: var addressed } => (addressed, pa),
-            DotCC.Ir.Index or Member => (new Unary(UnOp.Deref, value) { Type = pa, IsLValue = true }, pa),
-            _ => (value with { Type = pa }, pa),
+            VarRef or LitStr => (value with { Type = pa }, pa),
+            _ => (new Unary(UnOp.Deref, value) { Type = pa, IsLValue = true }, pa),
         };
     }
 
