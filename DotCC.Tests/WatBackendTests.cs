@@ -75,6 +75,24 @@ public sealed class WatBackendTests
         }
     }
 
+    [Fact]
+    public void A_zig_packed_struct_loads_its_fields_from_a_unit_that_holds_their_bits()
+    {
+        // `b` is bits 3..9 of a two-byte struct: the unit is the two bytes at 0, shifted by 3 and masked to 7 bits (GH #484).
+        var wat = WatZig("""
+            const P = packed struct { a: u3, b: u7 };
+            fn b(p: *P) u7 { return p.b; }
+            pub fn main() u8 {
+                var v = P{ .a = 5, .b = 100 };
+                return b(&v);
+            }
+            """);
+        var body = Body(wat, "b");
+        body.ShouldContain("i32.load16_u");
+        body.ShouldContain("i32.const 3");
+        body.ShouldContain("i32.const 127");
+    }
+
     /// <summary>Emit wat for a Zig translation unit (the <c>.zig</c> extension routes
     /// <see cref="Compiler.EmitWat"/> to the Zig front-end, same shared IR + backend).</summary>
     private static string WatZig(string body)

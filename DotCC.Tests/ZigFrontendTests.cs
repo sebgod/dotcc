@@ -1952,18 +1952,18 @@ public sealed class ZigFrontendTests
     }
 
     [Fact]
-    public void Lowers_a_packed_struct_with_pack1_layout()
+    public void Lowers_a_packed_struct_over_its_backing_integer()
     {
-        // Milestone R, part 2 — `packed struct` removes inter-field padding: dotcc emits
-        // [StructLayout(Sequential, Pack=1)] (V1 byte-packs, not bit-packs).
+        // A `packed struct` is its backing integer (GH #484): four u8 are a u32, and each, filling its byte, is a field.
         var cs = EmitZig(
             "const P = packed struct { a: u8, b: u8, c: u8, d: u8 };\n" +
             "pub fn main() u8 {\n" +
             "    var p: P = .{ .a = 1, .b = 2, .c = 3, .d = 4 };\n" +
             "    return @intCast(@as(u32, p.a) + p.b + p.c + p.d);\n" +
             "}\n");
-        cs.ShouldContain("LayoutKind.Sequential, Pack = 1)]");
-        cs.ShouldContain("struct P");
+        cs.ShouldContain("LayoutKind.Explicit)]\nstruct P");
+        cs.ShouldContain("private uint __bits;");
+        cs.ShouldMatch(@"FieldOffset\(3\)\]\s*public byte d;");
     }
 
     [Fact]

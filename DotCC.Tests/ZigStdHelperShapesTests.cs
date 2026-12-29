@@ -367,7 +367,7 @@ public sealed class ZigStdHelperShapesTests
     }
 
     [Fact]
-    public void A_struct_layout_folds_and_a_packed_struct_compares_by_its_bytes()
+    public void A_struct_layout_folds_and_a_packed_struct_compares_by_its_backing_integer()
     {
         var cs = EmitZig("""
             const Flags = packed struct { lo: u4, hi: u4 };
@@ -386,8 +386,8 @@ public sealed class ZigStdHelperShapesTests
                 return kind(Plain) * 100 + kind(Ext) * 10 + kind(Flags) + @intFromBool(a == b);
             }
             """);
-        // Each instance returns its folded prong (task #70); zig's packed `==` compares the backing storage.
-        cs.ShouldContain("public static bool operator ==(Flags a, Flags b) => System.MemoryExtensions.SequenceEqual(");
+        // Each instance returns its folded prong (task #70); zig's packed `==` compares the backing integer.
+        cs.ShouldContain("public static bool operator ==(Flags a, Flags b) => a.__bits == b.__bits;");
         cs.ShouldNotContain("operator ==(Ext a");
         cs.ShouldContain("(a == b)");
     }
@@ -4877,7 +4877,7 @@ public sealed class ZigStdHelperShapesTests
         // Task #156 (std.crypto.blake3's `Flags = packed struct(u8) { chunk_start: bool, … }`): a packed `bool` is a 1-bit
         // field, so the struct is one byte (`@sizeOf` 1, and 2 for the u16 one) and `@bitCast` to u8 no longer throws; the
         // `u8 | u8` operand C# widens to int is narrowed back to the destination's size. zig returns 2.
-        cs.ShouldContain("private byte __bf0;\n    public CBool a { get => (CBool)(((uint)(__bf0 >> 0) & 1u));");
+        cs.ShouldContain("private byte __bits;\n    public CBool a { get => (CBool)(((((ulong)__bits) >> 0) & 1UL) != 0 ? 1 : 0);");
         cs.ShouldContain("System.Runtime.CompilerServices.Unsafe.BitCast<byte, Flags>((byte)(Flags_toInt(self) | Flags_toInt(other)))");
     }
 

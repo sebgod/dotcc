@@ -551,7 +551,7 @@ internal sealed partial class ZigLowering
             }
             // `s: [8]u32 align(16)` (std.crypto.sha2): the alignment only places the field in memory, which C#'s own
             // layout decides; the field itself is as unaligned. (A leniency: `@alignOf` / `@sizeOf` may differ from zig.)
-            fields.Add(PackedAwareField(f.Name, f.Type, layout));
+            fields.Add(new StructField(f.Name, LowerType(f.Type)));
             // The raw default AST, lowered lazily when a literal omits the field.
             if (f.Default is { } fieldDefault) { _structFieldDefaults[(name, f.Name)] = fieldDefault; }
         }
@@ -597,24 +597,6 @@ internal sealed partial class ZigLowering
         EnterComptimeProng(prong, payload);
         try { return LowerType(typeItem); }
         finally { ExitComptimeProng(); }
-    }
-
-    /// <summary>A struct field, as a BIT-field in a <c>packed struct</c> when its integer type is declared narrower than
-    /// the type it lowers to (std.hash_map's <c>Metadata = packed struct { fingerprint: u7, used: u1 }</c>, one byte in
-    /// zig, which <c>@bitCast</c>s to a <c>u8</c>): the backend packs a run of bit-fields into shared storage units, so
-    /// the struct's size and bit positions match zig's for these byte-sized runs.</summary>
-    private StructField PackedAwareField(string name, Item typeAst, AggregateLayout layout)
-    {
-        var type = LowerType(typeAst);
-        // A `bool` is ONE bit of a packed struct (std.crypto.blake3's `Flags = packed struct(u8) { chunk_start: bool, … }`,
-        // task #156), as C's `_Bool b : 1` is: a whole CBool field made the struct 8 bytes and its `@bitCast` to u8 throw.
-        if (layout == AggregateLayout.Packed && type.Unqualified is CType.Prim { Name: "_Bool" })
-        {
-            return new StructField(name, type, 1);
-        }
-        return layout == AggregateLayout.Packed && type.Unqualified is CType.Prim { Integer: true, FillsStorage: false, Bits: > 0 and var bits }
-            ? new StructField(name, type, bits)
-            : new StructField(name, type);
     }
 
     /// <summary>Register an in-function <c>const P = struct { … };</c> (wall-plan W2) on the fly

@@ -69,8 +69,8 @@ public sealed class ZigContainerScopeTests
                 return m.fingerprint;
             }
             """);
-        // A packed struct's `u7` / `u1` fields are bit-fields of one byte (task #51), typed through the container const.
-        cs.ShouldContain("public byte fingerprint { get => (byte)(((uint)(__bf0 >> 0) & 127u));");
+        // A packed struct's `u7` / `u1` fields are bits of one byte (task #51), typed through the container const.
+        cs.ShouldContain("public byte fingerprint { get => (byte)((((ulong)__bits) >> 0) & 127UL);");
         cs.ShouldMatch(@"new Metadata \{ fingerprint = \(?5");
     }
 

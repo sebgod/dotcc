@@ -104,8 +104,9 @@ internal sealed partial class WatBackend
         foreach (var m in si.Members)
         {
             if (m.FieldType.Unqualified is CType.VoidType) { continue; }
-            if (Unit.FieldPlaceOf(name, m.Name) is { Field.IsBitField: true } place)
+            if (Unit.FieldPlaceOf(name, m.Name) is { Field.IsBitField: true } bitPlace)
             {
+                var place = Loadable(name, bitPlace);
                 if (place.Field.BitWidth is not { } width || width == 0 || m.Value is DefaultLit) { continue; }
                 var unit = BitUnitType(place);
                 var code = Capture(() =>

@@ -1595,8 +1595,9 @@ internal sealed partial class WatBackend
         foreach (var m in si.Members)
         {
             if (m.FieldType.Unqualified is CType.VoidType) { continue; }
-            if (Unit.FieldPlaceOf(name, m.Name) is { Field.IsBitField: true } bitField)
+            if (Unit.FieldPlaceOf(name, m.Name) is { Field.IsBitField: true } bitPlace)
             {
+                var bitField = Loadable(name, bitPlace);
                 // The unit is zeroed and may hold other fields already: or this one in.
                 if (bitField.Field.BitWidth == 0 || m.Value is DefaultLit) { continue; }
                 var unit = BitUnitType(bitField);
@@ -3035,6 +3036,13 @@ internal sealed partial class WatBackend
                 break;
             }
             case UnOp.AddrOf:
+                // A bit-field of a zig packed struct has no address (GH #561); its unit's would be the wrong one.
+                if (u.Operand is Member packedField && BitFieldPlace(packedField) is not null && Unit.IsPackedStruct(MemberOwner(packedField)))
+                {
+                    throw new IrUnsupportedException(
+                        $"zig: the address of field '{packedField.Field}' of packed struct '{MemberOwner(packedField)}' is not "
+                        + "supported: it does not start on a byte and fill a type of its own. See GH #561.");
+                }
                 // &lvalue — the address machinery (frame slot, *p, a[i]).
                 EmitAddress(u.Operand);
                 break;
@@ -5928,14 +5936,26 @@ internal sealed partial class WatBackend
     private int MemberOffset(Member m)
     {
         var name = MemberOwner(m);
-        return Unit.OffsetOfConst(name, m.Field)
+        // A bit-field's place, not its `offsetof`: in a packed struct the unit may start before the field's first bit.
+        return Unit.FieldPlaceOf(name, m.Field)?.Offset
             ?? throw new IrUnsupportedException($"the wat target cannot place member '{m.Field}' of {name}");
     }
 
     /// <summary>The place of the bit-field <paramref name="m"/> names, or null when the member
     /// is not a bit-field.</summary>
     private IrModule.FieldPlace? BitFieldPlace(Member m) =>
-        Unit.FieldPlaceOf(MemberOwner(m), m.Field) is { Field.IsBitField: true } place ? place : null;
+        Unit.FieldPlaceOf(MemberOwner(m), m.Field) is { Field.IsBitField: true } place ? Loadable(MemberOwner(m), place) : null;
+
+    /// <summary>The bit-field at <paramref name="place"/> of <paramref name="owner"/>, refused where this target cannot load
+    /// and store it: a field of a zig packed struct that needs a unit of more than 8 bytes, or that is off a byte boundary
+    /// (or narrower than its type) and is no integer, bool or enum (GH #484).</summary>
+    private IrModule.FieldPlace Loadable(string owner, IrModule.FieldPlace place) =>
+        Unit.IsPackedStruct(owner)
+        && (place.UnitBytes == 0 || place.Field.Type.Unqualified is not (CType.Prim { Integer: true } or CType.Enum))
+            ? throw new IrUnsupportedException(
+                $"the wat target cannot yet load the field '{place.Field.Name}' of packed struct '{owner}': it does not fill "
+                + "a type of its own, and it is no integer, bool or enum within one unit of 8 bytes")
+            : place;
 
     /// <summary>The struct or union a member access reads from.</summary>
     private static string MemberOwner(Member m) => IrModule.MemberOwner(m)?.Name

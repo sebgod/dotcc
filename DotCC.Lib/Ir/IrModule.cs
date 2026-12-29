@@ -25,9 +25,9 @@ internal sealed partial class IrModule
     // Whether each registered aggregate is a union — drives the compile-time layout
     // model (offsetof folding) and is set alongside every StructFields entry.
     internal Dictionary<string, bool> StructIsUnion { get; } = new(StringComparer.Ordinal);
-    // Byte-packed structs (Zig `packed struct`): the compile-time layout model drops
-    // inter-field padding + aligns to 1 for these, so `@sizeOf`/`offsetof` match the
-    // emitted [StructLayout(Sequential, Pack=1)] runtime layout. (Zig front-end only.)
+    // Zig `packed struct`s (and no C aggregate, whose `packed` is in StructGnu): a struct among them is laid out as its
+    // backing integer, its fields taking their bits from bit 0 with no gaps (see PlacePacked), and the C# backend emits it
+    // so (GH #484).
     internal HashSet<string> PackedStructs { get; } = new(StringComparer.Ordinal);
     // C aggregates defined under `#pragma pack(N)`: name → N, the cap on every
     // member's alignment and on the aggregate's own, as the emitted
@@ -317,6 +317,7 @@ internal sealed partial class IrModule
     {
         if (!StructFields.TryGetValue(name, out var fields)) { return (0, 1); } // opaque/unknown
         var isUnion = StructIsUnion.GetValueOrDefault(name);
+        if (!isUnion && PackedStructs.Contains(name)) { return PlacePacked(name, fields, places); }
         var gnu = StructGnu.GetValueOrDefault(name);
         var packed = PackedStructs.Contains(name) || gnu.Packed;   // no inter-field padding
         var cap = StructPack.GetValueOrDefault(name);   // #pragma pack(N): no alignment beyond N
@@ -365,6 +366,81 @@ internal sealed partial class IrModule
         align = Math.Max(align, gnu.Align);
         return (RoundUp(isUnion ? size : off, align), align);
     }
+
+    /// <summary>
+    /// Lay out a zig <c>packed struct</c> (GH #484): its fields take their bits in order from bit 0, with no gaps, and it
+    /// has the size and alignment of the integer as wide as their total. Past 128 bits, which no integer here holds, the
+    /// alignment is 16 and the size rounds up to it. A field that starts on a byte and fills its type is placed as any
+    /// field is. Any other one is placed as a bit-field of its width: in a storage unit of 1, 2, 4 or 8 bytes inside the
+    /// struct that holds all its bits, or, where it needs more, in none (<see cref="FieldPlace.UnitBytes"/> 0).
+    /// </summary>
+    private (int Size, int Align) PlacePacked(string name, List<StructField> fields, List<FieldPlace>? places)
+    {
+        var widths = new int[fields.Count];
+        var total = 0;
+        for (var i = 0; i < fields.Count; i++)
+        {
+            widths[i] = PackedBitsOf(fields[i].Type, name, fields[i].Name);
+            total += widths[i];
+        }
+        var size = total == 0 ? 0 : ((CType.Prim)CType.IntegerOf(total, signed: false)).Bytes;
+        var align = Math.Clamp(size, 1, 16);
+        if (places is null) { return (size, align); }
+        var bit = 0;
+        for (var i = 0; i < fields.Count; i++)
+        {
+            var (f, width) = (fields[i], widths[i]);
+            var at = bit / 8;
+            var within = bit % 8;
+            bit += width;
+            if (width == 0 || within == 0 && width == Layout(f.Type).Size * 8)
+            {
+                places.Add(new FieldPlace(f, at, 0, 0));
+                continue;
+            }
+            var unit = (within + width) switch { <= 8 => 1, <= 16 => 2, <= 32 => 4, <= 64 => 8, _ => 0 };
+            // A unit that would reach past the struct starts earlier instead.
+            var start = unit > 0 && at + unit > size ? size - unit : at;
+            places.Add(new FieldPlace(f with { BitWidth = width }, start, within + (at - start) * 8, unit));
+        }
+        return (size, align);
+    }
+
+    /// <summary>The bits a field of type <paramref name="type"/> takes in a zig <c>packed struct</c>: an integer's, float's
+    /// or enum tag's width, 1 for a <c>bool</c>, 64 for a pointer, a nested packed struct's total, a packed union's widest
+    /// field and none for a type of size zero. Any other type has no bit layout and is refused.</summary>
+    private int PackedBitsOf(CType type, string owner, string field)
+    {
+        if (IsZeroSize(type)) { return 0; }
+        switch (type.Unqualified)
+        {
+            case CType.Prim { Name: "_Bool" }: return 1;
+            case CType.Prim { IsComptimeInt: false } p: return p.Bits;
+            case CType.Enum e: return PackedBitsOf(e.Underlying, owner, field);
+            case CType.Pointer or CType.Func: return 64;
+            case CType.Float128Type: return 128;
+            case CType.Named n when StructFields.TryGetValue(n.Name, out var inner):
+                if (StructIsUnion.GetValueOrDefault(n.Name))
+                {
+                    return inner.Count == 0 ? 0 : inner.Max(f => PackedBitsOf(f.Type, n.Name, f.Name));
+                }
+                if (PackedStructs.Contains(n.Name)) { return inner.Sum(f => PackedBitsOf(f.Type, n.Name, f.Name)); }
+                break;
+        }
+        throw new IrUnsupportedException(
+            $"zig: the field '{field}' of packed struct '{owner}' is a {type.Describe()}, which has no bit layout: a packed "
+            + "struct holds integers, bools, enums, floats, pointers and other packed structs and unions");
+    }
+
+    /// <summary>The <c>@bitSizeOf</c> of the zig <c>packed struct</c> <paramref name="name"/>, the sum of its fields' bits,
+    /// or null when it is no packed struct.</summary>
+    internal int? PackedBitSize(string name) =>
+        IsPackedStruct(name) && StructFields.TryGetValue(name, out var fields)
+            ? fields.Sum(f => PackedBitsOf(f.Type, name, f.Name))
+            : null;
+
+    /// <summary>Whether <paramref name="name"/> is a zig <c>packed struct</c>, not a packed union.</summary>
+    internal bool IsPackedStruct(string name) => PackedStructs.Contains(name) && !StructIsUnion.GetValueOrDefault(name);
 
     /// <summary>
     /// The layout gcc gives a packed struct or union with bit-fields in it: gcc packs the bits of
@@ -452,9 +528,12 @@ internal sealed partial class IrModule
 
     /// <summary>The byte offset of <paramref name="member"/> within struct
     /// <paramref name="structName"/> (0 for any union member), or null if unknown. For a
-    /// bit-field, the offset of its storage unit.</summary>
+    /// bit-field, the offset of its storage unit, and for a field of a zig packed struct the byte its first bit is
+    /// in.</summary>
     internal int? OffsetOfConst(string structName, string member) =>
-        FieldPlaceOf(structName, member)?.Offset;
+        FieldPlaceOf(structName, member) is { } place
+            ? place.Offset + (IsPackedStruct(structName) ? place.BitOffset / 8 : 0)
+            : null;
 
     /// <summary>Where one field of a struct or union lives in the layout model: the byte
     /// <see cref="Offset"/> of the field, or, for a bit-field, of the storage unit it shares
