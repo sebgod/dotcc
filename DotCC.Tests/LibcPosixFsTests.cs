@@ -286,6 +286,52 @@ public sealed unsafe class LibcPosixFsTests
         RealPath("").ShouldBe((null, ENOENT));
     }
 
+    // ---- realpath: the walk with the Windows rules --------------------------
+
+    private const string Volume = "Volume{01234567-89ab-cdef-0123-456789abcdef}";
+
+    [Theory]
+    [InlineData(Volume, true)]
+    [InlineData(Volume + @"\dir\", true)]
+    [InlineData(@"\\?\" + Volume + @"\dir", true)]
+    [InlineData(@"\??\" + Volume, true)]
+    [InlineData("Volume", false)]
+    [InlineData(@"Volume{x}\dir", false)]
+    [InlineData(@"..\" + Volume, false)]
+    [InlineData(@"C:\dir", false)]
+    [InlineData(@"\\?\C:\dir", false)]
+    public void realpath_tells_a_volume_name_target(string target, bool expected)
+        => IsVolumeNameTarget(target).ShouldBe(expected);
+
+    [Theory]
+    [InlineData(@"C:\t\a\..\s", @"C:\t\s")]
+    [InlineData(@"C:\t\c-link\f", @"C:\t\a\b\f")]
+    // ".." in a target leaves the text before "c-link" is followed.
+    [InlineData(@"C:\t\t-link", @"C:\t\s")]
+    [InlineData(@"C:\t\m-link", @"C:\t\s")]
+    [InlineData(@"C:\t\rooted\f", @"C:\t\a\b\f")]
+    [InlineData(@"C:\t\mount\f", @"C:\t\mount\f")]
+    [InlineData(@"C:\..", @"C:\")]
+    public void realpath_walk_follows_the_windows_rules(string path, string expected)
+    {
+        // Path.GetPathRoot and Path.GetFullPath read a Windows path only on Windows.
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "the Windows path rules need a Windows host");
+        var tree = new System.Collections.Generic.Dictionary<string, (bool IsDirectory, string? Target)>
+        {
+            [@"C:\"] = Dir, [@"C:\t"] = Dir, [@"C:\t\a"] = Dir, [@"C:\t\a\b"] = Dir,
+            [@"C:\t\a\b\f"] = Plain, [@"C:\t\s"] = Plain,
+            [@"C:\t\c-link"] = To(@"a\b"), [@"C:\t\t-link"] = To(@"c-link\..\s"),
+            [@"C:\t\m-link"] = To(@"missing\..\s"), [@"C:\t\rooted"] = To(@"\t\a\b"),
+            [@"C:\t\mount"] = (true, Volume + @"\real"), [@"C:\t\mount\f"] = Plain,
+        };
+
+        var result = ResolveLinks(path, "", windows: true,
+            name => tree.TryGetValue(name, out var e) ? (0, e.IsDirectory, e.Target) : (ENOENT, false, null),
+            out var error);
+
+        (result, error).ShouldBe((expected, 0));
+    }
+
     // ---- realpath: real links on the host -----------------------------------
 
     /// <summary><c>realpath</c> with an allocated result: the path, or the errno.</summary>
@@ -328,7 +374,7 @@ public sealed unsafe class LibcPosixFsTests
             if (toDirectory) { Directory.CreateSymbolicLink(path, target); }
             else { File.CreateSymbolicLink(path, target); }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (OperatingSystem.IsWindows() && e is IOException or UnauthorizedAccessException)
         {
             Assert.Skip("this host refuses to create a symbolic link: " + e.Message);
         }
@@ -366,6 +412,21 @@ public sealed unsafe class LibcPosixFsTests
         RealPath(Path.Combine(root, "c-link") + "/..").ShouldBe((RealPath(up).Path, 0));
         RealPath(Path.Combine(root, "c-link") + "/../s")
             .ShouldBe((RealPath(Path.Combine(up, "s")).Path, 0));
+    });
+
+    [Fact]
+    public void realpath_of_dot_dot_in_a_link_target_names_the_file_that_opens() => InLinkTree(root =>
+    {
+        Link(Path.Combine(root, "c-link"), Path.Combine("a", "b"), toDirectory: true);
+        Link(Path.Combine(root, "t-link"), Path.Combine("c-link", "..", "s"));
+
+        // Windows drops "c-link\.." from the target's text; POSIX goes up from where c-link leads.
+        var (expected, content) = OperatingSystem.IsWindows()
+            ? (Path.Combine(root, "s"), "s")
+            : (Path.Combine(root, "a", "s"), "as");
+
+        File.ReadAllText(Path.Combine(root, "t-link")).ShouldBe(content);
+        RealPath(Path.Combine(root, "t-link")).ShouldBe((RealPath(expected).Path, 0));
     });
 
     [Fact]
