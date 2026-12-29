@@ -194,7 +194,7 @@ public static class ZigLayoutPrograms
             const U = union(enum) { a: u8, b: void };
             const P = packed struct { a: u3, b: u7 };
             pub fn main() void {
-                std.debug.print("{} {} {} {}\n", .{ @sizeOf(E), @sizeOf(U), @sizeOf([10]E), @sizeOf(P) });
+                std.debug.print("{} {} {} {}\n", .{ @sizeOf(E), @sizeOf(U), @sizeOf([10]E), @alignOf(P) });
             }
             """, 0, "1 2 10 2"),
 
@@ -335,5 +335,41 @@ public static class ZigLayoutPrograms
                 std.debug.print("{} {} {}\n", .{ h.lead, h.u.b, h.tail });
             }
             """, 0, "7 17 2 501 2\n1 2 1\n5 201 9"),
+
+        // A static object's initializer is stored member by member, but not into a field that is a property.
+        ("layout_packed_static_nested_values", """
+            const std = @import("std");
+            const N = packed struct { x: u8, y: u8 };
+            const P = packed struct { a: u4, n: N, w: u4 };
+            const M = packed struct { x: u2, y: u2 };
+            const Q = packed struct { n: M, w: u4 };
+            const I = packed struct { x: u3, y: u5 };
+            const U = packed union { b: u8, i: I };
+            const R = packed struct { lead: u4, u: U };
+            const H = struct { p: P, q: Q, r: R, k: u8 };
+
+            var gp: P = .{ .a = 1, .n = .{ .x = 1, .y = 2 }, .w = 3 };
+            var gq = Q{ .n = .{ .x = 1, .y = 2 }, .w = 3 };
+            var gr = R{ .lead = 5, .u = .{ .b = 200 } };
+            var gh: H = .{ .p = .{ .a = 2, .n = .{ .x = 3, .y = 4 }, .w = 5 }, .q = .{ .n = .{ .x = 3, .y = 0 }, .w = 6 }, .r = .{ .lead = 1, .u = .{ .i = .{ .x = 2, .y = 1 } } }, .k = 7 };
+            var many = [_]Q{ .{ .n = .{ .x = 1, .y = 1 }, .w = 8 }, .{ .n = .{ .x = 2, .y = 3 }, .w = 9 } };
+            const cp: P = .{ .a = 4, .n = .{ .x = 5, .y = 6 }, .w = 7 };
+
+            fn show(p: *const P) void {
+                std.debug.print("{} {} {} {}\n", .{ p.a, p.n.x, p.n.y, p.w });
+            }
+
+            pub fn main() void {
+                gp.a += 1;
+                std.debug.print("{} {}\n", .{ gp.a, gp.n.y });
+                show(&gp);
+                show(&cp);
+                show(&gh.p);
+                std.debug.print("{} {} {}\n", .{ gq.n.x, gq.n.y, gq.w });
+                std.debug.print("{} {}\n", .{ gr.lead, gr.u.b });
+                std.debug.print("{} {} {} {} {} {}\n", .{ gh.q.n.x, gh.q.w, gh.r.lead, gh.r.u.i.x, gh.r.u.i.y, gh.k });
+                std.debug.print("{} {} {} {}\n", .{ many[0].n.y, many[0].w, many[1].n.x, many[1].w });
+            }
+            """, 0, "2 2\n2 1 2 3\n4 5 6 7\n2 3 4 5\n1 2 3\n5 200\n3 6 1 2 1 7\n1 8 2 9"),
     ];
 }

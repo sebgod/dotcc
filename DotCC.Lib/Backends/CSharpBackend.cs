@@ -4313,7 +4313,8 @@ internal sealed partial class CSharpBackend
             var at = prefix + DotCC.EmitHelpers.Id(m.Name);
             switch (m.Value)
             {
-                case StructInit nested when m.FieldType.Unqualified is CType.Named:
+                // Not into a packed property: C# gives a copy of its value, so that one is stored whole (the default).
+                case StructInit nested when m.FieldType.Unqualified is CType.Named && !IsPackedProperty(si.Type, m.Name):
                     StoreMembers(stores, at + ".", nested);
                     break;
                 case ArrayValue av:
