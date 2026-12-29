@@ -134,8 +134,9 @@ public sealed class SliceRuntimeTests
     public void ExpectError_takes_an_error_union_over_an_optional()
     {
         // `byte?` meets no `unmanaged` constraint.
-        ZigTesting.expectError(3, ErrUnion<byte?>.Err(3)).IsErr.ShouldBeFalse();
-        ZigTesting.expectError(3, ErrUnion<byte?>.Ok(null)).IsErr.ShouldBeTrue();
+        ZigTesting.expectError(3, ErrUnion<byte?>.Err(3), 7, 8).IsErr.ShouldBeFalse();
+        ZigTesting.expectError(3, ErrUnion<byte?>.Ok(null), 7, 8).Code.ShouldBe((ushort)7);
+        ZigTesting.expectError(3, ErrUnion<byte?>.Err(4), 7, 8).Code.ShouldBe((ushort)8);
     }
 
     [Fact]

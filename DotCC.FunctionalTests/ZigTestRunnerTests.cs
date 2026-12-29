@@ -51,7 +51,7 @@ public class ZigTestRunnerTests
             "test \"good\" { try std.testing.expect(true); }\n" +
             "test \"bad\" { try std.testing.expect(1 == 2); }\n");
         stdout.ShouldContain("test \"good\" ... OK");
-        stdout.ShouldContain("test \"bad\" ... FAIL");
+        stdout.ShouldContain("test \"bad\" ... FAIL (TestUnexpectedResult)");
         stdout.ShouldContain("1 of 2 test(s) failed, 1 passed.");
         exit.ShouldBe(1);
     }
@@ -60,7 +60,7 @@ public class ZigTestRunnerTests
     public void An_explicit_error_return_fails_the_test()
     {
         var (stdout, exit) = RunZigTest("test \"boom\" { return error.Boom; }\n");
-        stdout.ShouldContain("test \"boom\" ... FAIL");
+        stdout.ShouldContain("test \"boom\" ... FAIL (Boom)");
         exit.ShouldBe(1);
     }
 

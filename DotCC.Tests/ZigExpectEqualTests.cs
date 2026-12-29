@@ -51,7 +51,7 @@ public sealed class ZigExpectEqualTests
     [InlineData(".b, e", "(byte)E.b == (byte)e")]
     [InlineData("&k, &k", "&k == &k")]
     public void What_is_one_value_is_compared_in_place(string values, string same)
-        => EmitZig($"try std.testing.expectEqual({values});").ShouldContain($"ZigTesting.expectEqual(((CBool)({same})))");
+        => EmitZig($"try std.testing.expectEqual({values});").ShouldContain($"ZigTesting.expectEqual(((CBool)({same})), 1)");
 
     [Fact]
     public void What_has_parts_is_compared_by_one_function_for_its_type()

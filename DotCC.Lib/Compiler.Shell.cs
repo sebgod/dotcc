@@ -146,9 +146,12 @@ public static partial class Compiler
     /// pass. A test FAILS when it returns an error (<c>ErrUnion.IsErr</c> — a propagated <c>try</c> or an
     /// explicit <c>return error.X</c>) OR throws (a panic / <c>unreachable</c> / runtime fault); both are
     /// caught so one failing test can't abort the run. Output is dotcc's own shape — real <c>zig test</c>
-    /// output is non-deterministic (timing), so it is deliberately NOT byte-matched.</summary>
-    private static string BuildTestEntry(IReadOnlyList<(string Name, string FnName)> tests)
+    /// output is non-deterministic (timing), so it is deliberately NOT byte-matched. An error is reported by its name,
+    /// from the program's table of them, which a program without errors does not have (<paramref name="errorNames"/>):
+    /// there no test returns one.</summary>
+    private static string BuildTestEntry(IReadOnlyList<(string Name, string FnName)> tests, bool errorNames)
     {
+        var error = errorNames ? "System.Text.Encoding.UTF8.GetString(__zigErrorName(__r.Code).AsSpan())" : "__r.Code";
         var sb = new System.Text.StringBuilder();
         sb.Append("int __passed = 0, __failed = 0;\n");
         foreach (var (name, fn) in tests)
@@ -159,7 +162,7 @@ public static partial class Compiler
             sb.Append("            try\n");
             sb.Append("            {\n");
             sb.Append($"                var __r = {fn}();\n");
-            sb.Append("                if (__r.IsErr) { Console.Out.WriteLine(\"FAIL (error \" + __r.Code + \")\"); __failed++; }\n");
+            sb.Append($"                if (__r.IsErr) {{ Console.Out.WriteLine(\"FAIL (\" + {error} + \")\"); __failed++; }}\n");
             sb.Append("                else { Console.Out.WriteLine(\"OK\"); __passed++; }\n");
             sb.Append("            }\n");
             sb.Append("            catch (Exception __e) { Console.Out.WriteLine(\"FAIL (\" + __e.GetType().Name + \")\"); __failed++; }\n");
@@ -226,6 +229,7 @@ public static partial class Compiler
         bool mainErrPayloadIsVoid = false,
         bool testMode = false,
         IReadOnlyList<(string Name, string FnName)>? tests = null,
+        bool testErrorNames = false,
         RuntimePieces runtimePieces = RuntimePieces.None,
         bool posixPaths = false,
         IReadOnlyList<string>? libraryClasses = null,
@@ -318,7 +322,7 @@ public static partial class Compiler
         // reporting per-test OK/FAIL and a summary, exit 0 iff all pass. Built here so the shell frame
         // (big-stack worker thread, `using static DotCcProgram;` bare-name calls) is reused verbatim.
         var entry = testMode
-            ? BuildTestEntry(tests ?? System.Array.Empty<(string, string)>())
+            ? BuildTestEntry(tests ?? System.Array.Empty<(string, string)>(), testErrorNames)
             : mainArity switch
         {
             0 => Wrap("main()", mainReturnsVoid),

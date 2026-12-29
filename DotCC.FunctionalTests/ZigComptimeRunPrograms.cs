@@ -341,6 +341,52 @@ public static class ZigComptimeRunPrograms
                 return verdict();
             }
             """),
+        ("comptime_assertion_errors", ZigPlacePrograms.That + """
+            const std = @import("std");
+            fn low(k: u8) !u8 {
+                if (k == 0) return error.Low;
+                if (k == 1) return error.High;
+                return k;
+            }
+            fn check(k: u8) !void {
+                switch (k) {
+                    0 => try std.testing.expect(k == 6),
+                    1 => try std.testing.expectError(error.Low, low(0)),
+                    else => return error.Own,
+                }
+            }
+            fn code(k: u8) u8 {
+                check(k) catch |e| return switch (e) {
+                    error.TestUnexpectedResult => 1,
+                    error.TestUnexpectedError, error.TestExpectedError => 2,
+                    error.Own => 3,
+                };
+                return 4;
+            }
+            fn told(k: u8) u8 {
+                check(k) catch |e| return if (e == error.TestUnexpectedResult) 1 else 3;
+                return 4;
+            }
+            fn only(k: u8) !void {
+                check(k) catch |e| {
+                    if (e != error.TestUnexpectedResult) return e;
+                };
+            }
+            pub fn main() u8 {
+                that(code(0) == 1);
+                that(code(1) == 4);
+                that(code(2) == 3);
+                that((comptime told(0)) == 1);
+                that((comptime told(1)) == 4);
+                that((comptime told(2)) == 3);
+                that(if (only(0)) |_| true else |_| false);
+                that(if (only(2)) |_| false else |e| e == error.Own);
+                check(0) catch |e| that(std.mem.eql(u8, @errorName(e), "TestUnexpectedResult"));
+                check(0) catch |e| that(e == error.TestUnexpectedResult);
+                that(seen == 10);
+                return verdict();
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>
