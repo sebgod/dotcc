@@ -497,7 +497,7 @@ internal sealed partial class ZigLowering
             && int.TryParse(fieldName, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var position)
             && position < tuple.Elements.Count)
         {
-            return new TupleIndex(receiver, position, tuple.Elements[position]) { Type = tuple.Elements[position] };
+            return ElementOfTuple(receiver, tuple, position);
         }
         var isPtr = receiver.Type.Unqualified is CType.Pointer;
         var fieldType = _ir.StructFieldType(receiver.Type, fieldName)

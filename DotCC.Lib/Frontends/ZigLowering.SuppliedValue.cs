@@ -386,7 +386,7 @@ internal sealed partial class ZigLowering
             case CondExpr c: return c with { Then = TupleAt(c.Then, type), Else = TupleAt(c.Else, type), Type = type };
             case SwitchExpr s: return s with { Arms = s.Arms.Select(a => a with { Value = TupleAt(a.Value, type) }).ToList(), Type = type };
             case { } when IsPureReread(value):
-                var elements = own.Elements.Select((element, i) => AtPeerType(new TupleIndex(value, i, element) { Type = element }, type.Elements[i]));
+                var elements = own.Elements.Select((_, i) => AtPeerType(ElementOfTuple(value, own, i), type.Elements[i]));
                 return new TupleNew(elements.ToList(), type) { Type = type };
             default:
                 throw new IrUnsupportedException("zig: a tuple that a call returns, where it meets a tuple whose strings or arrays have other lengths, "

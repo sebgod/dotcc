@@ -337,7 +337,7 @@ internal sealed partial class ZigLowering
     /// the array a pointer names (`var c = p.*;`, task #184), whose C# rep is the pointer itself, and the one a <c>switch</c>
     /// picks, and one cut out of another (<c>buf[1..4].*</c>, <see cref="AtArray"/>).</remarks>
     private static bool IsArrayLvalue(CExpr e) =>
-        e is VarRef or Member or DotCC.Ir.Index or CondExpr or SwitchExpr or Unary { Op: UnOp.Deref } or Binary { Type.Unqualified: CType.Array } || e is Paren p && IsArrayLvalue(p.Inner);
+        e is VarRef or Member or TupleIndex or DotCC.Ir.Index or CondExpr or SwitchExpr or Unary { Op: UnOp.Deref } or Binary { Type.Unqualified: CType.Array } || e is Paren p && IsArrayLvalue(p.Inner);
     /// <summary>Declare <paramref name="sym"/> as a fresh <c>[N]T</c> local and copy <paramref name="source"/>'s elements
     /// into it, the sentinel of a <c>[N:s]T</c> with them.</summary>
     private CStmt ArrayValueCopyDecl(Symbol sym, CType.Array arr, CExpr source)
@@ -567,7 +567,7 @@ internal sealed partial class ZigLowering
                  _ => null,
              })
         {
-            if (TryStaticConst(root) is not { Type.Unqualified: CType.Array or CType.Named } sym) { continue; }
+            if (TryStaticConst(root) is not { Type.Unqualified: CType.Array or CType.Named or CType.Tuple } sym) { continue; }
             var saved = _placeRoot;
             _placeRoot = (root, sym);
             try { return LowerExpr(place); }
@@ -614,7 +614,7 @@ internal sealed partial class ZigLowering
             var (element, elems) = FlattenArrayLiteral(name, literal);
             sym = AddArrayGlobal(name, arrayType, new PinnedArray(element, elems, null) { Type = new CType.Pointer(element) }, unitLocal: true);
         }
-        else if (value.Type.Unqualified is CType.Named && value is not VarRef || scalar is not null)
+        else if (value.Type.Unqualified is CType.Named or CType.Tuple && value is not VarRef || scalar is not null)
         {
             sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = scalar ?? value.Type, Storage = Storage.Static, IsGlobal = true, IsTuLocal = true });
             _ir.Globals.Add(new GlobalVar(sym, pre.Count == 0 ? value : InitFunctionCall(name, pre, value)));
@@ -673,6 +673,7 @@ internal sealed partial class ZigLowering
         Paren p => p with { Inner = PlaceInStaticStorage(p.Inner) },
         Ir.Index { Base.Type.Unqualified: CType.Array } element => element with { Base = PlaceInStaticStorage(element.Base) },
         Member { Arrow: false, Base.Type.Unqualified: CType.Named } field => field with { Base = PlaceInStaticStorage(field.Base) },
+        TupleIndex part => part with { Tuple = PlaceInStaticStorage(part.Tuple) },
         _ => InStaticStorage(place),
     };
 
@@ -762,6 +763,8 @@ internal sealed partial class ZigLowering
             }
             case StackArray sa:
                 return StaticValues(sa.Elems) is { } items ? sa with { Elems = items } : null;
+            case TupleNew tn:
+                return StaticValues(tn.Elements) is { } parts ? tn with { Elements = parts } : null;
             case ArrayValue av:
                 return StaticValues(av.Elems) is { } contents ? av with { Elems = contents } : null;
             case Paren p:
@@ -825,6 +828,7 @@ internal sealed partial class ZigLowering
         ComptimeFold { Resolved: { } r } => IsStaticInitializer(r),
         StructInit si => si.Members.All(m => IsStaticInitializer(m.Value)),
         StackArray sa => sa.Elems.All(IsStaticInitializer),
+        TupleNew tn => tn.Elements.All(IsStaticInitializer),
         ArrayValue av => av.Elems.All(IsStaticInitializer),
         _ => false,
     };

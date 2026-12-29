@@ -91,7 +91,7 @@ internal sealed partial class ZigLowering
                         throw new IrUnsupportedException(
                             $"zig tuple index {n} is out of range (the tuple has {tup.Elements.Count} element(s))");
                     }
-                    return new TupleIndex(tuple, (int)n, tup.Elements[(int)n]) { Type = tup.Elements[(int)n] };
+                    return ElementOfTuple(tuple, tup, (int)n);
                 }
                 // A slice subscript indexes through its data pointer: `s[i]` → `s.Ptr[i]`.
                 if (baseExpr.Type.Unqualified is CType.Slice slc)

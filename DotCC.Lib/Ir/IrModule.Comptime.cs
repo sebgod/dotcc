@@ -1933,6 +1933,18 @@ internal sealed partial class IrModule
         return stored;
     }
 
+    /// <summary>Store <paramref name="rhs"/> (combined with the current value under <paramref name="compoundOp"/>) into the
+    /// field <paramref name="field"/> of <paramref name="s"/>, or the element at that position of a tuple, in place.</summary>
+    private ComptimeValue? StoreField(CtStruct s, string field, BinOp? compoundOp, ComptimeValue rhs)
+    {
+        if (compoundOp is { } op)
+        {
+            if (!s.Fields.TryGetValue(field, out var current) || CombineBin(op, current, rhs) is not { } combined) { return null; }
+            rhs = combined;
+        }
+        return s.Fields[field] = FieldTypeOf(s, field) is { } type ? StoreAs(rhs, type) : rhs;
+    }
+
     /// <summary>Apply a comptime assignment (simple or compound) to a frame local or a struct field,
     /// returning the stored value. A local/param l-value (<c>x = v</c>) or a struct member
     /// (<c>c.field = v</c>, mutating the frame's struct value in place) is assignable at comptime;
@@ -1986,18 +1998,10 @@ internal sealed partial class IrModule
             // frame holds (by reference), so mutating its field map writes through to the local; a
             // nested `c.inner.field = v` likewise mutates the nested struct in place.
             case Member m when EvalComptime(m.Base) is CtStruct st:
-                var ftype = StructFieldType(st.Type, m.Field);
-                if (compoundOp is { } mop)
-                {
-                    if (!st.Fields.TryGetValue(m.Field, out var mcur) || CombineBin(mop, mcur, rhs) is not { } mcomb)
-                    {
-                        return null;
-                    }
-                    rhs = mcomb;
-                }
-                var stored = ftype is { } ft ? StoreAs(rhs, ft) : rhs;
-                st.Fields[m.Field] = stored;
-                return stored;
+                return StoreField(st, m.Field, compoundOp, rhs);
+            // An element of a tuple, `t[1] = v`, likewise.
+            case TupleIndex ti when EvalComptime(ti.Tuple) is CtStruct tuple:
+                return StoreField(tuple, ti.Index.ToString(CultureInfo.InvariantCulture), compoundOp, rhs);
 
             // An array element — `t[i] = v`, `s.Ptr[i] = v`, or `e.* = v` through an element pointer (mutates the
             // frame's array value in place).
@@ -2007,7 +2011,7 @@ internal sealed partial class IrModule
                 return StoreElement(targetPtr.Backing, targetPtr.Index, compoundOp, rhs);
 
             default:
-                throw new ComptimeAbort("comptime assignment target must be a local variable, struct field, or array element");
+                throw new ComptimeAbort("comptime assignment target must be a local variable, a field of a struct, or an element of a tuple or an array");
         }
     }
 

@@ -72,6 +72,7 @@ internal sealed partial class ZigLowering
         _ when PointedArrayPointee(lvalue) is not null => null,
         VarRef v => v.Sym,
         Member { Arrow: false } m => OwnVariable(m.Base),
+        TupleIndex t => OwnVariable(t.Tuple),
         DotCC.Ir.Index ix when ix.Base.Type.Unqualified is CType.Array => OwnVariable(ix.Base),
         _ => null,
     };

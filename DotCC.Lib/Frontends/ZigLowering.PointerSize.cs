@@ -242,9 +242,9 @@ internal sealed partial class ZigLowering
     private CExpr ArrayOfTuple(CExpr value, CType.Tuple tuple, CType.Array sink)
     {
         IEnumerable<CExpr> elements = Unparen(value) is TupleNew literal ? literal.Elements
-            : IsPureReread(value) ? tuple.Elements.Select((element, i) => new TupleIndex(value, i, element) { Type = element })
+            : IsPureReread(value) ? tuple.Elements.Select((_, i) => ElementOfTuple(value, tuple, i))
             : throw new IrUnsupportedException("zig: a tuple that a call returns, at the place of an array, is not converted yet; bind it to a `const` first");
-        return new StackArray(sink.FlatElement, Terminated(sink, elements.Select(element => AtPeerType(element, sink.Element)).ToList())) { Type = sink };
+        return ArrayOfElements(elements.Select(element => AtPeerType(element, sink.Element)).ToList(), sink);
     }
 
     /// <summary>A pointer, slice or array type's SENTINEL as its spelling gives it (task #213, <c>@typeInfo(T).pointer.sentinel()</c>).

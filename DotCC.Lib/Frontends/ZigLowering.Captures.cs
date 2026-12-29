@@ -186,7 +186,7 @@ internal sealed partial class ZigLowering
     private static CExpr AddressOfLValue(CExpr lvalue)
     {
         var root = lvalue;
-        while (root is Member m) { root = m.Base; }
+        while (root is Member or TupleIndex) { root = root is Member m ? m.Base : ((TupleIndex)root).Tuple; }
         if (root is VarRef { Sym: { Kind: SymKind.Var or SymKind.Param } rootSym }) { rootSym.AddressTaken = true; }
         return new Unary(UnOp.AddrOf, lvalue) { Type = new CType.Pointer(lvalue.Type) };
     }

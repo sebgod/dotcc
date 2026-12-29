@@ -269,6 +269,7 @@ internal sealed partial class ZigLowering
     {
         VarRef => true,
         Member m => IsStableArrayRef(m.Base),
+        TupleIndex t => IsStableArrayRef(t.Tuple),
         Unary { Op: UnOp.Deref, Operand: var inner } => IsStableArrayRef(inner),
         Paren p => IsStableArrayRef(p.Inner),
         _ => false,
