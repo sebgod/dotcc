@@ -194,4 +194,213 @@ public sealed unsafe class LibcPosixFsTests
         }
         finally { unlink(C(path)); }
     }
+
+    // ---- realpath: the walk over a fake tree (Unix rules, on any host) ------
+
+    /// <summary>One name of a fake tree: a directory, a file, or a link with its target.</summary>
+    private static (bool IsDirectory, string? Target) Dir => (true, null);
+
+    /// <inheritdoc cref="Dir"/>
+    private static (bool IsDirectory, string? Target) Plain => (false, null);
+
+    /// <inheritdoc cref="Dir"/>
+    private static (bool IsDirectory, string? Target) To(string target) => (false, target);
+
+    /// <summary>The fake tree under <c>/t</c>, with a chain <c>l1</c> to <c>s</c>, <c>l2</c> to
+    /// <c>l1</c> and so on up to <c>l41</c>.</summary>
+    private static System.Collections.Generic.Dictionary<string, (bool IsDirectory, string? Target)> FakeTree()
+    {
+        var tree = new System.Collections.Generic.Dictionary<string, (bool IsDirectory, string? Target)>
+        {
+            ["/"] = Dir, ["/t"] = Dir, ["/t/a"] = Dir, ["/t/a/b"] = Dir, ["/t/c"] = Dir,
+            ["/t/a/b/f"] = Plain, ["/t/a/s"] = Plain, ["/t/s"] = Plain,
+            ["/t/c-link"] = To("a/b"), ["/t/c/up"] = To("../a/b"), ["/t/chain"] = To("c/up"),
+            ["/t/a/flink"] = To("b/f"), ["/t/abs"] = To("/t/a"),
+            ["/t/loop1"] = To("loop2"), ["/t/loop2"] = To("loop1"), ["/t/dangling"] = To("nowhere"),
+            ["/t/l1"] = To("s"),
+        };
+        for (var i = 2; i <= 41; i++) { tree["/t/l" + i] = To("l" + (i - 1)); }
+        return tree;
+    }
+
+    /// <summary>Resolve <paramref name="path"/> from <c>/t</c> over <see cref="FakeTree"/>.</summary>
+    private static (string? Path, int Error) WalkFake(string path)
+    {
+        var tree = FakeTree();
+        var result = ResolveLinks(path, "/t", windows: false,
+            name => tree.TryGetValue(name, out var e) ? (0, e.IsDirectory, e.Target) : (ENOENT, false, null),
+            out var error);
+        return (result, error);
+    }
+
+    [Theory]
+    [InlineData("c-link", "/t/a/b")]
+    [InlineData("c-link/f", "/t/a/b/f")]
+    [InlineData("c/up/f", "/t/a/b/f")]
+    [InlineData("chain/f", "/t/a/b/f")]
+    [InlineData("a/flink", "/t/a/b/f")]
+    [InlineData("abs/flink", "/t/a/b/f")]
+    [InlineData("/t/abs/flink", "/t/a/b/f")]
+    [InlineData("c-link/..", "/t/a")]
+    [InlineData("c-link/../s", "/t/a/s")]
+    [InlineData("a/", "/t/a")]
+    [InlineData("a//b/./", "/t/a/b")]
+    [InlineData("/", "/")]
+    [InlineData("/..", "/")]
+    [InlineData("..", "/")]
+    [InlineData("l40", "/t/s")]
+    public void realpath_walk_resolves_every_link(string path, string expected)
+        => WalkFake(path).ShouldBe((expected, 0));
+
+    [Theory]
+    [InlineData("loop1", nameof(ELOOP))]
+    [InlineData("loop1/x", nameof(ELOOP))]
+    [InlineData("l41", nameof(ELOOP))]
+    [InlineData("dangling", nameof(ENOENT))]
+    [InlineData("dangling/..", nameof(ENOENT))]
+    [InlineData("missing", nameof(ENOENT))]
+    [InlineData("missing/..", nameof(ENOENT))]
+    [InlineData("s/", nameof(ENOTDIR))]
+    [InlineData("s/.", nameof(ENOTDIR))]
+    [InlineData("s/..", nameof(ENOTDIR))]
+    [InlineData("s/x", nameof(ENOTDIR))]
+    public void realpath_walk_reports_the_errno(string path, string errnoName)
+    {
+        var expected = errnoName switch { nameof(ELOOP) => ELOOP, nameof(ENOENT) => ENOENT, _ => ENOTDIR };
+        WalkFake(path).ShouldBe((null, expected));
+    }
+
+    [Fact]
+    public void realpath_walk_passes_on_a_lookup_failure()
+    {
+        ResolveLinks("/locked/x", "", windows: false,
+            name => name == "/locked" ? (0, true, null) : (EACCES, false, null), out var error).ShouldBeNull();
+        error.ShouldBe(EACCES);
+    }
+
+    [Fact]
+    public void realpath_of_null_is_EINVAL_and_of_empty_is_ENOENT()
+    {
+        ((nint)realpath(null, null)).ShouldBe((nint)0);
+        errno.ShouldBe(EINVAL);
+        RealPath("").ShouldBe((null, ENOENT));
+    }
+
+    // ---- realpath: real links on the host -----------------------------------
+
+    /// <summary><c>realpath</c> with an allocated result: the path, or the errno.</summary>
+    private static (string? Path, int Error) RealPath(string path)
+    {
+        var input = C(path);
+        var result = realpath(input, null);
+        var error = result == null ? errno : 0;
+        NativeMemory.Free(input);
+        if (result == null) { return (null, error); }
+        var text = Encoding.UTF8.GetString(result, (int)strlen(result));
+        NativeMemory.Free(result);
+        return (text, 0);
+    }
+
+    /// <summary>A fresh temp directory holding <c>a/b/f</c>, <c>a/s</c>, <c>c</c> and <c>s</c>,
+    /// given to <paramref name="test"/> and deleted afterwards.</summary>
+    private static void InLinkTree(Action<string> test)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dotcc-real-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "a", "b"));
+        Directory.CreateDirectory(Path.Combine(root, "c"));
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "a", "b", "f"), "f");
+            File.WriteAllText(Path.Combine(root, "a", "s"), "as");
+            File.WriteAllText(Path.Combine(root, "s"), "s");
+            test(root);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    /// <summary>Make a symbolic link, or skip the test where the host refuses to (Windows
+    /// without developer mode or administrator rights). Windows tells a link to a directory
+    /// from a link to a file, so the caller says which.</summary>
+    private static void Link(string path, string target, bool toDirectory = false)
+    {
+        try
+        {
+            if (toDirectory) { Directory.CreateSymbolicLink(path, target); }
+            else { File.CreateSymbolicLink(path, target); }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Assert.Skip("this host refuses to create a symbolic link: " + e.Message);
+        }
+    }
+
+    [Fact]
+    public void realpath_of_a_path_without_links_is_that_path() => InLinkTree(root =>
+    {
+        var (real, error) = RealPath(Path.Combine(root, "a", ".", "b", "..", "s"));
+        error.ShouldBe(0);
+        real.ShouldBe(RealPath(Path.Combine(root, "a", "s")).Path);
+        real.ShouldNotBeNull().ShouldEndWith(Path.Combine("a", "s"));
+    });
+
+    [Fact]
+    public void realpath_resolves_linked_directories_files_and_chains() => InLinkTree(root =>
+    {
+        Link(Path.Combine(root, "c-link"), Path.Combine("a", "b"), toDirectory: true);
+        Link(Path.Combine(root, "c", "up"), Path.Combine("..", "a", "b"), toDirectory: true);
+        Link(Path.Combine(root, "chain"), Path.Combine("c", "up"), toDirectory: true);
+        Link(Path.Combine(root, "a", "flink"), Path.Combine("b", "f"));
+        Link(Path.Combine(root, "abs"), Path.Combine(root, "a"), toDirectory: true);
+        var f = RealPath(Path.Combine(root, "a", "b", "f")).Path.ShouldNotBeNull();
+        var b = RealPath(Path.Combine(root, "a", "b")).Path.ShouldNotBeNull();
+
+        RealPath(Path.Combine(root, "c-link")).ShouldBe((b, 0));
+        RealPath(Path.Combine(root, "c-link", "f")).ShouldBe((f, 0));
+        RealPath(Path.Combine(root, "c", "up", "f")).ShouldBe((f, 0));
+        RealPath(Path.Combine(root, "chain", "f")).ShouldBe((f, 0));
+        RealPath(Path.Combine(root, "a", "flink")).ShouldBe((f, 0));
+        RealPath(Path.Combine(root, "abs", "flink")).ShouldBe((f, 0));
+
+        // ".." after a link: POSIX goes up from the target, Windows drops it from the text first.
+        var up = OperatingSystem.IsWindows() ? root : Path.Combine(root, "a");
+        RealPath(Path.Combine(root, "c-link") + "/..").ShouldBe((RealPath(up).Path, 0));
+        RealPath(Path.Combine(root, "c-link") + "/../s")
+            .ShouldBe((RealPath(Path.Combine(up, "s")).Path, 0));
+    });
+
+    [Fact]
+    public void realpath_of_a_loop_or_a_dangling_link_fails() => InLinkTree(root =>
+    {
+        Link(Path.Combine(root, "loop1"), "loop2");
+        Link(Path.Combine(root, "loop2"), "loop1");
+        Link(Path.Combine(root, "dangling"), "nowhere");
+
+        RealPath(Path.Combine(root, "loop1")).ShouldBe((null, ELOOP));
+        RealPath(Path.Combine(root, "loop1", "x")).ShouldBe((null, ELOOP));
+        RealPath(Path.Combine(root, "dangling")).ShouldBe((null, ENOENT));
+        RealPath(Path.Combine(root, "missing")).ShouldBe((null, ENOENT));
+    });
+
+    [Fact]
+    public void realpath_follows_40_links_and_no_more() => InLinkTree(root =>
+    {
+        for (var i = 1; i <= 41; i++) { Link(Path.Combine(root, "l" + i), i == 1 ? "s" : "l" + (i - 1)); }
+
+        RealPath(Path.Combine(root, "l40")).ShouldBe((RealPath(Path.Combine(root, "s")).Path, 0));
+        RealPath(Path.Combine(root, "l41")).ShouldBe((null, ELOOP));
+    });
+
+    [Fact]
+    public void realpath_of_a_file_used_as_a_directory_is_ENOTDIR() => InLinkTree(root =>
+    {
+        var s = Path.Combine(root, "s");
+        RealPath(s + "/").ShouldBe((null, ENOTDIR));
+        RealPath(s + "/x").ShouldBe((null, ENOTDIR));
+        // Windows removes "s/." and "s/.." from the text, so only Unix refuses them.
+        if (!OperatingSystem.IsWindows())
+        {
+            RealPath(s + "/.").ShouldBe((null, ENOTDIR));
+            RealPath(s + "/..").ShouldBe((null, ENOTDIR));
+        }
+    });
 }

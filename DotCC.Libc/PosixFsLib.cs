@@ -375,23 +375,125 @@ public static unsafe partial class Libc
         _ => EPERM,
     };
 
-    /// <summary><c>realpath(path, resolved)</c> — canonicalize an EXISTING path;
-    /// writes into <paramref name="resolved"/> (or allocates when it's
-    /// <c>null</c>, the GNU/POSIX.1-2008 form) and returns it, or <c>null</c>
-    /// (ENOENT) if the path doesn't exist.</summary>
+    /// <summary>The most symbolic links one <see cref="realpath"/> call follows before it
+    /// gives up with ELOOP (glibc's limit).</summary>
+    private const int MaxLinksFollowed = 40;
+
+    /// <summary><c>realpath(path, resolved)</c>: the absolute path of an EXISTING file or
+    /// directory with every symbolic link resolved, without ".", ".." or doubled separators.
+    /// Writes into <paramref name="resolved"/> (or allocates when it's <c>null</c>, the
+    /// GNU/POSIX.1-2008 form) and returns it, or <c>null</c> with errno EINVAL (NULL path),
+    /// ENOENT (empty path, missing name, dangling link), ENOTDIR (a file used as a directory),
+    /// EACCES, ELOOP (more than 40 links), ENAMETOOLONG or EIO.
+    /// <para>On Unix each ".." applies after the links before it are followed, as POSIX says.
+    /// On Windows ".." is first removed from the text of <paramref name="path"/>
+    /// (<see cref="Path.GetFullPath(string)"/>), because Windows does so before it opens a
+    /// file: "link\.." names the directory holding the link, the one <c>open</c> and
+    /// <c>fopen</c> reach. A ".." inside a link's target applies after links either way.</para></summary>
     public static byte* realpath(byte* path, byte* resolved)
     {
+        if (path == null) { errno = EINVAL; return null; }
         var p = HostPath(path);
-        string full;
-        try { full = Path.GetFullPath(p); }
-        catch (Exception) { errno = EINVAL; return null; }
-        if (!File.Exists(full) && !Directory.Exists(full)) { errno = ENOENT; return null; }
+        if (p.Length == 0) { errno = ENOENT; return null; }
+        var windows = OperatingSystem.IsWindows();
+        var start = string.Empty;
+        try
+        {
+            if (windows) { p = Path.GetFullPath(p); }
+            else if (p[0] != '/') { start = Directory.GetCurrentDirectory(); }
+        }
+        catch (ArgumentException) { errno = EINVAL; return null; }
+        catch (PathTooLongException) { errno = ENAMETOOLONG; return null; }
+        catch (UnauthorizedAccessException) { errno = EACCES; return null; }
+        catch (IOException) { errno = ENOENT; return null; }   // the working directory is gone
+
+        var full = ResolveLinks(p, start, windows, LookUpName, out var error);
+        if (full == null) { errno = error; return null; }
         var shown = ViewPath(full);
         var need = Encoding.UTF8.GetByteCount(shown) + 1;
         if (resolved == null) { resolved = (byte*)NativeMemory.Alloc((nuint)need); }
         var n = Encoding.UTF8.GetBytes(shown, new Span<byte>(resolved, need));
         resolved[n] = 0;
         return resolved;
+    }
+
+    /// <summary>The walk behind <see cref="realpath"/>: take <paramref name="path"/> one
+    /// component at a time, putting a link's target in front of what is still to do.
+    /// <paramref name="start"/> is the directory a relative path begins at (already free of
+    /// links). <paramref name="windows"/> picks the root and separator rules.
+    /// <paramref name="lookup"/> says what one name is: an errno (0 when it exists), whether
+    /// it is a directory, and the target when it is a symbolic link. Returns the resolved
+    /// path, or <c>null</c> with <paramref name="error"/> set to the errno.</summary>
+    internal static string? ResolveLinks(
+        string path, string start, bool windows,
+        Func<string, (int Error, bool IsDirectory, string? Target)> lookup, out int error)
+    {
+        var separator = windows ? '\\' : '/';
+        var todo = new Stack<string>();   // the next component is on top
+        var done = start;
+        var links = 0;
+        Enter(path);
+
+        while (todo.TryPop(out var name))
+        {
+            if (name.Length == 0 || name == ".") { continue; }
+            if (name == "..")
+            {
+                if (windows) { done = Path.GetDirectoryName(done) ?? done; }
+                else { done = done[..Math.Max(done.LastIndexOf('/'), 1)]; }
+                continue;
+            }
+            var next = done.EndsWith(separator) ? done + name : done + separator + name;
+            var (failed, isDirectory, target) = lookup(next);
+            if (failed != 0) { error = failed; return null; }
+            if (target != null)
+            {
+                if (++links > MaxLinksFollowed) { error = ELOOP; return null; }
+                // "\x" on Windows is rooted on the drive of the link that names it.
+                if (windows && Path.IsPathRooted(target) && !Path.IsPathFullyQualified(target))
+                {
+                    target = Path.GetFullPath(target, done);
+                }
+                Enter(target);   // a relative target goes on from the link's own directory
+                continue;
+            }
+            // Anything left, even the empty name of a trailing slash, needs a directory here.
+            if (!isDirectory && todo.Count > 0) { error = ENOTDIR; return null; }
+            done = next;
+        }
+
+        // A path that ends at its root has had no name looked up (a drive that is not there).
+        var bare = windows ? Path.GetPathRoot(done) : "/";
+        error = done == bare ? lookup(done).Error : 0;
+        return error == 0 ? done : null;
+
+        // Queue the components of a path or link target; an absolute one restarts at its root.
+        void Enter(string text)
+        {
+            var anchor = windows ? Path.GetPathRoot(text) ?? string.Empty
+                : text.StartsWith('/') ? "/" : string.Empty;
+            if (anchor.Length > 0) { done = anchor; }
+            var names = text[anchor.Length..].Split(windows ? new[] { '\\', '/' } : new[] { '/' });
+            for (var i = names.Length - 1; i >= 0; i--) { todo.Push(names[i]); }
+        }
+    }
+
+    /// <summary>What one name on the host is, for <see cref="ResolveLinks"/>. The name is a
+    /// link only when it has a link target: a Windows cloud placeholder or app alias is a
+    /// reparse point but an ordinary file.</summary>
+    private static (int Error, bool IsDirectory, string? Target) LookUpName(string path)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(path);
+            var target = (attributes & FileAttributes.ReparsePoint) != 0 ? new FileInfo(path).LinkTarget : null;
+            return (0, (attributes & FileAttributes.Directory) != 0, target);
+        }
+        catch (FileNotFoundException) { return (ENOENT, false, null); }
+        catch (DirectoryNotFoundException) { return (ENOENT, false, null); }
+        catch (PathTooLongException) { return (ENAMETOOLONG, false, null); }
+        catch (UnauthorizedAccessException) { return (EACCES, false, null); }
+        catch (IOException) { return (EIO, false, null); }
     }
 
     // ---- <sys/file.h> ------------------------------------------------------
