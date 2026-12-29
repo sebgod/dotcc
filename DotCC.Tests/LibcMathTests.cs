@@ -176,11 +176,14 @@ public sealed class LibcMathTests
     }
 
     /// <summary>-0.0 equals 0.0, so only the sign bit tells which one came back.</summary>
+    /// <remarks>The cases name the order rather than pass the zeros: xUnit counts two rows of equal
+    /// values as duplicates (xUnit1025).</remarks>
     [Theory]
-    [InlineData(-0.0, 0.0)]
-    [InlineData(0.0, -0.0)]
-    public void fmin_and_fmax_order_signed_zeros(double x, double y)
+    [InlineData(true)]
+    [InlineData(false)]
+    public void fmin_and_fmax_order_signed_zeros(bool negativeFirst)
     {
+        var (x, y) = negativeFirst ? (-0.0, 0.0) : (0.0, -0.0);
         double.IsNegative(fmin(x, y)).ShouldBeTrue();
         double.IsNegative(fmax(x, y)).ShouldBeFalse();
         double.IsNegative(fminl(x, y)).ShouldBeTrue();
