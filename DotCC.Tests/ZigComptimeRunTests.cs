@@ -3,6 +3,7 @@
 using System;
 using System.IO;
 using DotCC.Ir;
+using DotCC.Libc;
 using Shouldly;
 using Xunit;
 
@@ -17,6 +18,7 @@ namespace DotCC.Tests;
 public sealed class ZigComptimeRunTests
 {
     private const string Lead = """
+        const std = @import("std");
         const S = struct { v: u8 = 1, l: [2]u8 = .{ 1, 2 } };
         var g: u8 = 1;
         fn need(ok: bool) !void {
@@ -85,8 +87,32 @@ public sealed class ZigComptimeRunTests
     [InlineData("var n: u8 = 0; const r = blk: { errdefer n += 50; defer n += 1; break :blk n; }; return n + r;", 1)]
     // The payload of an optional and of an error union has its own type.
     [InlineData("const o: ?u8 = @truncate(@as(u16, 300) + k); return o.?;", 45)]
+    // dotcc's own assertions, which stand in for those of zig's std.
+    [InlineData("var n = k; n += 1; try std.testing.expect(n == 2); try std.testing.expectEqual(@as(u8, 2), n); return n;", 2)]
+    [InlineData("var s: S = .{}; s.v += k; try std.testing.expectEqual(S{ .v = 2 }, s); try std.testing.expectEqualSlices(u8, &.{ 1, 2 }, &s.l); return 3;", 3)]
+    [InlineData("try std.testing.expectEqualStrings(\"abc\", \"abcd\"[0 .. k + 2]); return 4;", 4)]
+    [InlineData("const e: anyerror!u8 = if (k == 1) error.Low else k; try std.testing.expectError(error.Low, e); return 5;", 5)]
     public void A_call_gives_at_compile_time_what_it_gives_when_it_runs(string body, int value)
         => Evaluated(body.Contains('k') ? body : "_ = k; " + body).ShouldContain($"byte r = (byte){value};");
+
+    /// <summary>A failed <c>expect</c> is an error like any other. The other assertions would print, so zig refuses the
+    /// program.</summary>
+    [Fact]
+    public void A_failed_expect_is_an_error()
+    {
+        IrModule.TestUnexpectedResult.ShouldBe(ZigTesting.TestUnexpectedResult);
+        EmitZig("fn f() !void { try std.testing.expect(false); }\npub fn main() u8 { (comptime f()) catch return 5; return 0; }\n")
+            .ShouldContain($".Err({IrModule.TestUnexpectedResult})");
+    }
+
+    [Theory]
+    [InlineData("try std.testing.expectEqual(@as(u8, 2), k);", "expectEqual")]
+    [InlineData("try std.testing.expectEqualStrings(\"abc\", \"abd\");", "expectEqualStrings")]
+    [InlineData("try std.testing.expectEqualSlices(u8, &.{ 1, 2 }, &.{ 1, k });", "expectEqualSlices")]
+    [InlineData("const e: anyerror!u8 = k; try std.testing.expectError(error.Low, e);", "expectError")]
+    public void Another_assertion_that_fails_stops_the_compiler(string body, string assertion)
+        => Should.Throw<Exception>(() => Evaluated((body.Contains('k') ? "" : "_ = k; ") + body + " return 1;")).Message
+            .ShouldContain($"a 'std.testing.{assertion}' that does not hold");
 
     [Theory]
     // The bytes behind a pointer of another type.
