@@ -93,6 +93,40 @@ public static class ZigComptimeRunPrograms
                 return verdict();
             }
             """),
+        ("comptime_assertions", ZigPlacePrograms.That + """
+            const std = @import("std");
+            const S = struct { a: u8 = 1, l: [2]u8 = .{ 3, 4 } };
+            fn low(k: u8) error{Low}!u8 {
+                return if (k < 3) error.Low else k;
+            }
+            fn checks(k: u8) !void {
+                var s: S = .{};
+                s.a += k;
+                try std.testing.expect(s.a == k + 1);
+                try std.testing.expectEqual(k + 1, s.a);
+                try std.testing.expectEqual(S{ .a = k + 1 }, s);
+                try std.testing.expectEqualSlices(u8, &.{ 3, 4 }, &s.l);
+                try std.testing.expectEqualStrings("abc", "abcd"[0..3]);
+                try std.testing.expectError(error.Low, low(k));
+                const none: ?u8 = if (k > 9) k else null;
+                try std.testing.expectEqual(@as(?u8, null), none);
+            }
+            fn only(k: u8) !void {
+                try std.testing.expect(k == 9);
+            }
+            fn all() !void {
+                try checks(1);
+                try comptime checks(1);
+                try comptime checks(2);
+                try comptime only(9);
+            }
+            pub fn main() u8 {
+                that(if (all()) |_| true else |_| false);
+                that(if (only(1)) |_| false else |_| true);
+                that(if (comptime only(1)) |_| false else |_| true);
+                return verdict();
+            }
+            """),
         ("comptime_and_defer", ZigPlacePrograms.That + Sum + """
             const S = struct { v: u8 = 1, l: [2]u8 = .{ 1, 2 } };
             fn bad(sum: *Sum, n: u8) !u8 {

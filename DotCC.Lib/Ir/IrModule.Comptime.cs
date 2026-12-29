@@ -1541,6 +1541,32 @@ internal sealed partial class IrModule
         _ => null,
     };
 
+    /// <summary>The error code of a <c>std.testing.expect</c> that does not hold, as the runtime's <c>ZigTesting</c> has it.</summary>
+    internal const int TestUnexpectedResult = 0xFF01;
+
+    /// <summary>Evaluate one of the runtime's <c>std.testing</c> assertions. One that holds gives nothing. A failed <c>expect</c> is
+    /// an error like that of any function, and the others would print what they found, for which zig refuses the
+    /// program.</summary>
+    private ComptimeValue? EvalAssertion(Call c)
+    {
+        var name = c.Callee["ZigTesting.".Length..];
+        var told = c.Args switch
+        {
+            [var wanted, var got] when name == "expectError" => EvalComptime(wanted) is CtInt error && EvalComptime(got) is { } result
+                ? new CtBool(result is CtError found && found.Code == error.Value) : null,
+            [var left, var right] => EvalComptime(new ZigMemCall("Eql", CType.UChar, [left, right]) { Type = CType.Bool }),
+            [var holds] => EvalComptime(holds),
+            _ => null,
+        };
+        if (told is null)
+        {
+            ComptimeMiss ??= $"an argument of 'std.testing.{name}'";
+            return null;
+        }
+        if (Truthy(told)) { return CtVoid.Value; }
+        return name == "expect" ? new CtError(TestUnexpectedResult) : throw new ComptimeAbort($"a 'std.testing.{name}' that does not hold");
+    }
+
     /// <summary>Interpret a function call at compile time: evaluate the arguments in the caller's
     /// frame, bind them to the callee's parameters in a fresh frame, walk the lowered body, and
     /// return the value carried by its <c>return</c>. Null when the call cannot be a compile-time
@@ -1688,6 +1714,7 @@ internal sealed partial class IrModule
             throw new ComptimeAbort("`unreachable` (or a `@compileError` on a path the evaluation took)"
                 + (_comptimeCallStack.Count > 0 ? $" in '{string.Join("' called from '", _comptimeCallStack)}'" : ""));
         }
+        if (_comptimeAllowCalls && c.Callee.StartsWith("ZigTesting.", System.StringComparison.Ordinal)) { return EvalAssertion(c); }
         if (!_comptimeAllowCalls || c.CalleeSym is not { } cs)
         {
             ComptimeMiss ??= $"a call to '{c.Callee}' (not a function the interpreter runs)";
