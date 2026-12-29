@@ -137,7 +137,7 @@ internal sealed partial class ZigLowering
         var (own, held) = (HeldBy(type), HeldBy(met));
         // A pointer forgets what it leads to where an `*anyopaque` is wanted, but does not meet one.
         if (IsOpaquePointer(held) && !IsOpaquePointer(own) && own.Unqualified is CType.Pointer or CType.Func) { return false; }
-        if (Coerces(AsPeerElement(type), AsPeerElement(met))) { return true; }
+        if (Coerces(type, met)) { return true; }
         if (supplier.Elements is { } parts && met.Unqualified is CType.Tuple { Elements: var elements })
         {
             return parts.Count == elements.Count && parts.Zip(elements).All(part => Converts(part.First, part.Second));
@@ -405,17 +405,8 @@ internal sealed partial class ZigLowering
         return a with { Type = types.SequenceEqual(left.Elements) ? a.Type : new CType.Tuple(types), Known = a.Known && b.Known, Elements = met.Select(element => element.Met).ToList() };
 
         static IEnumerable<Supplier> ElementsOf(Supplier tuple, CType.Tuple type)
-            => tuple.Elements ?? type.Elements.Select(element => new Supplier(element.Equals(NullType) ? null : AsPeerElement(element)));
+            => tuple.Elements ?? type.Elements.Select(element => new Supplier(element.Equals(NullType) ? null : element));
     }
-
-    /// <summary>The zig type of a tuple's element: its own, except that a string literal, whose element type is the
-    /// <c>char[N]</c> it points at (<see cref="BuildTupleInit"/>), is a <c>*const [N:0]u8</c>, also in a tuple of its own.</summary>
-    private static CType AsPeerElement(CType element) => element.Unqualified switch
-    {
-        CType.Array { Element.Unqualified: CType.Prim { Name: "char" } } text => new CType.Pointer((text with { Element = CType.UChar, Sentinel = new(0) }).WithQuals(TypeQual.Const)),
-        CType.Tuple tuple => new CType.Tuple(tuple.Elements.Select(AsPeerElement).ToList()),
-        _ => element,
-    };
 
     /// <summary>The type that a pointer to an array, as a string literal is, and another value meet at, or null when neither
     /// is one. Two whose arrays have one length meet at such a pointer, and two of different lengths at a slice. Of one and a
@@ -445,7 +436,7 @@ internal sealed partial class ZigLowering
 
     /// <summary>Whether a type is that of a pointer to an array, as a string literal is, or of a tuple with one.</summary>
     private static bool HoldsArrayPointer(CType? type) => type is not null && (SliceOfPointee(type) is not null
-        || type.Unqualified is CType.Tuple { Elements: var elements } && elements.Any(e => HoldsArrayPointer(AsPeerElement(e))));
+        || type.Unqualified is CType.Tuple { Elements: var elements } && elements.Any(HoldsArrayPointer));
 
     /// <summary>The slice that a pointer to an array coerces to (<c>[:s]const T</c> for a <c>*const [N:s]T</c>), or null for any
     /// other type.</summary>

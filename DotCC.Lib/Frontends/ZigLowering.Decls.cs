@@ -1360,12 +1360,8 @@ internal sealed partial class ZigLowering
             {
                 var e = LowerExpr(pos.Arg0);
                 elems.Add(e);
-                // A string literal element is zig's `*const [N:0]u8`: the element type counts the
-                // N bytes and not the sentinel NUL the lowered LitStr carries, so a later slice
-                // coercion of the field (`{s}` in std.fmt) gets zig's `.len`.
-                types.Add(IsStringLiteralValue(e) && e.Type.Unqualified is CType.Array { Count: > 0 and var n } lit
-                    ? lit with { Count = n - 1 }
-                    : IsZigBoolValue(e) ? CType.Bool : e.Type);
+                // A string literal is a pointer to its bytes, and not an array that lies in the tuple.
+                types.Add(ZigTypeOf(e));
             }
         }
         var tt = sink ?? new CType.Tuple(types);

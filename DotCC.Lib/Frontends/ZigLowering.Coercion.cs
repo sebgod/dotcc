@@ -137,7 +137,7 @@ internal sealed partial class ZigLowering
         {
             foreach (var part in elements) { RejectOtherType(part, element, null); }
         }
-        else if (!IsStringPlace(place) && !Coerces(AsPeerElement(type), AsPeerElement(place)) && !CoercesCut(value, place))
+        else if (!IsStringPlace(place) && !Coerces(type, place) && !CoercesCut(value, place))
         {
             if (type.Unqualified is CType.Array && held.Unqualified is CType.Slice)
             {
