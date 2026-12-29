@@ -271,7 +271,8 @@ internal sealed partial class CSharpBackend
             // temporary, one per nested aggregate, and the JIT gives every temporary of the
             // static constructor its own stack slot: CPython's `_PyRuntime` (an 838 KB
             // initializer, twice) overflowed a 64 MB stack.
-            if (g.Init is StructInit si && !g.Sym.IsThreadLocal && !nint)
+            // One that is only the payload (zig's `var g: ?S = .{ … }`) has no storage of its own to store into (GH #560).
+            if (g.Init is StructInit si && g.Sym.Type.Unqualified is CType.Named && !g.Sym.IsThreadLocal && !nint)
             {
                 globals.Append($"    public static {UnsafeFor(g.Sym.Type)}{fieldType} {g.Sym.TargetName};\n");
                 cg.InPlaceStructInit(g.Sym.TargetName, fieldType, si, globals);
@@ -1883,6 +1884,11 @@ internal sealed partial class CSharpBackend
                 var (first, again) = EvaluatedOnce(m.Base);
                 return (m with { Base = first }, m with { Base = again });
             }
+            case TupleIndex t:
+            {
+                var (first, again) = EvaluatedOnce(t.Tuple);
+                return (t with { Tuple = first }, t with { Tuple = again });
+            }
             case Member m:
             {
                 var (first, again) = PointerOnce(m.Base);
@@ -2074,6 +2080,7 @@ internal sealed partial class CSharpBackend
         VarRef v => v.Sym.IsGlobal,
         Paren p => RootsAtGlobal(p.Inner),
         Member { Arrow: false } m => RootsAtGlobal(m.Base),
+        TupleIndex t => RootsAtGlobal(t.Tuple),
         _ => false,
     };
 
@@ -2099,12 +2106,13 @@ internal sealed partial class CSharpBackend
     private string NintValue(string text, CExpr value)
         => IsFunctionDesignator(value) ? $"(nint)({Cs(value.Type.Unqualified)})({text})" : $"(nint)({text})";
 
-    /// <summary>True when an lvalue is a pointer global whose backing field codegen
-    /// declared as <c>nint</c>; such a slot is reinterpreted directly, not through
+    /// <summary>True when an lvalue is a pointer whose backing field codegen
+    /// declared as <c>nint</c>, a global's or the element's of a tuple; such a slot is reinterpreted directly, not through
     /// its address.</summary>
     private bool StoredAsNint(CExpr e) => e switch
     {
         VarRef v => NintStorage(v.Sym),
+        TupleIndex t => CSharpTarget.IsPointerLikeTupleElement(t.Element),
         Paren p => StoredAsNint(p.Inner),
         _ => false,
     };
@@ -2119,8 +2127,19 @@ internal sealed partial class CSharpBackend
         Member m => $"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}{DotCC.EmitHelpers.Id(m.Field)}",
         Index ix => $"{Sub(ix.Base, PPostfix)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]",
         Unary { Op: UnOp.Deref } u => $"*{Sub(u.Operand, PUnary)}",
+        TupleIndex ti => TupleField(ti),
         _ => Expr(e),
     };
+
+    /// <summary>The <c>ValueTuple</c> field that holds the element <paramref name="ti"/> names.</summary>
+    private string TupleField(TupleIndex ti)
+    {
+        var field = new StringBuilder(Sub(ti.Tuple, PPostfix));
+        // The elements of size zero before this one are not stored.
+        var at = ti.Tuple.Type.Unqualified is CType.Tuple holder ? holder.Elements.Take(ti.Index).Count(_target.StoresTupleElement) : ti.Index;
+        while (at >= 7) { field.Append(".Rest"); at -= 7; }
+        return field.Append(".Item").Append(at + 1).ToString();
+    }
 
     // Global field names shadowed by an emitted TYPE name — C keeps tags and
     // ordinary identifiers in separate namespaces (`enum sexp_number_types` +
@@ -2909,22 +2928,11 @@ internal sealed partial class CSharpBackend
             // fields). Also the per-binder read a destructure desugars into. For an index ≥ 7 the
             // element lives in the nested `TRest` ValueTuple: chain `.Rest` (one per 7) then `.Item`.
             case TupleIndex ti:
-            {
                 if (IsZeroSizeAccess(ti)) { return ZeroSizeRead(ti); }
-                var sbTi = new StringBuilder(Sub(ti.Tuple, PPostfix));
-                // The elements of size zero before this one are not stored.
-                var tiIdx = ti.Tuple.Type.Unqualified is CType.Tuple holder
-                    ? holder.Elements.Take(ti.Index).Count(_target.StoresTupleElement)
-                    : ti.Index;
-                while (tiIdx >= 7) { sbTi.Append(".Rest"); tiIdx -= 7; }
-                sbTi.Append(".Item").Append(tiIdx + 1);
                 // A pointer-like element is carried as nint (see CSharpTarget.TupleElementType): cast back on read.
-                if (CSharpTarget.IsPointerLikeTupleElement(ti.Element))
-                {
-                    return ($"(({Cs(ti.Element.Unqualified)})({sbTi}))", PPrimary);
-                }
-                return (sbTi.ToString(), PPostfix);
-            }
+                return CSharpTarget.IsPointerLikeTupleElement(ti.Element)
+                    ? ($"(({Cs(ti.Element.Unqualified)})({TupleField(ti)}))", PPrimary)
+                    : (TupleField(ti), PPostfix);
             // A bare unresolved identifier: the backend escapes the raw name.
             case NameRef nr: return (DotCC.EmitHelpers.Id(nr.RawName), PPrimary);
             case PointerCapture pc: return ($"Libc.EvalOnce({Sub(pc.Pointer, PAssign)}, out var {pc.Name})", PPrimary);
@@ -3033,6 +3041,10 @@ internal sealed partial class CSharpBackend
                 var t = $"{Sub(ix.Base, PPostfix)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]";
                 return QualifiedRead(ix, t, PPostfix);
             }
+            // An array is the pointer to its elements, so one inside what an optional holds is the one in the optional and not
+            // that of a copy (GH #560).
+            case Member { Type.Unqualified: CType.Array } inside when Placed(inside) is var place && !ReferenceEquals(place, inside):
+                return RenderNode(place);
             case Member m:
             {
                 // An error union's `.Value` comes as the payload's stand-in (GH #482). First, since an array payload is no
@@ -3235,6 +3247,9 @@ internal sealed partial class CSharpBackend
                 // free — no CS1686 on a captured local's address). Otherwise fall back
                 // to the inline tuple / IIFE value form.
                 return _canHoist ? Render(LastAfterHoisting(co)) : (CommaValue(co), PPrimary);
+            // A store into what an optional holds, or into a part of it (GH #560).
+            case Assign a when Placed(a.Target) is var place && !ReferenceEquals(place, a.Target):
+                return RenderNode(a with { Target = place });
             // A store of a ZERO-SIZE value (task #135, GH #483): a field the struct omits (std.array_hash_map's
             // `result.hash = …` when `Hash` is `void`), or a `void`-as-data element through a pointer, which zig's
             // std.MultiArrayList leaves `undefined` for a zero-size field (`items(.hash)[i] = …`). zig stores nothing,
@@ -3353,6 +3368,12 @@ internal sealed partial class CSharpBackend
 
     private (string, int) RenderUnary(Unary u)
     {
+        // The address of what an optional holds, or of a part of it (GH #560).
+        if (u.Op is UnOp.AddrOf or UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec
+            && Placed(u.Operand) is var place && !ReferenceEquals(place, u.Operand))
+        {
+            return u.Op == UnOp.AddrOf && place is Unary { Op: UnOp.Deref, Operand: var held } ? RenderNode(held) : RenderUnary(u with { Operand = place });
+        }
         // ++/-- of an atomic lvalue is a seq-cst step: prefix yields the NEW value
         // (AddFetch/SubFetch), postfix the OLD (FetchAdd/FetchSub) — matching C.
         if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && u.Operand.Type.IsAtomic)
@@ -3421,6 +3442,8 @@ internal sealed partial class CSharpBackend
             // &<rvalue>: a C compound literal `&(T){…}` or a Zig typed struct literal `&T{…}`
             // (both lower to a StructInit rvalue). C# forbids `&new T{…}` (CS0211).
             case UnOp.AddrOf when !NamesObject(u.Operand) && ObjectOf(u.Operand) is { } unnamed: return ($"&{unnamed}", PUnary);
+            // The slot of a pointer that a tuple holds is an `nint`.
+            case UnOp.AddrOf when StoredAsNint(u.Operand): return ($"({Cs(u.Type)})&{BareLValue(u.Operand)}", PUnary);
             // BareLValue so `&` of a volatile lvalue takes the address, not the
             // address of a Volatile.Read(...) call.
             case UnOp.AddrOf: return ($"&{BareLValue(u.Operand)}", PUnary);
@@ -4463,13 +4486,14 @@ internal sealed partial class CSharpBackend
     }
 
     /// <summary>Whether <paramref name="e"/> names an object, not only a value: an lvalue, or a variable, what a pointer
-    /// points at, or a part of either, which the zig front end also uses where the program has no lvalue.</summary>
-    private static bool NamesObject(CExpr e) => e.IsLValue || e switch
+    /// points at, or a part of either. A part of a value is none, whatever the front end says of it.</summary>
+    private static bool NamesObject(CExpr e) => e switch
     {
         VarRef or Index or Unary { Op: UnOp.Deref } => true,
         Paren p => NamesObject(p.Inner),
         Member m => m.Arrow || NamesObject(m.Base),
-        _ => false,
+        TupleIndex t => NamesObject(t.Tuple),
+        _ => e.IsLValue,
     };
 
     /// <summary>An object that holds the value of <paramref name="e"/>, as the text that names it: C gives one to a compound
@@ -5219,7 +5243,7 @@ internal sealed partial class CSharpBackend
     private string ListCallText(ZigListCall zl)
     {
         var listType = zl.Recv.Type.Unqualified is CType.Pointer { Pointee: var pointee } ? pointee.Unqualified : zl.Recv.Type.Unqualified;
-        var recv = Sub(zl.Recv, PPostfix);
+        var recv = Sub(Placed(zl.Recv), PPostfix);
         if (listType is not CType.ZigList { Element: var element } || !_target.HasStandIn(element))
         {
             return $"{recv}.{zl.Method}({string.Join(", ", zl.Args.Select((x, i) => ListParameter(zl, i) is { } type ? Coerced(x, type) : Expr(x)))})";

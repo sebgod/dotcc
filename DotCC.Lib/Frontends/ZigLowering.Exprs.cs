@@ -1263,7 +1263,7 @@ internal sealed partial class ZigLowering
                 s.AddressTaken = true;
             }
             // The address of a constant is no `*Self`, so a method that may write to it is not to be called on one.
-            recv = new Unary(UnOp.AddrOf, recv) { Type = new CType.Pointer(IsConstStorage(recv) || IsTemporary(source) ? recv.Type.WithQuals(TypeQual.Const) : recv.Type) };
+            recv = new Unary(UnOp.AddrOf, recv) { Type = new CType.Pointer(IsReadOnly(source, recv) ? recv.Type.WithQuals(TypeQual.Const) : recv.Type) };
         }
         if (paramIsPtr) { RejectOtherType(recv, paramType, null); }
         if (!paramIsPtr && recvIsPtr)

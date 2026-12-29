@@ -566,10 +566,10 @@ internal sealed partial class ZigLowering
         {
             if (step is null)
             {
-                var local = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
+                var local = DeclareCapture(capName, payloadType);
                 return new DeclStmt(new List<LocalDecl> { new(local, payloadInit) });
             }
-            var hoisted = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
+            var hoisted = DeclareCapture(capName, payloadType);
             hoistedCapture = new DeclStmt(new List<LocalDecl> { new(hoisted, new DefaultLit { Type = payloadType }) });
             return new ExprStmt(new Assign(null, new VarRef(hoisted) { Type = payloadType, IsLValue = true }, payloadInit)
                 { Type = payloadType });
@@ -982,8 +982,7 @@ internal sealed partial class ZigLowering
             {
                 throw new System.InvalidOperationException("a multi-object `for` walk is neither a range nor a slice");
             }
-            var sym = _symbols.Declare(new Symbol { Name = captures[k].Name, Kind = SymKind.Var, Type = capType });
-            _zigConstBindings.Add(sym);
+            var sym = DeclareCapture(captures[k].Name, capType);
             CStmt Capture(CExpr element) => new DeclStmt(new List<LocalDecl> { new(sym, element) });
             // A row of a slice of arrays is a value as well; one of an array the loop walks by value cannot change.
             bodyStmts.Add(capType.Unqualified is CType.Array row && !isArrayValue ? ReadArray(capInit, row, Capture) : Capture(capInit));

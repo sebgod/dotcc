@@ -152,7 +152,7 @@ public sealed class ZigFormatEngineTests
     public void The_format_engine_s_stores_and_returns_compile_to_valid_csharp()
     {
         // What std.fmt's integer printing emitted as C# that did not build (task #50): a compound assignment through
-        // `.?` (C#'s Nullable.Value is read-only), an array stored through a slice deref (`buf[i..][0..2].* = …`), an
+        // `.?` (C#'s Nullable.Value is read-only, so through a pointer to what it holds), an array stored through a slice deref (`buf[i..][0..2].* = …`), an
         // array returned from a slice deref (std.fmt.digits2), and an `unreachable` switch-expression arm.
         var cs = EmitZig("""
             fn digits2(value: u8) [2]u8 {
@@ -173,7 +173,7 @@ public sealed class ZigFormatEngineTests
                 return @intCast(r.? + buf[1] - '0' + buf[2] - '0' + toChar(1) - '0');
             }
             """);
-        cs.ShouldContain("r = (uint?)(uint)(r.Value * (uint)(10));");
+        cs.ShouldContain("*ZigMem.Unwrap(&r) *= (uint)(10);");
         cs.ShouldContain("ZigMem.CopyForwards<byte>(new Slice<byte>(new Slice<byte>(buf + 1,");
         cs.ShouldMatch(@"CopyArrayResult<byte>\(.*\)\.Ptr \+ 0, 2\);");
         cs.ShouldContain("_ => throw new System.Diagnostics.UnreachableException(\"unreachable() reached\")");

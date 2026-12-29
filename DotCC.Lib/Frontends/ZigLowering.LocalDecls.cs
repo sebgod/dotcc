@@ -709,6 +709,7 @@ internal sealed partial class ZigLowering
             // `_` — evaluate the element/read; ExprStmt renders a `_ = …` discard when it isn't a call.
             return new ExprStmt(elemItem is not null ? LowerExpr(elemItem) : snapshotRead!);
         }
+        RejectConstStore(lvalueItem);
         var target = LowerExpr(lvalueItem);
         CExpr value = elemItem is not null
             ? LowerExprSink(elemItem, target.Type)

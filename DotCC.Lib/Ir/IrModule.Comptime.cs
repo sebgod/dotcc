@@ -1775,11 +1775,32 @@ internal sealed partial class IrModule
     /// (<c>c.field = v</c>, mutating the frame's struct value in place) is assignable at comptime;
     /// anything else aborts.</summary>
     private ComptimeValue? EvalComptimeAssign(Assign a)
-    {
-        if (EvalComptime(a.Value) is not { } rhs) { return null; }
+        => EvalComptime(a.Value) is { } value ? StoreComptime(a.Target, a.CompoundOp, value) : null;
 
-        switch (a.Target)
+    /// <summary>Store <paramref name="rhs"/>, combined with what is there under <paramref name="compoundOp"/>, in
+    /// <paramref name="target"/> (see <see cref="EvalComptimeAssign"/>).</summary>
+    private ComptimeValue? StoreComptime(CExpr target, BinOp? compoundOp, ComptimeValue rhs)
+    {
+        switch (target)
         {
+            // What an optional holds, `o.? = v` (GH #560). An optional that is not null is its payload, so that takes the
+            // place of the one before.
+            case Member { Field: "Value", Base: { Type.Unqualified: CType.Optional } optional } payload:
+            {
+                if (EvalComptime(optional) is not { } held) { return null; }
+                if (held is CtNull) { throw new ComptimeAbort("comptime: `.Value` of a null optional"); }
+                if (compoundOp is { } pop)
+                {
+                    if (CombineBin(pop, held, rhs) is not { } combined) { return null; }
+                    rhs = combined;
+                }
+                return StoreComptime(optional, null, StoreAs(rhs, payload.Type));
+            }
+
+            // A variable of the running program has no value yet.
+            case VarRef { Sym: { IsGlobal: true } global } when !ComptimeGlobals.ContainsKey(global):
+                throw new ComptimeAbort($"a store to '{global.Name}', a variable of the running program");
+
             // A local / parameter.
             case VarRef vr:
             {
@@ -1787,7 +1808,7 @@ internal sealed partial class IrModule
                 var store = _comptimeFrame is { } fr && fr.ContainsKey(vr.Sym) ? fr
                     : ComptimeGlobals.ContainsKey(vr.Sym) ? ComptimeGlobals
                     : _comptimeFrame ?? throw new ComptimeAbort("comptime assignment outside a call frame");
-                if (a.CompoundOp is { } vop)
+                if (compoundOp is { } vop)
                 {
                     if (!store.TryGetValue(vr.Sym, out var vcur) || CombineBin(vop, vcur, rhs) is not { } vcomb)
                     {
@@ -1803,7 +1824,7 @@ internal sealed partial class IrModule
             // nested `c.inner.field = v` likewise mutates the nested struct in place.
             case Member m when EvalComptime(m.Base) is CtStruct st:
                 var ftype = StructFieldType(st.Type, m.Field);
-                if (a.CompoundOp is { } mop)
+                if (compoundOp is { } mop)
                 {
                     if (!st.Fields.TryGetValue(m.Field, out var mcur) || CombineBin(mop, mcur, rhs) is not { } mcomb)
                     {
@@ -1818,9 +1839,9 @@ internal sealed partial class IrModule
             // An array element — `t[i] = v`, `s.Ptr[i] = v`, or `e.* = v` through an element pointer (mutates the
             // frame's array value in place).
             case Index ix when ElementSlot(ix) is ({ } arr, var ai):
-                return StoreElement(arr, ai, a.CompoundOp, rhs);
+                return StoreElement(arr, ai, compoundOp, rhs);
             case Unary { Op: UnOp.Deref, Operand: var derefTarget } when EvalComptime(derefTarget) is CtElemPtr targetPtr:
-                return StoreElement(targetPtr.Backing, targetPtr.Index, a.CompoundOp, rhs);
+                return StoreElement(targetPtr.Backing, targetPtr.Index, compoundOp, rhs);
 
             default:
                 throw new ComptimeAbort("comptime assignment target must be a local variable, struct field, or array element");

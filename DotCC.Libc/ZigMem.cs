@@ -210,6 +210,16 @@ public static class ZigMem
     /// <summary>The payload of an optional over a type of size zero, in place: it has no bytes, so any address in the
     /// optional serves.</summary>
     public static unsafe T* OptionalPayload<T>(ZeroOptional<T>* optional) where T : struct => (T*)optional;
+
+    /// <summary>zig's <c>o.?</c> as a place, for a store to it (<c>o.? = v</c>) and for its address (<c>&amp;o.?</c>), since
+    /// <c>Nullable.Value</c> can only be read (GH #560): <see cref="OptionalPayload{T}(T?*)"/>, after the panic that reading
+    /// the payload of a null optional gives.</summary>
+    public static unsafe T* Unwrap<T>(T?* optional) where T : unmanaged
+        => optional->HasValue ? OptionalPayload(optional) : throw new System.InvalidOperationException("attempt to use null value");
+
+    /// <summary><see cref="Unwrap{T}(T?*)"/> for a payload of size zero.</summary>
+    public static unsafe T* Unwrap<T>(ZeroOptional<T>* optional) where T : struct
+        => optional->HasValue ? OptionalPayload(optional) : throw new System.InvalidOperationException("attempt to use null value");
 }
 
 #pragma warning restore CS8500

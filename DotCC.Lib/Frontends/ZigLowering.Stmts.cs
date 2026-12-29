@@ -303,7 +303,6 @@ internal sealed partial class ZigLowering
     private CStmt CompoundAssign(Item targetItem, BinOp op, Item valueItem)
         => TryAssignComptimeVar(targetItem, op, valueItem)
            ?? RejectConstStore(targetItem)
-           ?? TryCompoundAssignOptionalPayload(targetItem, op, valueItem)
            ?? TryCompoundAssignValueControlFlow(targetItem, op, valueItem)
            // A hoist point, as a plain assignment is: `total += if (opt) |_| 100 else 2;` lowers its captured `if`
            // ahead of the statement.
@@ -382,19 +381,6 @@ internal sealed partial class ZigLowering
         using var _ = EnterThrowawayHoist();
         try { return LowerExpr(item).Type?.Unqualified is CType.Slice; }
         catch (IrUnsupportedException) { return false; }
-    }
-    /// <summary><c>r.? *= 10;</c> (std.fmt.parseIntSizeSuffix): a value optional's payload is C#'s read-only
-    /// <c>Nullable&lt;T&gt;.Value</c>, so the compound assignment writes the whole optional back:
-    /// <c>r = (T?)(T)(r.Value * 10)</c> (a null <c>r</c> throws on the read, as zig's <c>.?</c> panics). Null for any
-    /// other target. The optional is read twice, so only a plain variable qualifies.</summary>
-    private CStmt? TryCompoundAssignOptionalPayload(Item targetItem, BinOp op, Item valueItem)
-    {
-        if (targetItem.Content is not Zig.Unwrap { Arg0: var optItem } || optItem.Content is not Zig.Ident) { return null; }
-        var opt = LowerExpr(optItem);
-        if (opt is not VarRef || opt.Type.Unqualified is not CType.Optional { Inner: var inner } optType) { return null; }
-        var payload = new Member(opt, "Value", false) { Type = inner };
-        var combined = new Cast(inner, new Binary(op, payload, LowerExprSink(valueItem, inner)) { Type = inner }) { Type = inner };
-        return new ExprStmt(new Assign(null, opt, new Cast(optType, combined) { Type = optType }) { Type = optType });
     }
     /// <summary>An assignment to a <c>comptime var</c> (<c>i += 1;</c> in an unrolled <c>inline while</c>, std.Io.Writer
     /// .print's scan): executed NOW, at lowering time, updating the value later references substitute; it
@@ -864,6 +850,11 @@ internal sealed partial class ZigLowering
         if (targetItem.Content is Zig.Ident discard && Tok(discard.Arg0) == "_") { return null; }
         CExpr target;
         using (EnterThrowawayHoist()) { target = LowerExpr(targetItem); }
+        if (IsPartOfPicked(targetItem, target))
+        {
+            throw new IrUnsupportedException("zig: a store to a part of what an `if`, a `switch`, an `orelse`, a `catch`, a `try` or a block "
+                + "gives is not supported yet; pick the pointer instead: `(if (c) &a else &b).x = 1`");
+        }
         // A constant may read as its value (`C.limit`), which is no place at all.
         if (IsConstStorage(target) || Unparen(target) is LitInt or LitFloat or LitBool or EnumConstRef or Cast { InRange: true })
         {
@@ -884,7 +875,8 @@ internal sealed partial class ZigLowering
         Member m => IsConstStorage(m.Base),
         DotCC.Ir.Index ix => ix.Base.Type.Unqualified switch
         {
-            CType.Array => IsConstStorage(ix.Base),
+            // An array that an operator picks is one of its sides, not a copy.
+            CType.Array => SidesOf(ix.Base) is { Count: > 0 } sides ? sides.Any(IsConstStorage) : IsConstStorage(ix.Base),
             CType.Pointer ptr => ptr.Pointee.IsConst,
             CType.Slice sl => sl.Element.IsConst,
             _ => false,
@@ -892,14 +884,61 @@ internal sealed partial class ZigLowering
         _ when IsStringLiteralArray(lvalue) => true,
         Unary { Op: UnOp.Deref, Operand.Type: var pt } => pt.Unqualified is CType.Pointer { Pointee.IsConst: true },
         TupleIndex part => IsConstStorage(part.Tuple),
-        _ => false,
+        // A lane is a part of its vector.
+        Call { Callee: "ZigVec.Get" or "ZigVec.Bit", Args: [var vector, _] } => IsConstStorage(vector),
+        // What a call or an operator gives is no storage, so a part of it (`f().a`, `(a orelse b).x`) is that of a constant.
+        Call or IndirectCall or StructInit or StackArray or TupleNew => true,
+        _ => SidesOf(lvalue).Count > 0,
     };
+
+    /// <summary>What an operator picks its value from (<c>if (c) a else b</c>, <c>a orelse b</c>); empty for any other
+    /// expression.</summary>
+    private static IReadOnlyList<CExpr> SidesOf(CExpr e) => e switch
+    {
+        Paren p => SidesOf(p.Inner),
+        CondExpr c => [c.Then, c.Else],
+        SwitchExpr s => [.. s.Arms.Select(arm => arm.Value)],
+        NullCoalesce n => [n.Left, n.Right],
+        ZigCatch c => [c.Union, c.Fallback],
+        ZigTry t => [t.Inner],
+        _ => [],
+    };
+
+    /// <summary>Whether <paramref name="place"/>, lowered from <paramref name="item"/>, is or is in what an operator or a block
+    /// gives. zig has a place there if every side is one, dotcc only a copy: the value, or the variable a block fills.</summary>
+    private bool IsPartOfPicked(Item item, CExpr place)
+    {
+        while (true)
+        {
+            switch (place)
+            {
+                case Paren p: place = p.Inner; continue;
+                case Member { Arrow: false } m when PointedArrayPointee(m) is null: place = m.Base; continue;
+                case TupleIndex t: place = t.Tuple; continue;
+                case DotCC.Ir.Index { Base.Type.Unqualified: CType.Array } ix when SidesOf(ix.Base).Count == 0 && PointedArrayPointee(ix.Base) is null: place = ix.Base; continue;
+            }
+            break;
+        }
+        // An array is where its elements are, so a picked one is the one that was picked.
+        if (SidesOf(place) is { Count: > 0 } sides) { return place.Type.Unqualified is not CType.Array && !sides.Any(IsConstStorage); }
+        while (item.Content is Zig.Grouped or Zig.Field or Zig.Index or Zig.Unwrap)
+        {
+            item = item.Content switch { Zig.Grouped g => g.Arg1, Zig.Field f => f.Arg0, Zig.Index ix => ix.Arg0, Zig.Unwrap u => u.Arg0, _ => item };
+        }
+        return place is VarRef { Sym.IsGlobal: false } && item.Content is not (Zig.Ident or Zig.BuiltinCall or Zig.CallArgs or Zig.Deref);
+    }
+
+    /// <summary>Whether <paramref name="place"/>, lowered from <paramref name="item"/>, is one that nothing may be written to, so that
+    /// a pointer to it is one to a constant: a constant, a value made where it stands, or a copy of what an operator
+    /// picks.</summary>
+    private bool IsReadOnly(Item item, CExpr place) => IsConstStorage(place) || IsTemporary(item) || IsPartOfPicked(item, place);
 
     /// <summary>Whether a value is made where it stands: a literal, or what a call or an operator gives. zig has its address as
     /// that of a constant. It goes by the source, since a variable that the compiler knows lowers to its value.</summary>
     private static bool IsTemporary(Item item) => item.Content switch
     {
         Zig.Grouped g => IsTemporary(g.Arg1),
+        Zig.Unwrap u => IsTemporary(u.Arg0),
         Zig.TypedStructInit or Zig.AnonStructInit or Zig.AnonStructInitEmpty or Zig.CallArgs or Zig.IntLit or Zig.FloatLit or Zig.CharLit => true,
         _ => TypedByOperands(item).Count > 0,
     };
@@ -1023,7 +1062,7 @@ internal sealed partial class ZigLowering
             // A variable that holds a string literal holds a pointer, whose text nothing can write, so it is stored to below.
             var holdsLiteral = StringArrayType(target);
             if (holdsLiteral is null && target.Type.Unqualified is CType.Array { Count: not null } assignArr
-                && target is VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref })
+                && target is VarRef or Member or DotCC.Ir.Index or TupleIndex or Unary { Op: UnOp.Deref })
             {
                 if (rhsItem.Content is Zig.UndefinedLit) { return new Seq(new List<CStmt>()); }
                 var assigned = LowerExprSink(rhsItem, assignArr);

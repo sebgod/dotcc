@@ -135,7 +135,8 @@ internal sealed partial class ZigLowering
                 return Terminated(LowerOpenSlice(sos.Arg0, sos.Arg2), sos.Arg5);
 
             // `.?` optional unwrap. A value optional (CType.Optional → C# `T?`) unwraps via
-            // `.Value` (panics on none, matching Zig's `.?`-on-null). An optional POINTER is
+            // `.Value` (panics on none, matching Zig's `.?`-on-null), and is a place where the
+            // optional is one: `o.? = 5`, `&o.?` (GH #560). An optional POINTER is
             // a bare `T*`, so unwrapping is the identity (the non-null pointer is the same
             // value). [V1: the pointer form does not runtime-check for null.]
             case Zig.Unwrap u:
@@ -143,7 +144,7 @@ internal sealed partial class ZigLowering
                 var operand = LowerExpr(u.Arg0);
                 if (operand.Type.Unqualified is CType.Optional opt)
                 {
-                    return new Member(operand, "Value", false) { Type = opt.Inner };
+                    return new Member(operand, "Value", false) { Type = opt.Inner, IsLValue = operand.IsLValue };
                 }
                 return operand;
             }

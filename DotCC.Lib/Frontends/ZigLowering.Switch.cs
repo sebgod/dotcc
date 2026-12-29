@@ -363,7 +363,7 @@ internal sealed partial class ZigLowering
         {
             if (prong.CaptureName is { } cap && cap != "_")
             {
-                var capSym = _symbols.Declare(new Symbol { Name = cap, Kind = SymKind.Var, Type = subject.Type });
+                var capSym = DeclareCapture(cap, subject.Type);
                 stmts.Add(new DeclStmt(new List<LocalDecl> { new(capSym, subject) }));
             }
             stmts.Add(LowerRuntimeProngBody(prong));
@@ -547,7 +547,7 @@ internal sealed partial class ZigLowering
                 var isConst = isPtr ? subject.Type.Unqualified is CType.Pointer { Pointee.IsConst: true }
                     : IsConstStorage(subject) || subject is not VarRef && !subject.IsLValue;
                 var bindType = captureByRef ? new CType.Pointer(isConst ? payloadType.WithQuals(TypeQual.Const) : payloadType) : payloadType;
-                var capSym = _symbols.Declare(new Symbol { Name = captureName, Kind = SymKind.Var, Type = bindType });
+                var capSym = DeclareCapture(captureName, bindType);
                 var combined = new List<CStmt>();
                 // A `void` capture is declared and never emitted, as a `void` local is.
                 if (!isVoid)

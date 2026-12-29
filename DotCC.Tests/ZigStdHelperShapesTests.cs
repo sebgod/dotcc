@@ -1162,10 +1162,10 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #94: `if (opt) |*v|` points `v` INTO the optional (no copy, no write-back), an optional pointer's capture
         // is the address of the pointer variable, and an rvalue condition is a temporary the capture points into.
-        cs.ShouldContain("byte* v = ZigMem.OptionalPayload(&x);");
-        cs.ShouldContain("byte* p = ZigMem.OptionalPayload(&h.a);");
+        cs.ShouldContain("byte* v = ZigMem.Unwrap(&x);");
+        cs.ShouldContain("byte* p = ZigMem.Unwrap(&h.a);");
         cs.ShouldContain("byte** pp = &ptr;");
-        cs.ShouldContain("byte* m = ZigMem.OptionalPayload(&__cap);");
+        cs.ShouldContain("byte* m = ZigMem.Unwrap(&__cap);");
     }
 
     [Fact]
@@ -1230,7 +1230,7 @@ public sealed class ZigStdHelperShapesTests
             }
             """);
         cs.ShouldContain("buf[1] = v;");
-        cs.ShouldContain("ZigMem.OptionalPayload(&o)");
+        cs.ShouldContain("ZigMem.Unwrap(&o)");
     }
 
     [Fact]
