@@ -113,9 +113,11 @@ internal sealed partial class CSharpBackend
         if (GnuPlan(name) is { } plan) { return (plan.Size, plan.ClrAlign); }
         if (_clrLayouts.TryGetValue(name, out var known)) { return known; }
         _clrLayouts[name] = model; // for a type with no definition here, which the model alone sizes
+        // .NET gives a packed struct's explicit layout the size and alignment of its backing integer, the model's.
+        if (_module?.IsPackedStruct(name) is true) { return _clrLayouts[name] = model; }
         if (_typesByName?.GetValueOrDefault(name) is not { } def || _module?.FieldPlaces(name) is not { } places) { return model; }
 
-        var pack = def.Pack > 0 ? def.Pack : def.Layout == AggregateLayout.Packed ? 1 : MaxPack;
+        var pack = def.Pack > 0 ? def.Pack : MaxPack;
         int end = 0, align = 1;
         foreach (var field in EmittedFields(places))
         {

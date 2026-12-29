@@ -6,13 +6,27 @@ namespace DotCC.FunctionalTests;
 
 /// <summary>
 /// Zig programs whose answers depend on the size zig gives a type (GH #484): an enum with no spelled tag type takes the
-/// fewest bits that hold its tags, and the generated tag of a <c>union(enum)</c> the same. Run by
+/// fewest bits that hold its tags, and the generated tag of a <c>union(enum)</c> the same. A <c>packed struct</c> is laid
+/// out as its backing integer. Run by
 /// <see cref="ZigLayoutRunTests"/> (no zig needed) and by the zig oracle (<see cref="ZigOracleTests"/>).
 /// </summary>
 public static class ZigLayoutPrograms
 {
     /// <summary>The declaration of an enum of <paramref name="count"/> tags <c>t0</c>, <c>t1</c>, and so on.</summary>
     private static string Tags(int count) => "enum { " + string.Join(", ", Enumerable.Range(0, count).Select(i => "t" + i)) + " }";
+
+    /// <summary>The packed structs the programs share.</summary>
+    private const string PackedTypes = """
+        const std = @import("std");
+        const E2 = enum(u2) { a, b, c };
+        const P = packed struct { a: u3, b: u7 };
+        const P1 = packed struct { a: u1, b: u7 };
+        const PE = packed struct { e: E2, x: u6 };
+        const F = packed struct { a: u4, f: f32, b: u4 };
+        const N = packed struct { x: u2, y: u2 };
+        const PN = packed struct { a: u4, n: N, e: E2, b: bool, z: u7 };
+
+        """;
 
     /// <summary>Every program as (name, source, exit, stderr).</summary>
     public static readonly (string Name, string Source, int Exit, string Output)[] Programs =
@@ -173,5 +187,153 @@ public static class ZigLayoutPrograms
                 std.debug.print("{} {} {}\n", .{ dirs[0] == same[0], dirs[1] != same[1], hash(&dirs) == hash(&same) });
             }
             """, 0, "east south west north \nnorth south true\ntrue false true"),
+
+        ("layout_packed_issue_484", """
+            const std = @import("std");
+            const E = enum { a, b };
+            const U = union(enum) { a: u8, b: void };
+            const P = packed struct { a: u3, b: u7 };
+            pub fn main() void {
+                std.debug.print("{} {} {} {}\n", .{ @sizeOf(E), @sizeOf(U), @sizeOf([10]E), @sizeOf(P) });
+            }
+            """, 0, "1 2 10 2"),
+
+        ("layout_packed_sizes", PackedTypes + """
+            const Wide = packed struct { a: u24, b: u24 };
+            const Backed = packed struct(u32) { a: u8, b: u24 };
+            const Short = packed struct { a: u8, b: u16 };
+            const Flagged = packed struct { a: bool, b: u32 };
+            const Long = packed struct { a: u64, b: u8 };
+            const Nested = packed struct { p: P1, y: u8 };
+            const Three = packed struct { a: u64, b: u64, c: u64 };
+            const Tail = packed struct { a: u64, b: u64, c: u8 };
+            const Plain = struct { x: u8, p: P };
+
+            fn row(comptime T: type) void {
+                var at_compile_time: [@sizeOf(T)]u8 = undefined;
+                var a: [2]T = undefined;
+                _ = &at_compile_time;
+                _ = &a;
+                const stride = @intFromPtr(&a[1]) - @intFromPtr(&a[0]);
+                std.debug.print("{} {} {} {} {}\n", .{ at_compile_time.len, @sizeOf(T), stride, @alignOf(T), @bitSizeOf(T) });
+            }
+
+            pub fn main() void {
+                row(P);
+                row(P1);
+                row(Wide);
+                row(Backed);
+                row(Short);
+                row(Flagged);
+                row(Long);
+                row(Nested);
+                row(PE);
+                row(F);
+                row(Three);
+                row(Tail);
+                row(N);
+                row(PN);
+                std.debug.print("{} {} {}\n", .{ @sizeOf(Plain), @alignOf(Plain), @offsetOf(PN, "z") });
+            }
+            """, 0, "2 2 2 2 10\n1 1 1 1 8\n8 8 8 8 48\n4 4 4 4 32\n4 4 4 4 24\n8 8 8 8 33\n16 16 16 16 72\n2 2 2 2 16\n"
+                + "1 1 1 1 8\n8 8 8 8 40\n32 32 32 16 192\n32 32 32 16 136\n1 1 1 1 4\n4 4 4 4 18\n4 2 1"),
+
+        ("layout_packed_bits", PackedTypes + """
+            pub fn main() void {
+                var p = P{ .a = 5, .b = 100 };
+                var pe = PE{ .e = .c, .x = 9 };
+                var f = F{ .a = 3, .f = 1.5, .b = 7 };
+                _ = &p;
+                _ = &pe;
+                _ = &f;
+                std.debug.print("{} {} {}\n", .{ @as(u10, @bitCast(p)), @as(u8, @bitCast(pe)), @as(u40, @bitCast(f)) });
+                var v = PN{ .a = 9, .n = .{ .x = 1, .y = 2 }, .e = .c, .b = true, .z = 77 };
+                std.debug.print("{}\n", .{@as(u18, @bitCast(v))});
+                v.n.y = 3;
+                std.debug.print("{} {} {}\n", .{ @as(u18, @bitCast(v)), v.n.x, v.n.y });
+                v.n = .{ .x = 0, .y = 1 };
+                v.e = .b;
+                std.debug.print("{}\n", .{@as(u18, @bitCast(v))});
+                var raw: u18 = 154321;
+                _ = &raw;
+                const w = @as(PN, @bitCast(raw));
+                std.debug.print("{} {} {} {} {} {}\n", .{ w.a, w.n.x, w.n.y, @intFromEnum(w.e), @intFromBool(w.b), w.z });
+                var same = w;
+                _ = &same;
+                std.debug.print("{} {} {}\n", .{ w == same, v == w, f.f == 1.5 });
+            }
+            """, 0, "805 38 498149097475\n159385\n159449 1 3\n159049\n1 1 3 2 0 75\ntrue false true"),
+
+        ("layout_packed_signed_and_places", """
+            const std = @import("std");
+            const S = packed struct { a: i3, b: i7, c: i24, d: i16, e: i8 };
+            const P = packed struct { a: u3, b: u7 };
+
+            fn bump(p: *P) void {
+                p.a = 6;
+                p.b += 1;
+            }
+
+            pub fn main() void {
+                var s = S{ .a = -4, .b = -1, .c = -70000, .d = -2, .e = -128 };
+                _ = &s;
+                std.debug.print("{} {} {} {} {}\n", .{ s.a, s.b, s.c, s.d, s.e });
+                s.a = 3;
+                s.b = -64;
+                s.d += 1;
+                std.debug.print("{} {} {} {} {}\n", .{ s.a, s.b, s.c, s.d, s.e });
+                var many = [_]P{ .{ .a = 1, .b = 2 }, .{ .a = 3, .b = 4 } };
+                bump(&many[1]);
+                const one: *P = &many[0];
+                one.b = 100;
+                var maybe: ?P = null;
+                std.debug.print("{}\n", .{maybe == null});
+                maybe = many[1];
+                std.debug.print("{} {} {} {}\n", .{ many[0].b, many[1].a, many[1].b, maybe.?.b });
+                var i: usize = 0;
+                while (i < 4) : (many[0].a += 1) i += 1;
+                std.debug.print("{} {}\n", .{ many[0].a, many[1].a });
+            }
+            """, 0, "-4 -1 -70000 -2 -128\n3 -64 -70000 -1 -128\ntrue\n100 6 5 5\n5 6"),
+
+        // GH #565: arithmetic on a field wider than it fills is that of its type, not C's promotion to int.
+        ("layout_packed_wide_field_arithmetic", """
+            const std = @import("std");
+            const P = packed struct { a: u24, b: u24 };
+            pub fn main() void {
+                var k: u8 = 1;
+                _ = &k;
+                var v = P{ .a = 1, .b = 2 };
+                v.a += 1;
+                v.b = v.a + v.b;
+                std.debug.print("{}\n", .{@as(u8, @intCast(v.b)) + k});
+            }
+            """, 0, "5"),
+
+        ("layout_packed_nested_stores", """
+            const std = @import("std");
+            const Inner = packed struct { x: u3, y: u5 };
+            const Mid = packed struct { pad: u1, in: Inner, k: u2 };
+            const Outer = packed struct { pad: u3, mid: Mid, w: u16, t: u2 };
+            const U = packed union { b: u8, i: Inner };
+            const H = packed struct { lead: u4, u: U, tail: u4 };
+
+            pub fn main() void {
+                var all: [2]Outer = @splat(.{ .pad = 1, .mid = .{ .pad = 0, .in = .{ .x = 1, .y = 2 }, .k = 1 }, .w = 500, .t = 2 });
+                var i: usize = 1;
+                _ = &i;
+                all[i].mid.in.y = 17;
+                all[i].mid.k += 1;
+                all[i].w += 1;
+                const p: *Outer = &all[i];
+                p.mid.in.x = 7;
+                std.debug.print("{} {} {} {} {}\n", .{ p.mid.in.x, p.mid.in.y, p.mid.k, p.w, p.t });
+                std.debug.print("{} {} {}\n", .{ all[0].mid.in.x, all[0].mid.in.y, p.pad });
+                var h = H{ .lead = 5, .u = .{ .b = 200 }, .tail = 9 };
+                h.u.b += 1;
+                _ = &h;
+                std.debug.print("{} {} {}\n", .{ h.lead, h.u.b, h.tail });
+            }
+            """, 0, "7 17 2 501 2\n1 2 1\n5 201 9"),
     ];
 }

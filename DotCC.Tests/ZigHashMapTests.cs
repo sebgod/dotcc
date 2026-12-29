@@ -88,9 +88,9 @@ public sealed class ZigHashMapTests
     public void A_packed_struct_s_narrow_fields_share_one_byte()
     {
         var cs = EmitZig(Program);
-        cs.ShouldContain("private byte __bf0;");
-        cs.ShouldContain("public byte fingerprint { get => (byte)(((uint)(__bf0 >> 0) & 127u));");
-        cs.ShouldContain("public byte used { get => (byte)(((uint)(__bf0 >> 7) & 1u));");
+        cs.ShouldContain("private byte __bits;");
+        cs.ShouldContain("public byte fingerprint { get => (byte)((((ulong)__bits) >> 0) & 127UL);");
+        cs.ShouldContain("public byte used { get => (byte)((((ulong)__bits) >> 7) & 1UL);");
     }
 
     [Fact]

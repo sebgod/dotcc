@@ -359,6 +359,7 @@ internal sealed partial class CSharpBackend
     /// <c>[FieldOffset(0)]</c> (C overlays all members at the same address).</summary>
     private string StructText(StructTypeDef t)
     {
+        if (_module?.IsPackedStruct(t.Name) is true) { return PackedStructText(t); }
         var wrappers = new StringBuilder();   // [InlineArray] wrapper types for non-primitive array members
         var sb = new StringBuilder();
         // A flexible or zero-length array member has no storage (it is left out below), but
@@ -390,15 +391,10 @@ internal sealed partial class CSharpBackend
         {
             sb.Append("[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)]\n");
         }
-        else if (t.Layout == AggregateLayout.Sequential || size.Length > 0 && t.Layout != AggregateLayout.Packed)
+        else if (t.Layout == AggregateLayout.Sequential || size.Length > 0)
         {
             // Zig `extern struct` — pin guaranteed C-ABI sequential layout.
             sb.Append($"[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential{size})]\n");
-        }
-        else if (t.Layout == AggregateLayout.Packed)
-        {
-            // Zig `packed struct` — byte-pack with no inter-field padding (V1: Pack=1, not bit-packed).
-            sb.Append($"[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1{size})]\n");
         }
         var tn = CSharpTarget.TypeName(t.Name);
         sb.Append("struct ").Append(tn).Append("\n{\n");
@@ -486,18 +482,6 @@ internal sealed partial class CSharpBackend
             }
             sb.Append("    public ").Append(UnsafeFor(f.Type)).Append(Cs(f.Type)).Append(' ').Append(DotCC.EmitHelpers.Id(f.Name)).Append(";\n");
             fi++;
-        }
-        if (t.Layout == AggregateLayout.Packed && !t.IsUnion)
-        {
-            // zig compares a packed struct as its backing integer (std.meta.eql's `.@"packed" => a == b`): the
-            // bytes of the storage, which the masked bit-field setters keep free of stray bits.
-            var bytes = $"System.Runtime.InteropServices.MemoryMarshal.AsBytes(new System.ReadOnlySpan<{tn}>(in {{0}}))";
-            sb.Append("    public static bool operator ==(").Append(tn).Append(" a, ").Append(tn).Append(" b) => System.MemoryExtensions.SequenceEqual(")
-              .Append(string.Format(System.Globalization.CultureInfo.InvariantCulture, bytes, "a")).Append(", ")
-              .Append(string.Format(System.Globalization.CultureInfo.InvariantCulture, bytes, "b")).Append(");\n");
-            sb.Append("    public static bool operator !=(").Append(tn).Append(" a, ").Append(tn).Append(" b) => !(a == b);\n");
-            sb.Append("    public override bool Equals(object o) => o is ").Append(tn).Append(" other && this == other;\n");
-            sb.Append("    public override int GetHashCode() => 0;\n");
         }
         if (_arrayInitTypes.Contains(t.Name) || _module is { IsObject: true }) { sb.Append(ArrayMemberInitHelper(t)); }
         sb.Append("}\n\n");
@@ -3017,8 +3001,9 @@ internal sealed partial class CSharpBackend
                 // scalar member uses `&`.
                 // A field of size zero has no C# field to measure (GH #246, #483): its offset is the layout model's, the
                 // same one its accesses use.
-                if (o.MemberType is { } left && IsZeroSize(left)
-                    && o.StructType.Unqualified is CType.Named owner
+                // A field of a packed struct may be a property, which has no address either: the model places it (GH #484).
+                if (o.StructType.Unqualified is CType.Named owner
+                    && (o.MemberType is { } left && IsZeroSize(left) || _module?.IsPackedStruct(owner.Name) is true)
                     && _module?.OffsetOfConstPath(owner.Name, o.Path) is { } modeled)
                 {
                     return ($"(ulong){modeled}", PUnary);
@@ -3256,6 +3241,9 @@ internal sealed partial class CSharpBackend
             // so only the value's own effects remain, as a discard; C#'s one-byte `Unit` would write through that pointer.
             case Assign { Target: var zeroTarget } zeroStore when IsZeroSizeAccess(zeroTarget):
                 return ZeroSizeStore(zeroStore);
+            // A store to a field of a value that a packed struct's property gives (`v.n.y = 3`) goes through a copy of it.
+            case Assign a when StoreThroughProperty(a.Target) is { } through:
+                return RenderThroughProperty(a, through);
             case Assign a when a.Target.Type.IsAtomic:
                 {
                     // An atomic lvalue stores seq-cst (Atomic.Store, returns the stored
@@ -3406,6 +3394,8 @@ internal sealed partial class CSharpBackend
             // &fn where fn is a function already decays to `&fn` in the VarRef
             // case — don't emit a second `&`.
             case UnOp.AddrOf when u.Operand is VarRef { Sym.Kind: SymKind.Func }: return Render(u.Operand);
+            // A field of a packed struct that is a property has no address, nor has anything inside one.
+            case UnOp.AddrOf when PropertyIn(u.Operand) is { } property: throw NoAddress(Unparen(u.Operand), property.Property);
             // The address of a flexible or zero-length array member is its element pointer (GH #246).
             case UnOp.AddrOf when Unparen(u.Operand) is Member { Type.Unqualified: CType.Array za } fm && IsZeroSize(za):
                 return ($"({Cs(u.Type)}){FlexibleMemberAddress(fm, za)}", PUnary);

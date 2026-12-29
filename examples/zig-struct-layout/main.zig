@@ -1,14 +1,9 @@
 // Milestone R, part 2 — struct layout modifiers `extern struct` / `packed struct`.
 //
 // `extern struct` pins guaranteed C-ABI layout (natural alignment + tail padding);
-// `packed struct` removes inter-field padding. dotcc emits [StructLayout(Sequential)]
-// and [StructLayout(Sequential, Pack=1)] respectively, and computes a matching
-// compile-time `@sizeOf`. Both kinds support ordinary field read/write.
-//
-// V1 note: dotcc byte-packs a `packed struct` (Pack=1). `@sizeOf` matches Zig's
-// bit-backing-integer model only when fields are byte-multiples summing to an ABI
-// size (here Pk = 4×u8 = 32 bits → 4 bytes on both); sub-byte bit-packed fields are
-// a documented cut.
+// `packed struct` is laid out as its backing integer, its fields taking their bits
+// from bit 0 (here Pk = 4×u8 = a u32). dotcc computes a matching compile-time
+// `@sizeOf` for both, and both support ordinary field read/write.
 
 const Ext = extern struct {
     a: u8,

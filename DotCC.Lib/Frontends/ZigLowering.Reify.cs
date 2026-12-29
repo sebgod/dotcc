@@ -688,15 +688,16 @@ internal sealed partial class ZigLowering
         var type = LowerType(typeAst);
         if (ExactBitWidth(type) is { } exact) { return exact; }
         throw new IrUnsupportedException(
-            $"zig `@bitSizeOf({type.Describe()})`: only a scalar (integer, float, bool, void, pointer) or an "
-            + "enum has a bit width dotcc can state exactly. An aggregate's is its byte size in bits, and dotcc "
-            + "byte-packs its own layout, so it may disagree with zig — use `@sizeOf(T) * 8` to opt into that "
+            $"zig `@bitSizeOf({type.Describe()})`: only a scalar (integer, float, bool, void, pointer), an "
+            + "enum or a packed struct has a bit width dotcc can state exactly. Another aggregate's is its byte size "
+            + "in bits, and dotcc lays it out itself, so it may disagree with zig: use `@sizeOf(T) * 8` to opt into that "
             + "approximation deliberately (road-to-zig-std S7)");
     }
 
     /// <summary>The bit width of a lowered type when it is EXACTLY recoverable, else null. A pointer
     /// is 8 bytes on this LP64 target; an enum is its tag type; <c>bool</c> is one bit (zig's
-    /// packed-field width, not the byte dotcc stores it in) and a type of size zero has none. Any other aggregate
+    /// packed-field width, not the byte dotcc stores it in), a type of size zero has none and a packed struct has the sum
+    /// of its fields' (GH #484). Any other aggregate
     /// returns null deliberately — see the cut in <see cref="ZigBitWidth"/>.</summary>
     private int? ExactBitWidth(CType type)
     {
@@ -707,7 +708,7 @@ internal sealed partial class ZigLowering
             CType.Pointer => 64,
             CType.Enum e => ExactBitWidth(e.Underlying),
             CType.Prim p => p.Bits,
-            CType.Named n => UniformStructBits(n.Name),
+            CType.Named n => _ir.PackedBitSize(n.Name) ?? UniformStructBits(n.Name),
             _ => null,
         };
     }
