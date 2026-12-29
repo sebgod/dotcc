@@ -149,12 +149,9 @@ internal sealed partial class ZigLowering
         var thenStmts = new List<CStmt>();
         using (EnterSymbolScope())
         {
-            if (capName != "_")
-            {
-                var capSym = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
-                thenStmts.Add(new DeclStmt(new List<LocalDecl> { new(capSym, payloadInit) }));
-            }
+            var capSym = capName == "_" ? null : _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
             thenStmts.Add(LowerStmt(thenItem));
+            if (capSym is not null) { thenStmts.Insert(0, BindPayload(capSym, payloadInit, thenStmts)); }
         }
         var thenBlock = new Block(thenStmts);
 
@@ -371,12 +368,9 @@ internal sealed partial class ZigLowering
         // then-branch: bind the payload to `x`, then lower the then value (which may use `x`).
         var thenStmts = new List<CStmt>();
         using var thenScope = EnterSymbolScope();
-        if (capName != "_")
-        {
-            var capSym = _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
-            thenStmts.Add(new DeclStmt(new List<LocalDecl> { new(capSym, payloadInit) }));
-        }
+        var capSym = capName == "_" ? null : _symbols.Declare(new Symbol { Name = capName, Kind = SymKind.Var, Type = payloadType });
         var thenVal = LowerCaptureBranch(thenItem, sink, thenStmts);
+        if (capSym is not null) { thenStmts.Insert(0, BindPayload(capSym, payloadInit, [.. thenStmts, new ExprStmt(thenVal)])); }
         thenScope.Dispose();
 
         var elseStmts = new List<CStmt>();

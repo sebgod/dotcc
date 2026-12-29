@@ -418,7 +418,9 @@ internal sealed partial class ZigLowering
         }
         var pre = new List<CStmt>();
         CExpr lhsRef;
-        if (lhs is VarRef) { lhsRef = lhs; }
+        // The array of an optional is where the optional is, so one in a variable is read into the temp as well: what is bound
+        // is a value, which a store to the variable no longer changes.
+        if (lhs is VarRef && lhs.Type.Unqualified is not CType.Optional { Inner.Unqualified: CType.Array }) { lhsRef = lhs; }
         else
         {
             var tmp = _symbols.Declare(new Symbol { Name = "__cf", Kind = SymKind.Var, Type = lhs.Type });

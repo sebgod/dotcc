@@ -2045,8 +2045,16 @@ internal sealed partial class ZigLowering
             // block of scalars, row after row, as every use indexes it (`TABLE + i * 2`); its rows had been emitted as
             // `stackalloc` pointers inside the static initializer, which neither builds nor outlives the initializer.
             var (flatElement, flatElems) = FlattenArrayLiteral(spelled, sa);
-            var arraySym = AddArrayGlobal(name, (CType.Array)sa.Type,
-                new PinnedArray(flatElement, flatElems, null) { Type = new CType.Pointer(flatElement) });
+            var pinned = new PinnedArray(flatElement, flatElems, null) { Type = new CType.Pointer(flatElement) };
+            // The payload of an optional array (`var g: ?[3]u8 = .{ 1, 2, 3 };`): the optional holds elements of its own, made
+            // from those.
+            if (declared?.Unqualified is CType.Optional)
+            {
+                var optional = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = declared, Storage = Storage.Static, IsGlobal = true });
+                _ir.Globals.Add(new GlobalVar(optional, pinned with { Type = sa.Type }));
+                return optional;
+            }
+            var arraySym = AddArrayGlobal(name, (CType.Array)sa.Type, pinned);
             // A const array is comptime-known, so a comptime use may read it (`Mixer(seed_a, 5)` passing it as a
             // `comptime seed: [4]u32` argument): the interpreter evaluates its literal.
             if (isConst) { _ir.ConstGlobalInits[arraySym] = sa; }
