@@ -433,6 +433,82 @@ public static class ZigPeerTypePrograms
                 return verdict();
             }
             """, 200, ""),
+        ("peer_of_all_at_once", Want + """
+            const E = enum { a, b };
+            fn clamp(val: anytype, lower: anytype, upper: anytype) @TypeOf(val, lower, upper) {
+                const T = @TypeOf(val, lower, upper);
+                const r: T = if (val < lower) lower else if (val > upper) upper else val;
+                return r;
+            }
+            fn first(a: anytype, b: anytype) @TypeOf(a, b) {
+                return a;
+            }
+            fn len(x: anytype) usize {
+                return x.len;
+            }
+            // Two of the strings would meet at a slice, but each of them goes where the pointer to many does.
+            fn texts(k: u8, z: [*:0]const u8) void {
+                const a = switch (k) {
+                    1 => "",
+                    2 => "a",
+                    else => z,
+                };
+                that(@TypeOf(a) == [*:0]const u8 and a[0] == ([_]u8{ 0, 'a', 'z' })[k - 1]);
+                const name, const n = switch (k) {
+                    1 => .{ "one", 1 },
+                    2 => .{ "second", 2 },
+                    else => .{ z, k },
+                };
+                that(name[0] == "osz"[k - 1] and n == k);
+                const b, const c = switch (k) {
+                    1 => .{ "one", z },
+                    2 => .{ "second", "2" },
+                    else => .{ z, "" },
+                };
+                that(b[1] == "nee"[k - 1] and c[0] == ([_]u8{ 'z', '2', 0 })[k - 1]);
+            }
+            fn besideUndefined(k: u8) void {
+                const a = if (k == 1) "ab" else undefined;
+                that(a.len == 2 and len(a) == 2 and @TypeOf(a) == *const [2:0]u8);
+                if (k == 1) want(a, a.len, "ab");
+                const b = switch (k) {
+                    1 => "abc",
+                    2 => "vwxyz",
+                    else => undefined,
+                };
+                that(@TypeOf(b) == [:0]const u8);
+                if (k == 2) want(b, b.len, "vwxyz");
+            }
+            fn numbers(k: u8, i: i16, f: f32, g: f64) void {
+                that(@TypeOf(k, i) == i16 and @TypeOf(i, k) == i16 and @TypeOf(1, k, 2) == u8 and @TypeOf(k, 300) == u8 and @TypeOf(1, 2) == comptime_int);
+                that(@TypeOf(f, g) == f64 and @TypeOf(g, f, 1) == f64 and @TypeOf(1, f) == f32 and @TypeOf(k == 1, true) == bool);
+                const s: i8 = -1;
+                that(@TypeOf(s, k) == i8 and @TypeOf(k, s) == u8 and @TypeOf(k, undefined) == u8 and @TypeOf(undefined, i) == i16);
+                that(clamp(k, 0, 2) == @min(k, 2) and clamp(i, k, 700) == k and clamp(k, @as(u16, 300), 700) == 300);
+                that(@TypeOf(clamp(k, 0, 2)) == u8 and @TypeOf(clamp(k, @as(u16, 300), 700)) == u16 and @sizeOf(@TypeOf(first(k, i))) == 2);
+            }
+            fn others(k: u8, o: ?u8, w: u16, e: E, z: [*:0]const u8, s: []const u8) void {
+                const l2 = [_]u8{ 1, 2 };
+                const l3 = [_]u8{ 1, 2, 3 };
+                that(@TypeOf(k, null) == ?u8 and @TypeOf(o, k) == ?u8 and @TypeOf(1, o, k) == ?u8 and @TypeOf(w, o) == ?u16);
+                that(@TypeOf("ab", "cd") == *const [2:0]u8 and @TypeOf("ab", "cde") == [:0]const u8 and @TypeOf("ab", s) == []const u8);
+                that(@TypeOf("", "a", z) == [*:0]const u8 and @TypeOf(z, "foo", "ba") == [*:0]const u8);
+                that(@TypeOf(&l2, &l3) == []const u8 and @TypeOf(&l2, &l2) == *const [2]u8 and @TypeOf(l2, l2) == [2]u8);
+                that(@TypeOf(e, E.a) == E and @TypeOf(.b, e) == E);
+                const f = first("ab", s);
+                want(f, f.len, "ab");
+            }
+            pub fn main() u8 {
+                var k: u8 = 1;
+                while (k < 4) : (k += 1) {
+                    texts(k, "zed");
+                    besideUndefined(k);
+                    numbers(k, -300, 1.5, 2.5);
+                    others(k, null, 700, .b, "zed", "slice");
+                }
+                return verdict();
+            }
+            """, 200, ""),
         ("peer_printed_text", """
             const std = @import("std");
             fn show(k: u8) void {
