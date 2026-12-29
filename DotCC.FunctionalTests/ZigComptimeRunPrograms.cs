@@ -300,6 +300,47 @@ public static class ZigComptimeRunPrograms
                 return verdict();
             }
             """),
+        ("comptime_byte_swap", ZigPlacePrograms.That + """
+            fn swapped(comptime T: type, comptime n: T, want: T) void {
+                var k = n;
+                _ = &k;
+                that(@byteSwap(k) == want);
+                that((comptime @byteSwap(n)) == want);
+                that(@byteSwap(@byteSwap(k)) == n);
+            }
+            fn lanes(comptime T: type, a: T, b: T) bool {
+                var v: @Vector(4, T) = .{ a, b, 0, a };
+                _ = &v;
+                const w = @byteSwap(v);
+                return w[0] == @byteSwap(a) and w[1] == @byteSwap(b) and w[2] == 0 and w[3] == w[0];
+            }
+            pub fn main() u8 {
+                swapped(u8, 0x12, 0x12);
+                swapped(u16, 0x1234, 0x3412);
+                swapped(u24, 0x123456, 0x563412);
+                swapped(u32, 0x12345678, 0x78563412);
+                swapped(u40, 0x123456789a, 0x9a78563412);
+                swapped(u48, 0x123456789abc, 0xbc9a78563412);
+                swapped(u56, 0x123456789abcde, 0xdebc9a78563412);
+                swapped(u64, 0x123456789abcdef1, 0xf1debc9a78563412);
+                swapped(i8, -50, -50);
+                swapped(i16, 0x12f4, -3054);
+                swapped(i24, 0x1234f6, -642030);
+                swapped(i32, 0x123456f8, -128568302);
+                swapped(i40, 0x12345678fa, -23750888430);
+                swapped(i48, -3, -2199023255553);
+                swapped(i56, 0x12, 0x12000000000000);
+                swapped(u0, 0, 0);
+                swapped(usize, 1, 1 << 56);
+                that(lanes(u16, 0x0102, 7));
+                that(lanes(u24, 0x010203, 7));
+                that(lanes(i24, -2, 0x010203));
+                that(lanes(u32, 0x01020304, 7));
+                that(lanes(u40, 0x0102030405, 7));
+                that(lanes(u64, 0x0102030405060708, 7));
+                return verdict();
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>

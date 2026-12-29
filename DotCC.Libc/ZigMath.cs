@@ -388,8 +388,8 @@ public static class ZigMath
 
     /// <summary><c>@byteSwap(x)</c> — reverse the byte order of <typeparamref name="T"/>. Writes the
     /// value's bytes little-endian, reverses them, and reads them back — a generic form that works for
-    /// any <see cref="System.Numerics.IBinaryInteger{T}"/> width (exact for the whole-byte standard
-    /// widths dotcc maps 1:1; a `u8` byteswap is the identity). The read signedness is derived from
+    /// any <see cref="System.Numerics.IBinaryInteger{T}"/> width (a `u8` byteswap is the identity; for a
+    /// type of fewer bits, see the overload that takes them). The read signedness is derived from
     /// <c>T.AllBitsSet</c> (−1 for a signed <typeparamref name="T"/>, max for unsigned) — immaterial at
     /// the exact width, but the API requires it.</summary>
     public static T ByteSwap<T>(T x) where T : System.Numerics.IBinaryInteger<T>
@@ -401,25 +401,55 @@ public static class ZigMath
         return T.ReadLittleEndian(buf, isUnsigned: !T.IsNegative(T.AllBitsSet));
     }
 
-    /// <summary><c>@byteSwap(v)</c> of a 128-bit vector: each lane's bytes reversed (std.mem.nativeToLittle over a
-    /// <c>@Vector</c>, task #144).</summary>
-    public static System.Runtime.Intrinsics.Vector128<T> ByteSwap<T>(System.Runtime.Intrinsics.Vector128<T> v)
+    /// <summary><c>@byteSwap(x)</c> of an integer of <paramref name="bits"/> bits, whole bytes, that <typeparamref name="T"/> has
+    /// more than (a <c>u24</c> held in 32): its own bytes are the upper ones after the swap, and move down, the sign of a
+    /// signed one with them.</summary>
+    public static T ByteSwap<T>(T x, int bits) where T : System.Numerics.IBinaryInteger<T>
+        => ByteSwap(x) >> (x.GetByteCount() * 8 - bits);
+
+    /// <summary><c>@byteSwap(v)</c> of a 64-bit vector: each lane's bytes reversed, <paramref name="bits"/> bits of a lane, or all
+    /// (std.mem.nativeToLittle over a <c>@Vector</c>, task #144).</summary>
+    public static System.Runtime.Intrinsics.Vector64<T> ByteSwap<T>(System.Runtime.Intrinsics.Vector64<T> v, int bits = 0)
+        where T : unmanaged, System.Numerics.IBinaryInteger<T>
+    {
+        System.Span<T> lanes = stackalloc T[System.Runtime.Intrinsics.Vector64<T>.Count];
+        System.Runtime.Intrinsics.Vector64.CopyTo(v, lanes);
+        return System.Runtime.Intrinsics.Vector64.Create<T>(ByteSwapLanes(lanes, bits));
+    }
+
+    /// <summary><c>@byteSwap(v)</c> of a 128-bit vector (<see cref="ByteSwap{T}(System.Runtime.Intrinsics.Vector64{T}, int)"/>).</summary>
+    public static System.Runtime.Intrinsics.Vector128<T> ByteSwap<T>(System.Runtime.Intrinsics.Vector128<T> v, int bits = 0)
         where T : unmanaged, System.Numerics.IBinaryInteger<T>
     {
         System.Span<T> lanes = stackalloc T[System.Runtime.Intrinsics.Vector128<T>.Count];
         System.Runtime.Intrinsics.Vector128.CopyTo(v, lanes);
-        for (var i = 0; i < lanes.Length; i++) { lanes[i] = ByteSwap(lanes[i]); }
-        return System.Runtime.Intrinsics.Vector128.Create<T>(lanes);
+        return System.Runtime.Intrinsics.Vector128.Create<T>(ByteSwapLanes(lanes, bits));
     }
 
-    /// <summary><c>@byteSwap(v)</c> of a 256-bit vector: each lane's bytes reversed.</summary>
-    public static System.Runtime.Intrinsics.Vector256<T> ByteSwap<T>(System.Runtime.Intrinsics.Vector256<T> v)
+    /// <summary><c>@byteSwap(v)</c> of a 256-bit vector (<see cref="ByteSwap{T}(System.Runtime.Intrinsics.Vector64{T}, int)"/>).</summary>
+    public static System.Runtime.Intrinsics.Vector256<T> ByteSwap<T>(System.Runtime.Intrinsics.Vector256<T> v, int bits = 0)
         where T : unmanaged, System.Numerics.IBinaryInteger<T>
     {
         System.Span<T> lanes = stackalloc T[System.Runtime.Intrinsics.Vector256<T>.Count];
         System.Runtime.Intrinsics.Vector256.CopyTo(v, lanes);
-        for (var i = 0; i < lanes.Length; i++) { lanes[i] = ByteSwap(lanes[i]); }
-        return System.Runtime.Intrinsics.Vector256.Create<T>(lanes);
+        return System.Runtime.Intrinsics.Vector256.Create<T>(ByteSwapLanes(lanes, bits));
+    }
+
+    /// <summary><c>@byteSwap(v)</c> of a 512-bit vector (<see cref="ByteSwap{T}(System.Runtime.Intrinsics.Vector64{T}, int)"/>).</summary>
+    public static System.Runtime.Intrinsics.Vector512<T> ByteSwap<T>(System.Runtime.Intrinsics.Vector512<T> v, int bits = 0)
+        where T : unmanaged, System.Numerics.IBinaryInteger<T>
+    {
+        System.Span<T> lanes = stackalloc T[System.Runtime.Intrinsics.Vector512<T>.Count];
+        System.Runtime.Intrinsics.Vector512.CopyTo(v, lanes);
+        return System.Runtime.Intrinsics.Vector512.Create<T>(ByteSwapLanes(lanes, bits));
+    }
+
+    /// <summary>Reverse the bytes of every lane in place: of its lower <paramref name="bits"/> bits, or of all when that is
+    /// 0.</summary>
+    private static System.Span<T> ByteSwapLanes<T>(System.Span<T> lanes, int bits) where T : System.Numerics.IBinaryInteger<T>
+    {
+        for (var i = 0; i < lanes.Length; i++) { lanes[i] = bits == 0 ? ByteSwap(lanes[i]) : ByteSwap(lanes[i], bits); }
+        return lanes;
     }
 
     /// <summary><c>@bitReverse(x)</c> — reverse the low <paramref name="bits"/> bits of <typeparamref name="T"/> (the
