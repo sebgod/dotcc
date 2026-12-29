@@ -80,6 +80,47 @@ public sealed class ZigPeerTypeTests
     [InlineData("const o: ?*const [3:0]u8 = \"abc\"; const a = o orelse \"vwxyz\";", "ConstSlice<byte> a = (o != null ? new ConstSlice<byte>(o, 3UL) : " + Long + ");")]
     public void A_string_meets_a_slice_a_pointer_and_null(string main, string expected) => EmitZig(main + " _ = a;").ShouldContain(expected);
 
+    /// <summary>Each of the strings goes where a <c>[*:0]const u8</c> does, but not the slice that the two meet at, so a pointer that
+    /// comes after them is seen before.</summary>
+    [Theory]
+    [InlineData("switch (k) { 1 => \"\", 2 => \"abc\", else => p }", "byte* a = ")]
+    [InlineData("switch (k) { 1 => .{ \"\", p }, 2 => .{ \"abc\", \"\" }, else => .{ p, \"vwxyz\" } }", "System.ValueTuple<nint, nint> a = ")]
+    public void Strings_of_two_lengths_meet_a_pointer_that_comes_last(string choice, string expected)
+        => EmitZig($"const p: [*:0]const u8 = \"q\"; const a = {choice}; _ = a;").ShouldContain(expected);
+
+    [Fact]
+    public void A_string_beside_an_undefined_stays_a_pointer()
+    {
+        var cs = EmitZig("const a = if (k == 1) \"abc\" else undefined; k = a.len;");
+        cs.ShouldContain("byte* a = (k == 1 ? ");
+        cs.ShouldContain("k = (byte)(3UL);");
+    }
+
+    /// <summary>The operands of <c>@TypeOf</c> meet as the arms of a value do, but none is converted.</summary>
+    [Theory]
+    [InlineData("k, i", "i16")]
+    [InlineData("k, 1, 300", "u8")]
+    [InlineData("1, 2", "comptime_int")]
+    [InlineData("k, null", "?u8")]
+    [InlineData("i, o", "?i16")]
+    [InlineData("k, s, 1", "u8")]
+    [InlineData("s, k, 1", "i8")]
+    [InlineData("undefined, i", "i16")]
+    [InlineData("\"ab\", \"cd\"", "*const [2:0]u8")]
+    [InlineData("\"ab\", \"cde\"", "[:0]const u8")]
+    [InlineData("\"\", \"cde\", p", "[*:0]const u8")]
+    [InlineData("k == 1, true", "bool")]
+    public void Several_operands_of_TypeOf_meet(string operands, string type)
+        => EmitZig($"var i: i16 = 1; var s: i8 = 1; var o: ?u8 = 1; const p: [*:0]const u8 = \"q\"; _ = .{{ &i, &s, &o, p }}; if (@TypeOf({operands}) == {type}) {{ k = 41; }} else {{ k = 42; }}")
+            .ShouldNotContain("k = 42;");
+
+    [Theory]
+    [InlineData("k, s", "'u8' and 'i8'")]
+    [InlineData("k, true", "'u8' and 'bool'")]
+    [InlineData("\"ab\", k", "'*const [2:0]u8' and 'u8'")]
+    public void Operands_of_TypeOf_that_do_not_meet_are_refused(string operands, string types)
+        => Should.Throw<CompileException>(() => EmitZig($"var s: i8 = 1; _ = &s; const T = @TypeOf({operands}); _ = T;")).Message.ShouldContain($"incompatible types: {types}");
+
     [Fact]
     public void Pointers_to_arrays_of_two_lengths_meet_at_a_slice()
         => EmitZig("const a = if (k == 1) &[_]i32{ 1, 2, 3 } else &[_]i32{ 4, 5 }; _ = a;")

@@ -519,36 +519,35 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException("zig `@TypeOf` takes at least one operand");
         }
-        if (args.Count == 1) { return TypeOfOperand(args[0]).Type; }
-        // `@TypeOf(val, lower, upper)` (std.math.clamp): the PEER type of the operands. A comptime_int operand
-        // (an untyped literal) yields to a fixed-width one; among fixed-width integers the widest wins.
-        CType? peer = null;
+        if (args.Count == 1) { return TypeOfOperand(args[0]); }
+        // `@TypeOf(val, lower, upper)` (std.math.clamp): the type that the operands meet at, as the arms of a value do. An
+        // untyped number yields to any other, and an `undefined` to all.
+        var met = new SuppliedValue(this) { TypeOnly = true };
         foreach (var arg in args)
         {
-            var (t, comptimeInt) = TypeOfOperand(arg);
-            if (comptimeInt) { continue; }
-            peer = peer is null || t.Unqualified.SizeOf > peer.Unqualified.SizeOf ? t : peer;
+            if (AnytypeSeed(arg) is { } seeded) { met.Meet(new Supplier(seeded, Untyped: seeded.Unqualified is CType.Prim { IsComptimeInt: true })); continue; }
+            using var _ = EnterThrowawayHoist();   // unevaluated
+            Join(met, arg, LowerExpr(arg));
         }
-        return peer ?? CType.ComptimeInt;
+        if (met.Settle() is not { } type) { return TypeOfOperand(args[0]); }
+        return met.IsUntyped && IntegerTypeOf(type) is not null ? CType.ComptimeInt : ValueTypeOf(type);
     }
 
-    /// <summary>One <c>@TypeOf</c> operand's type, and whether it is a <c>comptime_int</c> (an untyped integer
-    /// literal, or a value of <see cref="CType.ComptimeInt"/>), which yields to a fixed-width peer.</summary>
-    private (CType Type, bool ComptimeInt) TypeOfOperand(Item arg)
+    /// <summary>The type of the <c>anytype</c> parameter that <paramref name="arg"/> names while the signature of an instance is
+    /// lowered (wall-plan W5): it is seeded at the call site, but the parameter is not in scope yet. Null for anything
+    /// else.</summary>
+    private CType? AnytypeSeed(Item arg)
+        => arg.Content is Zig.Ident name && _anytypeSeeds.TryGetValue(Tok(name.Arg0), out var seeded) ? seeded : null;
+
+    /// <summary>The type of the only operand of a <c>@TypeOf</c>.</summary>
+    private CType TypeOfOperand(Item arg)
     {
-        // `@TypeOf(anytypeParam)` while lowering an `anytype` generic's per-instance signature (wall-plan
-        // W5): return the param's inferred concrete type directly — it is seeded at the call site but is
-        // not yet an in-scope symbol, so the LowerExpr path below would fail to resolve it.
-        if (arg.Content is Zig.Ident aid && _anytypeSeeds.TryGetValue(Tok(aid.Arg0), out var seeded))
-        {
-            return (seeded, seeded.Unqualified is CType.Prim { IsComptimeInt: true });
-        }
+        if (AnytypeSeed(arg) is { } seeded) { return seeded; }
         using var _ = EnterThrowawayHoist();   // @TypeOf's operand is unevaluated
         var lowered = LowerExpr(arg);
         if (lowered.Type is null) { throw new IrUnsupportedException("zig `@TypeOf`: the operand has no statically known type"); }
         // A file-level `const a = "abc".*;` named before its global is declared (by a field's type) is its recorded literal.
-        var type = _stringArrayConstants.Contains(lowered) && StringArrayType(lowered) is { } text ? text : ValueTypeOf(ZigTypeOf(lowered));
-        return (type, arg.Content is Zig.IntLit || type.Unqualified is CType.Prim { IsComptimeInt: true });
+        return _stringArrayConstants.Contains(lowered) && StringArrayType(lowered) is { } text ? text : ValueTypeOf(ZigTypeOf(lowered));
     }
 
     /// <summary>Walk an <c>error{ A, B, … }</c> member list (the right-recursive <c>ErrSetList</c>)
