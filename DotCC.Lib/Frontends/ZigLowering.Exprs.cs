@@ -278,7 +278,7 @@ internal sealed partial class ZigLowering
         {
             CExpr call;
             using (EnterThrowawayHoist()) { call = LowerExpr(e); }
-            if (_ir.EvalComptimeValue(call) is IrModule.CtBool { Value: var called }) { return called == value; }
+            if (Foresee(call) is IrModule.CtBool { Value: var called }) { return called == value; }
             return false;
         }
         return (value ? e.Content as Zig.BoolOr is { } o ? (o.Arg0, o.Arg2) : ((Item, Item)?)null

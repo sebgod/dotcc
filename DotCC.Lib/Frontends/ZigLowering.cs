@@ -470,6 +470,10 @@ internal sealed partial class ZigLowering
     /// type body, an array extent, a global initializer): a call there is not a runtime call (task #92).</summary>
     private int _comptimeDepth;
 
+    /// <summary>The part of <see cref="_comptimeDepth"/> that the program does not spell (<see cref="EnterImpliedComptime"/>):
+    /// zero in a body lowered to run in the program.</summary>
+    private int _impliedComptimeDepth;
+
     /// <summary>Functions declared <c>inline fn</c> (and their generic instances), by symbol (task #92).</summary>
     private readonly HashSet<Symbol> _zigInlineFns = new();
 

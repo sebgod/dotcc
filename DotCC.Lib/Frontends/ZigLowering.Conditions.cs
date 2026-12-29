@@ -13,14 +13,6 @@ namespace DotCC.Frontends;
 /// of the <see cref="ZigLowering"/> binder.</summary>
 internal sealed partial class ZigLowering
 {
-    /// <summary>True for <c>@inComptime()</c> or <c>!@inComptime()</c>, parenthesized or not.</summary>
-    private static bool IsInComptimeTest(Item cond)
-    {
-        while (cond.Content is Zig.Grouped g) { cond = g.Arg1; }
-        if (cond.Content is Zig.PreNot n) { cond = n.Arg1; }
-        while (cond.Content is Zig.Grouped g2) { cond = g2.Arg1; }
-        return cond.Content is Zig.BuiltinCall { Arg2: null, Arg0: var tok } && Tok(tok) == "@inComptime";
-    }
     /// <summary>An <c>and</c> whose left operand is a constant false, or an <c>or</c> whose left operand is a constant true:
     /// settled by that operand alone (the right one need not be comptime). Null otherwise.</summary>
     private bool? TrySettleByLeftOperand(Item condItem)
@@ -104,6 +96,12 @@ internal sealed partial class ZigLowering
         {
             try { return TryEvalMembershipBuiltin(memberCall)?.Value; }
             catch (IrUnsupportedException) { return null; }
+        }
+        // `@inComptime()` (std.mem.swap, std.crypto.sha2): the arm for the other answer is not lowered. Not in a function of
+        // types that is asked in place of a call, whose answer must be the same wherever it is called.
+        if (cur.Content is Zig.BuiltinCall { Arg2: null, Arg0: var asked } && Tok(asked) == "@inComptime" && _comptimeBoolCallDepth == 0)
+        {
+            return InComptime();
         }
         // A comptime bool bound earlier in the body (`const is_comptime = @TypeOf(x) == comptime_int;`).
         if (cur.Content is Zig.Ident bid && _symbols.Resolve(Tok(bid.Arg0)) is null

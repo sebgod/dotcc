@@ -425,7 +425,9 @@ internal sealed partial class ZigLowering
         _inGenericInstance = comptimeSeeds is not null || typeSeeds is not null || optionalSeeds is not null
             || stringSeeds is not null;
         _currentFnRet = (funcSym.Type as CType.Func)?.Return;
-        _currentFnName = funcSym.Name;   // the mangle prefix for an in-function container (wall-plan W2)
+        // The mangle prefix for an in-function container (wall-plan W2), of which each of the two bodies that a function may
+        // have declares its own (see ComptimeBody).
+        _currentFnName = _impliedComptimeDepth > 0 ? funcSym.Name + "__comptime" : funcSym.Name;
         _currentFnSym = funcSym;         // the caller of this body's runtime calls (task #92)
         _localContainerShadows.Clear();  // per-function: local containers scope to this body
         _bodyTypeAliases.Clear();        // per-function: the aliases this body declares (task #124)
@@ -509,7 +511,8 @@ internal sealed partial class ZigLowering
             if (prev is { } p) { _containerTypes[nm] = p; } else { _containerTypes.Remove(nm); }
         }
         _localContainerShadows.Clear();
-        _ir.Functions.Add(new FuncDef(funcSym, paramSyms, blk, false));
+        var lowered = new FuncDef(funcSym, paramSyms, blk, false);
+        if (_impliedComptimeDepth > 0) { _comptimeBodies[funcSym] = lowered; } else { _ir.Functions.Add(lowered); }
     }
 
     // ---- containers (structs / enums) ------------------------------------
@@ -1571,6 +1574,7 @@ internal sealed partial class ZigLowering
         using var seeds = EnterMemberScope(structName);
         using var constContainer = EnterConstContainer(structName);
         using var container = EnterContainer(structName);
+        using var comptime = EnterComptime();   // zig evaluates it where the struct is declared
         return LowerExprSink(defaultItem, fieldType);
     }
 
@@ -1745,7 +1749,7 @@ internal sealed partial class ZigLowering
     /// anything. Of a tag that only the running program knows it makes one when no variant does.</summary>
     private CExpr VariantOfTag(CExpr tag, ZigUnionInfo info)
     {
-        var known = _ir.EvalComptimeValue(tag) is IrModule.CtInt { Value: var value } ? _enumMembers[info.TagType.Name].FirstOrDefault(member => member.Value.ConstValue == value).Key : null;
+        var known = Foresee(tag) is IrModule.CtInt { Value: var value } ? _enumMembers[info.TagType.Name].FirstOrDefault(member => member.Value.ConstValue == value).Key : null;
         if (known is not null && info.Variants[known] is var payload && payload.Unqualified is not CType.VoidType)
         {
             throw new CompileException($"zig: coercion from enum '{info.TagType.Name}' to union '{info.Name}' must initialize '{ZigName(payload)}' field '{known}'");

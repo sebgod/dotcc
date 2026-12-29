@@ -140,7 +140,7 @@ internal sealed partial class ZigLowering
                 }
                 // A comptime-known array VALUE (std.crypto.md5's `const round0 = comptime [_]RoundParam{ roundParam(…), … };`):
                 // each copy binds its element as a literal, so `v[r.a]` indexes by a constant, as zig's unrolled copy does.
-                if (operand is not VarRef && _ir.EvalComptimeValue(operand) is IrModule.CtArray ctArray && ctArray.Elems.Length == arr.Slots)
+                if (operand is not VarRef && Foresee(operand) is IrModule.CtArray ctArray && ctArray.Elems.Length == arr.Slots)
                 {
                     var spliced = new List<CExpr>(n);
                     foreach (var elem in ctArray.Elems.Take(n))

@@ -1006,8 +1006,8 @@ public sealed class ZigStdHelperShapesTests
         cs.ShouldContain("System.Int128 big = System.Int128.Parse(\"18446744073709551616\");");
         // A comptime-const case label folds to a literal at the subject's type.
         cs.ShouldContain("(x switch { 12UL => 2, _ => 3 })");
-        // `@inComptime()` is false in a function lowered for runtime.
-        cs.ShouldContain("if (false)");
+        // `@inComptime()` is false in a function lowered for runtime, which has nothing of the arm for a comptime call.
+        cs.ShouldContain("byte pick()\n    {\n        return 2;\n    }");
     }
 
     [Fact]

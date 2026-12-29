@@ -20,8 +20,6 @@ internal sealed partial class ZigLowering
             // carries; reached here (no sink) they error clearly. The sink-carrying forms (and
             // the sink-free `@as`/`@intFromEnum`/`@sizeOf`/`@alignCast`) share one lowering.
             case Zig.BuiltinCall { Arg2: not null } b: return LowerBuiltinCall(b, null);
-            // `@inComptime()` (std.mem.eql's `!@inComptime() and …` fast-path guard): code dotcc lowers
-            // runs at runtime, so it is `false`; the comptime interpreter never evaluates this node.
             // Inline assembly is parsed so a comptime-dead target path (std.crypto.sha2's SHA-NI rounds) folds away; one
             // that is actually reached has no C# form.
             // An empty `asm volatile ("" : : [x] "r" (x))` (std.hash.XxHash3's disableAutoVectorization, task #174) emits no
@@ -35,7 +33,7 @@ internal sealed partial class ZigLowering
                     "zig inline assembly (`asm`) is out of scope: dotcc targets .NET, so a reached `asm` has no lowering "
                     + "(std guards its assembly paths behind comptime target checks, which fold away when dotcc's target lacks the feature)");
             case Zig.BuiltinCall { Arg2: null } nb when Tok(nb.Arg0) == "@inComptime":
-                return new LitBool(false) { Type = CType.Bool, InComptime = true };
+                return new LitBool(InComptime()) { Type = CType.Bool };
             // `@returnAddress()`: the address an allocator records for its diagnostics (std's `rawAlloc(n, a, @returnAddress())`).
             // Managed code has no return address to give, and nothing dotcc lowers reads it, so it is 0.
             case Zig.BuiltinCall { Arg2: null } nb when Tok(nb.Arg0) == "@returnAddress":

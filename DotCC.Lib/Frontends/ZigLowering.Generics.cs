@@ -251,6 +251,7 @@ internal sealed partial class ZigLowering
         IReadOnlyList<(string name, bool hasValue, long value, CType inner)> optionalSeeds)
     {
         using var symbolScope = EnterSymbolScope();
+        using var comptime = EnterImpliedComptime();
         try
         {
             BindEnclosingNames(g.Owner);
@@ -626,9 +627,13 @@ internal sealed partial class ZigLowering
                         }
                         // An ENUM-typed param (`comptime sign: enum { pos, neg }`) is the result location
                         // its bare `.pos` argument resolves against; zig result-locates it the same way.
-                        var argExpr = valueParamType is CType.Enum
-                            ? argScope.LowerExprSink(argItems[i], valueParamType)
-                            : argScope.LowerExpr(argItems[i]);
+                        CExpr argExpr;
+                        using (argScope.EnterComptimeArgument())
+                        {
+                            argExpr = valueParamType is CType.Enum
+                                ? argScope.LowerExprSink(argItems[i], valueParamType)
+                                : argScope.LowerExpr(argItems[i]);
+                        }
                         // The interpreter's value too (a call such as std.math.nan's `mantissaOne(RuntimeType) | 1 << …`), as a
                         // comptime_int argument's is read (ComptimeIntAnytypeArg), within the 64 bits a seed carries.
                         if (ComptimeLong(argExpr) is not { } v)
@@ -1599,6 +1604,7 @@ internal sealed partial class ZigLowering
                     long vv;
                     // A `comptime x: bool` asked as a comptime QUESTION (std.array_hash_map.Auto's `!autoEqlIsCheap(K)`, a
                     // switch over `@typeInfo(K)`, task #106) folds without lowering the call as a runtime one.
+                    using var comptime = argScope.EnterComptimeArgument();
                     if (valueParamType.Unqualified == CType.Bool && argScope.TryFoldComptimeCondition(argItems[i]) is { } question)
                     {
                         vv = question ? 1 : 0;

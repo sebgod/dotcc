@@ -67,14 +67,24 @@ internal sealed partial class ZigLowering
         public void Dispose() => _owner._symbols.TruncateScopes(_depth);
     }
 
-    /// <summary>Leaves the compile-time region <see cref="EnterComptime"/> entered, on dispose.</summary>
+    /// <summary>Leaves the compile-time region <see cref="EnterComptime"/> or <see cref="EnterImpliedComptime"/> entered, on
+    /// dispose.</summary>
     private readonly ref struct ComptimeScope
     {
         private readonly ZigLowering _owner;
+        private readonly int _outerImplied;
 
-        internal ComptimeScope(ZigLowering owner) => _owner = owner;
+        internal ComptimeScope(ZigLowering owner)
+        {
+            _owner = owner;
+            _outerImplied = owner._impliedComptimeDepth;
+        }
 
-        public void Dispose() => _owner._comptimeDepth--;
+        public void Dispose()
+        {
+            _owner._comptimeDepth--;
+            _owner._impliedComptimeDepth = _outerImplied;
+        }
     }
 
     /// <summary>Re-install the comptime seeds a REIFIED container was instantiated with (road-to-zig-std
@@ -146,8 +156,47 @@ internal sealed partial class ZigLowering
     /// interpreter rather than counting as a runtime call (task #92). Nests.</summary>
     private ComptimeScope EnterComptime()
     {
+        var scope = new ComptimeScope(this);
         _comptimeDepth++;
-        return new ComptimeScope(this);
+        return scope;
+    }
+
+    /// <summary><see cref="EnterComptime"/> for what runs at compile time without a <c>comptime</c> around it that the program
+    /// spells: the body of a type-returning function, or one lowered for a <c>comptime</c> call (<see cref="ComptimeBody"/>).
+    /// Only there does zig take the question <c>@inComptime()</c> and answer it with yes (<see cref="InComptime"/>).</summary>
+    private ComptimeScope EnterImpliedComptime()
+    {
+        var scope = new ComptimeScope(this);
+        _impliedComptimeDepth = ++_comptimeDepth;
+        return scope;
+    }
+
+    /// <summary><see cref="EnterImpliedComptime"/> for the argument of a <c>comptime</c> parameter, unless there is a
+    /// <c>comptime</c> around the call.</summary>
+    private ComptimeScope EnterComptimeArgument() => _comptimeDepth > _impliedComptimeDepth ? EnterComptime() : EnterImpliedComptime();
+
+    /// <summary>The value of something that zig does not evaluate at compile time, when it can be told ahead of the run: of a
+    /// call that the program makes, not of one that <c>comptime</c> makes. Null when it cannot. What a function settles by the
+    /// answer of one that asks <c>@inComptime()</c> is another thing at compile time, as if it asked itself.</summary>
+    private IrModule.ComptimeValue? Foresee(CExpr value)
+    {
+        if (_comptimeDepth > 0 || _loweringForComptimeEval > 0) { return _ir.EvalComptimeValue(value); }
+        var foreseen = _ir.ForeseeValue(value, out var asked);
+        if (asked && _currentFnSym is { } settled) { _ir.AsksInComptime.Add(settled); }
+        return foreseen;
+    }
+
+    /// <summary>zig's <c>@inComptime()</c> where it stands. A function that asks it has two bodies: no is the answer in the
+    /// one the program runs, which notes that there is the other (<see cref="ComptimeBody"/>), and yes in that one.</summary>
+    private bool InComptime()
+    {
+        if (_comptimeDepth > _impliedComptimeDepth || _loweringForComptimeEval > 0)
+        {
+            throw new CompileException("zig: redundant '@inComptime' in comptime scope");
+        }
+        if (_comptimeDepth > 0) { return true; }
+        if (_currentFnSym is { } asking) { _ir.AsksInComptime.Add(asking); }
+        return false;
     }
 
     /// <summary>Restores the ANF hoist buffer and its impurity watermark on dispose. See

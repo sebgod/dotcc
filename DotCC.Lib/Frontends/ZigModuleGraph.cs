@@ -363,6 +363,11 @@ internal sealed class ZigModuleGraph
         return false;
     }
 
+    /// <summary>The body of <paramref name="fn"/> for compile time, from whichever module owns it
+    /// (<see cref="IrModule.DemandComptimeBody"/>, <see cref="ZigLowering.ComptimeBody"/>).</summary>
+    internal FuncDef? ComptimeBody(Symbol fn)
+        => _roots.Concat(_lowerings).Select(lowering => lowering.ComptimeBody(fn)).FirstOrDefault(body => body is not null);
+
     /// <summary>The root modules (the input files), which drain their own bodies and so are not in the
     /// lazy module list, but can still own a body a comptime call demands.</summary>
     private readonly List<ZigLowering> _roots = new();

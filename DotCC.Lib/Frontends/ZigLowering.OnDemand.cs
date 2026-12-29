@@ -37,58 +37,81 @@ internal sealed partial class ZigLowering
     /// body, or it has already started.</summary>
     internal bool TryLowerBodyOnDemand(Symbol sym)
     {
-        if (_bodiesStarted.Contains(sym)) { return false; }
+        if (_bodiesStarted.Contains(sym) || LoweringOf(sym) is not { } lower) { return false; }
         // A body whose on-demand lowering fails is un-marked, so the top-level drain lowers it again and its
         // error surfaces there: a speculative evaluation (TryEvalComptimeIntBody) that demanded it may swallow
         // the exception, and a body left "started" would otherwise never be lowered at all.
-        // The attempt's in-function containers are forgotten with it, so the retry registers them afresh (it had
-        // reported them as duplicates of its own failed attempt).
-        var localsBefore = new HashSet<string>(_localContainers, System.StringComparer.Ordinal);
-        try { return TryLowerBodyOnDemandCore(sym); }
+        try
+        {
+            using var _ = new FnStateScope(this);
+            BeginBody(sym);
+            Attempt(lower);
+        }
         catch (IrUnsupportedException)
         {
             _bodiesStarted.Remove(sym);
+            throw;
+        }
+        return true;
+    }
+
+    /// <summary>The bodies that functions have at compile time (<see cref="ComptimeBody"/>), null for one that is being
+    /// lowered.</summary>
+    private readonly Dictionary<Symbol, FuncDef?> _comptimeBodies = new();
+
+    /// <summary>The body of a function that asks <c>@inComptime()</c>, lowered for a <c>comptime</c> call of it, where the
+    /// answer is yes. zig analyses a function for each of its calls at compile time, so what the answer settles is settled
+    /// in each of the two bodies: an arm, a constant, the size of an array. No program runs this one; only the interpreter
+    /// has it (<see cref="IrModule.DemandComptimeBody"/>). Null when this module does not own the function, or is at it.</summary>
+    internal FuncDef? ComptimeBody(Symbol sym)
+    {
+        if (_comptimeBodies.TryGetValue(sym, out var known)) { return known; }
+        if (LoweringOf(sym) is not { } lower) { return null; }
+        _comptimeBodies[sym] = null;
+        try
+        {
+            using var _ = new FnStateScope(this);
+            using var comptime = EnterImpliedComptime();
+            Attempt(lower);
+        }
+        catch (IrUnsupportedException)
+        {
+            _comptimeBodies.Remove(sym);
+            throw;
+        }
+        return _comptimeBodies[sym];
+    }
+
+    /// <summary>Lower a body. When that fails its in-function containers are forgotten with it, so the retry registers them
+    /// afresh (it had reported them as duplicates of its own failed attempt).</summary>
+    private void Attempt(System.Action lower)
+    {
+        var localsBefore = new HashSet<string>(_localContainers, System.StringComparer.Ordinal);
+        try { lower(); }
+        catch (IrUnsupportedException)
+        {
             _localContainers.RemoveWhere(name => !localsBefore.Contains(name));
             throw;
         }
     }
 
-    /// <summary>The lookup and lowering behind <see cref="TryLowerBodyOnDemand"/>.</summary>
-    private bool TryLowerBodyOnDemandCore(Symbol sym)
+    /// <summary>What lowers <paramref name="sym"/>'s body: a pass-2 body, a lazily referenced body, a generic instance or a
+    /// reified method, or null when this module has no such body.</summary>
+    private System.Action? LoweringOf(Symbol sym)
     {
         // A held reified method body (task #190) moves to its owner's queue first, where the owner's call below finds it.
         ActivateMethod(sym);
-        if (_rootBodies.FirstOrDefault(e => ReferenceEquals(e.sym, sym)) is { body: not null } root)
+        if (_rootBodies.FirstOrDefault(e => ReferenceEquals(e.sym, sym)) is { body: not null } root) { return () => LowerIn(root); }
+        if (_pendingModuleBodies.FirstOrDefault(e => ReferenceEquals(e.sym, sym)) is { body: not null } module) { return () => LowerIn(module); }
+        if (_pendingInstantiations.FirstOrDefault(p => ReferenceEquals(p.Instance, sym)) is { } inst) { return () => LowerInstantiationBody(inst); }
+        if (_pendingReifiedMethods.FirstOrDefault(p => ReferenceEquals(p.Method, sym)) is { } method) { return () => LowerReifiedMethodBody(method); }
+        return null;
+
+        void LowerIn((Symbol sym, List<(string name, CType type)> ps, Item body, string? container) entry)
         {
-            using var _ = new FnStateScope(this);
-            using var container = EnterContainer(root.container);
-            BeginBody(sym);
-            LowerFnBody(root.sym, root.ps, root.body);
-            return true;
+            using var container = EnterContainer(entry.container);
+            LowerFnBody(entry.sym, entry.ps, entry.body);
         }
-        if (_pendingModuleBodies.FirstOrDefault(e => ReferenceEquals(e.sym, sym)) is { body: not null } module)
-        {
-            using var _ = new FnStateScope(this);
-            using var container = EnterContainer(module.container);
-            BeginBody(sym);
-            LowerFnBody(module.sym, module.ps, module.body);
-            return true;
-        }
-        if (_pendingInstantiations.FirstOrDefault(p => ReferenceEquals(p.Instance, sym)) is { } inst)
-        {
-            using var _ = new FnStateScope(this);
-            BeginBody(sym);
-            LowerInstantiationBody(inst);
-            return true;
-        }
-        if (_pendingReifiedMethods.FirstOrDefault(p => ReferenceEquals(p.Method, sym)) is { } method)
-        {
-            using var _ = new FnStateScope(this);
-            BeginBody(sym);
-            LowerReifiedMethodBody(method);
-            return true;
-        }
-        return false;
     }
 
     /// <summary>Saves the per-function lowering state on construction, clears it for a nested body, and
@@ -121,6 +144,7 @@ internal sealed partial class ZigLowering
         private readonly SymbolTable.SuspendedFunction _symbols;
         private readonly Symbol? _currentFnSym;
         private readonly int _comptimeDepth;
+        private readonly int _impliedComptimeDepth;
 
         internal FnStateScope(ZigLowering o)
         {
@@ -130,6 +154,7 @@ internal sealed partial class ZigLowering
             _currentFnName = o._currentFnName;
             _currentFnSym = o._currentFnSym;
             _comptimeDepth = o._comptimeDepth;
+            _impliedComptimeDepth = o._impliedComptimeDepth;
             _currentFnHasErrdefer = o._currentFnHasErrdefer;
             _currentFnErrorSet = o._currentFnErrorSet;
             _currentContainer = o._currentContainer;
@@ -149,6 +174,7 @@ internal sealed partial class ZigLowering
 
             o._currentFnSym = null;
             o._comptimeDepth = 0;
+            o._impliedComptimeDepth = 0;
             o._currentContainer = null;
             o._currentConstContainer = null;
             o._hoist = null;
@@ -172,6 +198,7 @@ internal sealed partial class ZigLowering
             o._currentFnName = _currentFnName;
             o._currentFnSym = _currentFnSym;
             o._comptimeDepth = _comptimeDepth;
+            o._impliedComptimeDepth = _impliedComptimeDepth;
             o._currentFnHasErrdefer = _currentFnHasErrdefer;
             o._currentFnErrorSet = _currentFnErrorSet;
             o._currentContainer = _currentContainer;

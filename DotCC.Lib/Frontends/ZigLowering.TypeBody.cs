@@ -91,7 +91,7 @@ internal sealed partial class ZigLowering
         // and must not leak into whatever lowering resumes after this instance is evaluated).
         var outerTypeInfos = _typeInfoBindings.Save();
         var outerDefaultPtrs = new Dictionary<string, CExpr?>(_typeBodyDefaultPtrs, System.StringComparer.Ordinal);
-        _comptimeDepth++;   // a type body is evaluated at compile time (task #92)
+        using var comptime = EnterImpliedComptime();   // a type body is evaluated at compile time (task #92)
         try
         {
             return WalkTypeBody(fnName, stmts, typeShadows)
@@ -101,7 +101,6 @@ internal sealed partial class ZigLowering
         }
         finally
         {
-            _comptimeDepth--;
             _typeInfoBindings.Restore(outerTypeInfos);
             _typeBodyDefaultPtrs.Clear();
             foreach (var (ptrName, pointee) in outerDefaultPtrs) { _typeBodyDefaultPtrs[ptrName] = pointee; }
