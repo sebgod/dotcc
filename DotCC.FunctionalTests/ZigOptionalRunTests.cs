@@ -21,7 +21,7 @@ namespace DotCC.FunctionalTests;
 /// <c>null</c>, an optional or an error (GH #515, #516, #534, <see cref="ZigPeerOptionalPrograms"/>). And for the type that a
 /// value has, and what a place takes of another one (GH #508, #535, #541, #542, #553, #583, <see cref="ZigPlacePrograms"/>). And
 /// for what a loop does every turn (GH #414, <see cref="ZigLoopStepPrograms"/>), and when two values are the same (GH #562,
-/// <see cref="ZigExpectEqualPrograms"/>).
+/// <see cref="ZigExpectEqualPrograms"/>). And for the arrays in an optional or a union (<see cref="ZigPayloadPrograms"/>).
 /// </summary>
 public class ZigOptionalRunTests
 {
@@ -103,6 +103,14 @@ public class ZigOptionalRunTests
     [Theory]
     [MemberData(nameof(ZigExpectEqualPrograms.All), MemberType = typeof(ZigExpectEqualPrograms))]
     public void Two_values_are_the_same_when_zig_says_so(string name, string source)
+    {
+        name.ShouldNotBeNullOrEmpty();
+        Run(source).exit.ShouldBe(200);
+    }
+
+    [Theory]
+    [MemberData(nameof(ZigPayloadPrograms.All), MemberType = typeof(ZigPayloadPrograms))]
+    public void What_an_optional_or_a_tuple_holds_is_a_place(string name, string source)
     {
         name.ShouldNotBeNullOrEmpty();
         Run(source).exit.ShouldBe(200);

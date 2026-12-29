@@ -9,7 +9,8 @@ namespace DotCC.Frontends;
 
 /// <summary>A zig array read as a VALUE by a loop (GH #432): <c>for (a) |x|</c> walks what <c>a</c> held when the loop
 /// started, whatever its body then stores there. dotcc's array is its element pointer, so the loop needs a copy, but only
-/// when the body could store to the array: most loops only read, and they walk it in place.</summary>
+/// when the body could store to the array: most loops only read, and they walk it in place. The array that an <c>if</c> or a
+/// <c>switch</c> captures by value is one too.</summary>
 internal sealed partial class ZigLowering
 {
     /// <summary>A copy of the array <paramref name="source"/> names. Its declaration and the copying are added to
@@ -26,6 +27,17 @@ internal sealed partial class ZigLowering
         });
         into.Add(ArrayValueCopyDecl(copy, type, source));
         return new VarRef(copy) { Type = type, IsLValue = true };
+    }
+
+    /// <summary>What binds a by-value capture to its payload, ahead of the lowered <paramref name="body"/> that reads it. An
+    /// array payload is the one in the optional or the union, so <paramref name="capture"/> names a copy of it if the body may
+    /// store there.</summary>
+    private CStmt BindPayload(Symbol capture, CExpr payload, IReadOnlyList<CStmt> body)
+    {
+        var into = new List<CStmt>();
+        var value = payload.Type.Unqualified is CType.Array array && MayStoreTo(payload, new Seq(body)) ? ArrayValueCopy(payload, array, into) : payload;
+        into.Add(new DeclStmt(new List<LocalDecl> { new(capture, value) }));
+        return into.Count == 1 ? into[0] : new Seq(into);
     }
 
     /// <summary>The element <paramref name="at"/> of <paramref name="array"/>, as an lvalue.</summary>

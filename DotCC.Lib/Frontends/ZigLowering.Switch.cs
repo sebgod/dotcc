@@ -558,9 +558,10 @@ internal sealed partial class ZigLowering
                     var payloadField = new Member(payloadBase, variant, false) { Type = payloadType, IsLValue = true };
                     CExpr capInit = captureByRef ? new Unary(UnOp.AddrOf, payloadField) { Type = bindType } : payloadField;
                     if (captureByRef && unionRef is VarRef { Sym: { } uvar }) { uvar.AddressTaken = true; }
-                    combined.Add(new DeclStmt(new List<LocalDecl> { new(capSym, capInit) }));
+                    combined.AddRange(LowerProngBody());
+                    combined.Insert(0, BindPayload(capSym, capInit, combined));
                 }
-                combined.AddRange(LowerProngBody());
+                else { combined.AddRange(LowerProngBody()); }
                 symbolScope.Dispose();
                 body = new List<CStmt> { new Block(combined) };
             }
