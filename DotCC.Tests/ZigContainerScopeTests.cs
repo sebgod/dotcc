@@ -88,7 +88,7 @@ public sealed class ZigContainerScopeTests
                 return @as(u8, @intFromEnum(g.state)) + 41;
             }
             """);
-        cs.ShouldMatch(@"enum __AnonEnum\d+ : int\s*\{\s*only = 0,\s*unknown = 1,\s*\}");
+        cs.ShouldMatch(@"enum __AnonEnum\d+ : byte\s*\{\s*only = 0,\s*unknown = 1,\s*\}");
         cs.ShouldNotMatch(@"\bunlocked\b");
         cs.ShouldMatch(@"state = __AnonEnum\d+\.unknown");
     }

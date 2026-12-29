@@ -53,13 +53,6 @@ internal sealed partial class ZigLowering
     /// <see cref="_typeInfoBindings"/>: a comptime list has no runtime representation. Same symbol guard.</summary>
     private readonly ZigNameFacts<ZigComptimeList> _typeInfoLists;
 
-    /// <summary>Enum names whose tag type the SOURCE spelled (<c>enum(u8) {…}</c>), as opposed to
-    /// leaving it inferred. Only these answer <c>@typeInfo(E).@"enum".tag_type</c>: zig infers the
-    /// smallest unsigned int that holds the largest member (<c>u2</c> for four members) while dotcc
-    /// defaults an untyped enum to <c>int</c>, so answering an inferred tag would disagree with zig on
-    /// the width and on <c>@sizeOf</c>. Same shape of judgement as `bits` needing a spelling.</summary>
-    private readonly HashSet<string> _enumsWithSpelledTag = new(System.StringComparer.Ordinal);
-
     /// <summary>Enum names declared NON-EXHAUSTIVE (a trailing <c>_</c>), for <c>@typeInfo(E).@"enum".mode</c>.</summary>
     private readonly HashSet<string> _nonExhaustiveEnums = new(System.StringComparer.Ordinal);
 
@@ -386,12 +379,6 @@ internal sealed partial class ZigLowering
         return false;
     }
 
-    /// <summary>The integer type of an enum's tag: the one it spells (<c>enum(u8) {…}</c>), else the one zig infers, which has
-    /// the fewest bits that hold its members (they count up from 0): a <c>u2</c> for four, a <c>u0</c> for one. C# carries
-    /// an inferred one in an <c>int</c>.</summary>
-    private CType TagTypeOf(CType.Enum en) => _enumsWithSpelledTag.Contains(en.Name) ? en.Underlying
-        : CType.IntegerOf(BitLength((ulong)System.Math.Max((MembersOfEnum(en)?.Count ?? 0) - 1, 0)), signed: false);
-
     /// <summary>Fold a comptime INDEX into a list of TYPES — the type-position counterpart of
     /// <see cref="TryFoldTypeInfoListValue"/> — plus the <c>tag_type</c> of an enum. Consulted from
     /// <see cref="LowerType"/> and the type-alias RHS.</summary>
@@ -406,7 +393,7 @@ internal sealed partial class ZigLowering
             if (tinfo.Type.Unqualified is CType.Enum en)
             {
                 // std.enums.EnumIndexer's `@as(@typeInfo(E).@"enum".tag_type, …)`.
-                type = TagTypeOf(en);
+                type = en.Underlying;
                 return true;
             }
             // A tagged union's tag_type is its tag enum (the synthesized `U_Tag`, or the `union(E)` enum), task #142.
