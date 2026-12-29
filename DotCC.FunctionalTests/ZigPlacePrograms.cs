@@ -8,10 +8,11 @@ namespace DotCC.FunctionalTests;
 /// <summary>The zig programs of which type a value has, and as what a place takes one of another type: a number beside an
 /// <c>f32</c>, which is an <c>f32</c>; what an operator makes of bools, which is a <c>bool</c>; a number in a branch, which
 /// has the place's type whatever its own is; a slice as a pointer to many or to an array (GH #553); constant data, which only
-/// a place that does not write takes (GH #541); a tag as its union (GH #508); a tuple as an array (GH #542). Run by
-/// <see cref="ZigOptionalRunTests"/> and compared with zig by the <c>place_*</c> rows of <see cref="ZigOracleTests"/>. Each
-/// checks many values, in the order they are written, and returns 200 when all are right, else the number of the first wrong
-/// one. What a place does not take is refused, which <c>ZigCoercionTests</c> checks.</summary>
+/// a place that does not write takes (GH #541); a tag as its union (GH #508); a tuple as an array (GH #542); a string,
+/// which is a pointer to its bytes for whom it is handed on to as well (GH #597). Run by <see cref="ZigOptionalRunTests"/> and
+/// compared with zig by the <c>place_*</c> rows of <see cref="ZigOracleTests"/>. Each checks many values, in the order they are
+/// written, and returns 200 when all are right, else the number of the first wrong one. What a place does not take is refused,
+/// which <c>ZigCoercionTests</c> checks.</summary>
 public static class ZigPlacePrograms
 {
     /// <summary>What every program checks a value with.</summary>
@@ -761,6 +762,94 @@ public static class ZigPlacePrograms
                 that(a);
                 a ^= n == null;
                 that(!a and a == !true);
+                return verdict();
+            }
+            """),
+        ("place_string_handed_on", That + """
+            var result: []const u8 = "wrong";
+            var zed: [:0]const u8 = "";
+            var many: [*:0]const u8 = "";
+            const S = struct { s: []const u8, n: usize };
+            const top = "file";
+            const C = struct {
+                const s = "cont";
+            };
+            fn stored(x: anytype) void {
+                result = x;
+                zed = x;
+                many = x;
+            }
+            fn storedBy(x: anytype) void {
+                stored(x);
+            }
+            fn field(x: anytype) S {
+                return .{ .s = x, .n = x.len };
+            }
+            fn fieldOf(x: anytype) S {
+                return field(x);
+            }
+            fn same(x: anytype) @TypeOf(x) {
+                return x;
+            }
+            fn copied(x: anytype) []const u8 {
+                const y = x;
+                return same(y);
+            }
+            fn maybe(x: anytype) ?[]const u8 {
+                return x;
+            }
+            fn element(x: anytype) []const u8 {
+                return x[0];
+            }
+            fn inTuple(x: anytype) []const u8 {
+                return element(.{ x, 1 });
+            }
+            fn last(x: anytype) u8 {
+                return x[x.len - 1] + x[x.len];
+            }
+            fn len(comptime T: type) usize {
+                return @typeInfo(@typeInfo(T).pointer.child).array.len;
+            }
+            fn Pair(comptime T: type) type {
+                return struct { a: T, b: T };
+            }
+            fn is(comptime T: type, x: anytype) bool {
+                return @TypeOf(x) == T;
+            }
+            // Writes over the stack that the functions above had.
+            fn others() u32 {
+                var a: [64]u8 = @splat(5);
+                _ = &a;
+                var s: u32 = 0;
+                for (a) |x| s += x;
+                return s;
+            }
+            fn text(s: []const u8, want: []const u8) bool {
+                if (s.len != want.len) return false;
+                for (s, want) |a, b| {
+                    if (a != b) return false;
+                }
+                return true;
+            }
+            pub fn main() u8 {
+                storedBy("string");
+                const a = copied("hello");
+                const b = fieldOf("abc");
+                const c = inTuple("tuple");
+                that(others() == 320);
+                that(text(result, "string") and zed.len == 6 and zed[6] == 0 and many[2] == 'r');
+                that(text(a, "hello") and text(b.s, "abc") and b.n == 3 and text(c, "tuple"));
+                that(text(maybe(same("xyz")).?, "xyz") and last(same("q")) == 'q');
+                const s = "ab";
+                const l = [_]u8{ 1, 2 };
+                that(@TypeOf(s) == *const [2:0]u8 and @TypeOf("ab") == @TypeOf(s) and @TypeOf(s.*) == [2:0]u8);
+                that(is(*const [2:0]u8, s) and is(*const [2]u8, &l) and is([]const u8, @as([]const u8, "x")) and !is([]const u8, s));
+                that(len(@TypeOf(top)) == 4 and len(@TypeOf(C.s)) == 4 and len(@TypeOf("")) == 0 and same("hello").len == 5);
+                var v: @TypeOf(s) = "cd";
+                _ = &v;
+                const p: Pair(@TypeOf("xyz")) = .{ .a = "uvw", .b = "rst" };
+                const m = [_]@TypeOf(s){ "gh", "ij" };
+                that(v[1] == 'd' and text(p.a, "uvw") and p.b[3] == 0 and text(m[1], "ij"));
                 return verdict();
             }
             """),

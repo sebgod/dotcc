@@ -172,6 +172,45 @@ public sealed class ZigStringShapesTests
         cs.ShouldContain("ConstSlice<byte> s = new ConstSlice<byte>(((byte*)(args.Item1)), 3UL);");
     }
 
+    /// <summary>A string is a pointer to its bytes for an <c>anytype</c> parameter as well (GH #597). As the array that C has for
+    /// it, <c>y</c> was a copy on the stack of the function.</summary>
+    [Fact]
+    public void A_string_that_is_handed_on_stays_a_pointer()
+    {
+        var cs = EmitZig("""
+            fn back(x: anytype) []const u8 {
+                const y = x;
+                return y;
+            }
+            pub fn main() u8 {
+                return back("hello")[1];
+            }
+            """);
+        cs.ShouldContain("ConstSlice<byte> back__pc_unsigned_char_5__s0(byte* x)");
+        cs.ShouldContain("byte* y = x;");
+        cs.ShouldContain("return new ConstSlice<byte>(y, 5UL);");
+    }
+
+    [Theory]
+    [InlineData("@TypeOf(\"ab\") == *const [2:0]u8")]
+    [InlineData("@TypeOf(s) == *const [2:0]u8")]
+    [InlineData("@TypeOf(s.*) == [2:0]u8")]
+    [InlineData("@TypeOf(.{ s, 1 }[0]) == *const [2:0]u8")]
+    [InlineData("@TypeOf(if (k == 1) \"ab\" else \"cd\") == *const [2:0]u8")]
+    [InlineData("@typeInfo(@TypeOf(s)).pointer.size == .one")]
+    [InlineData("@TypeOf(s) != [2:0]u8")]
+    [InlineData("@TypeOf(s) != []const u8")]
+    public void The_type_of_a_string_is_that_of_a_pointer(string holds)
+        => EmitZig($$"""
+            fn f(k: u8) u8 {
+                const s = "ab";
+                return if ({{holds}}) k + 41 else k + 42;
+            }
+            pub fn main() u8 {
+                return f(1);
+            }
+            """).ShouldContain("return (byte)(k + 41);");
+
     [Fact]
     public void A_value_if_capture_over_a_switch_condition_selects_the_prong_per_instance()
     {

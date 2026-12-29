@@ -898,14 +898,9 @@ internal sealed partial class ZigLowering
     {
         read.Failure?.Throw();
         var lowered = read.Value ?? throw new System.InvalidOperationException("an argument read ahead has neither a value nor a failure");
-        if (IsZigBoolValue(lowered)) { return CType.Bool; }   // a comparison, C's `int`
-        var type = (lowered.Type
-            ?? throw new IrUnsupportedException("zig `anytype` argument has no statically known type")).Unqualified;
-        // A string literal is `*const [N:0]u8`: its logical length excludes the NUL its stored array carries, so
-        // `input.len` in the callee is N (std.hash.XxHash32.hash(0, "hello") had read 6, silently, task #87).
-        return type is CType.Array { Count: int stored } litArr && stored > 0 && IsStringLiteralValue(lowered)
-            ? new CType.Array(litArr.Element, stored - 1)
-            : type;
+        if (lowered.Type is null) { throw new IrUnsupportedException("zig `anytype` argument has no statically known type"); }
+        // A string literal is a `*const [N:0]u8` in the callee too (std.hash.XxHash32.hash(0, "hello") had read 6, silently, task #87).
+        return ZigTypeOf(lowered).Unqualified;
     }
 
     /// <summary>Each <c>const</c> whose value is an untyped integer (<c>const n = 5 * 3;</c>): a <c>comptime_int</c> in zig,

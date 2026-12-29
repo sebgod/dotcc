@@ -775,9 +775,9 @@ public sealed class ZigStdHelperShapesTests
             }
             """);
         // Task #87: one section per inline case value, its capture a comptime constant; a string literal passed as an
-        // `anytype` is its logical `[5]u8` (the stored NUL excluded, it had been 6). Task #86: `else => |U| U` over a type.
+        // `anytype` is a `*const [5:0]u8`, whose length is 5 (it had been 6). Task #86: `else => |U| U` over a type.
         cs.ShouldContain("case 5UL:");
-        cs.ShouldContain("length__char_5_(Libc.L(\"hello\\0\"u8))");
+        cs.ShouldContain("length__pc_unsigned_char_5__s0(Libc.L(\"hello\\0\"u8))");
         cs.ShouldContain("ushort w = 40000;");
     }
 

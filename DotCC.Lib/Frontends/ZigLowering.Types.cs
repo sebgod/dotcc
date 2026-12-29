@@ -545,10 +545,9 @@ internal sealed partial class ZigLowering
         }
         using var _ = EnterThrowawayHoist();   // @TypeOf's operand is unevaluated
         var lowered = LowerExpr(arg);
+        if (lowered.Type is null) { throw new IrUnsupportedException("zig `@TypeOf`: the operand has no statically known type"); }
         // A file-level `const a = "abc".*;` named before its global is declared (by a field's type) is its recorded literal.
-        var type = _stringArrayConstants.Contains(lowered) && StringArrayType(lowered) is { } text ? text
-            : IsZigBoolValue(lowered) ? CType.Bool
-            : ValueTypeOf(lowered.Type ?? throw new IrUnsupportedException("zig `@TypeOf`: the operand has no statically known type"));
+        var type = _stringArrayConstants.Contains(lowered) && StringArrayType(lowered) is { } text ? text : ValueTypeOf(ZigTypeOf(lowered));
         return (type, arg.Content is Zig.IntLit || type.Unqualified is CType.Prim { IsComptimeInt: true });
     }
 
