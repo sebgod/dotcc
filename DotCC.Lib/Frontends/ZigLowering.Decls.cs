@@ -2823,14 +2823,28 @@ internal sealed partial class ZigLowering
                 }
                 return new Cast(CType.ULong, LowerExpr(bargs[0])) { Type = CType.ULong };
             case "@byteSwap":
-                // `@byteSwap(x)` — reverse byte order → ZigMath.ByteSwap<T> (same type). Exact for the
-                // whole-byte standard widths dotcc maps 1:1 (an odd `u24`-style width is a documented edge).
+            {
+                // `@byteSwap(x)`: the bytes of an integer, or of every lane of a vector, the other way round. A `u24` has three
+                // of them, one less than what holds it (GH #618).
                 if (bargs.Count != 1)
                 {
                     throw new IrUnsupportedException($"zig `@byteSwap` expects (integer); got {bargs.Count} argument(s)");
                 }
                 var bswArg = LowerExpr(bargs[0]);
-                return new Call("ZigMath.ByteSwap", new List<CExpr> { bswArg }) { Type = bswArg.Type };
+                var bswType = IntegerTypeOf(bswArg.Type.Unqualified is CType.Vector bswVector ? bswVector.Element : bswArg.Type);
+                if (bswType is null || IsUntypedItem(bargs[0]))
+                {
+                    throw new CompileException($"zig: expected integer or vector, found '{(bswType is null ? ZigName(bswArg.Type) : "comptime_int")}'");
+                }
+                if (bswType.Bits % 8 != 0)
+                {
+                    throw new CompileException("zig: @byteSwap requires the number of bits to be evenly divisible by 8, but "
+                        + $"{ZigName(bswType)} has {bswType.Bits} bits");
+                }
+                var bswArgs = new List<CExpr> { bswArg };
+                if (bswType.Bits != bswType.Bytes * 8 && bswType.Bits != 0) { bswArgs.Add(IntLit(bswType.Bits)); }
+                return new Call("ZigMath.ByteSwap", bswArgs) { Type = bswArg.Type };
+            }
             case "@bitReverse":
             {
                 // `@bitReverse(x)` (std.hash.crc's reflected polynomial) — the low N bits reversed, N the operand's

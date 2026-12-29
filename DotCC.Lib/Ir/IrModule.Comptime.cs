@@ -1644,7 +1644,7 @@ internal sealed partial class IrModule
             return new CtInt(count, CType.Int);
         }
         // `@bitReverse` (std.hash.crc's comptime lookup table reflects its polynomial) and `@byteSwap`, at the width the
-        // call names (bit reverse) or the operand's carrier (byte swap).
+        // call names. A byte swap names none when it is that of the operand's carrier.
         if (c is { Callee: "ZigMath.BitReverse", Args: [var brArg, var brBitsArg] })
         {
             if (EvalComptime(brArg) is not CtInt bv || EvalComptime(brBitsArg) is not CtInt { Value: var brBits }
@@ -1661,14 +1661,15 @@ internal sealed partial class IrModule
             }
             return ConvertTo(new CtInt(unchecked((System.Int128)reversed), c.Type), c.Type);
         }
-        if (c is { Callee: "ZigMath.ByteSwap", Args: [var bsArg] })
+        if (c is { Callee: "ZigMath.ByteSwap", Args: [var bsArg, ..] })
         {
             if (EvalComptime(bsArg) is not CtInt sv
-                || (bsArg.Type ?? sv.Type).Unqualified is not CType.Prim { Integer: true, Bytes: var bsBytes and (1 or 2 or 4 or 8) })
+                || (bsArg.Type ?? sv.Type).Unqualified is not CType.Prim { Integer: true, Bytes: var bsBytes and (1 or 2 or 4 or 8) }
+                || (c.Args.Count == 1 ? bsBytes * 8 : ConstEval(c.Args[1])) is not { } bsBits)
             {
                 return null;
             }
-            var swapped = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(unchecked((ulong)(long)sv.Value)) >> (64 - bsBytes * 8);
+            var swapped = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(unchecked((ulong)(long)sv.Value)) >> (int)(64 - bsBits);
             return ConvertTo(new CtInt(swapped, c.Type), c.Type);
         }
         // `@max` / `@min` and zig's integer division builtins over values known only during the evaluation
