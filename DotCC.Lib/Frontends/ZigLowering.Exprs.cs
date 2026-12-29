@@ -465,6 +465,11 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException("zig `try` requires an error-union operand");
         }
+        // The success of a `comptime` call is known, and so is what `try` takes out of it (GH #601).
+        if (inner is ComptimeFold { Resolved: ErrUnionOk known } fold)
+        {
+            return new ComptimeFold(new ZigTry(fold.Inner) { Type = eu.Payload }) { Type = eu.Payload, Resolved = known.Payload ?? new DefaultLit { Type = CType.Void } };
+        }
         return new ZigTry(inner) { Type = eu.Payload };
     }
 

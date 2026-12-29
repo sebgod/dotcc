@@ -1,0 +1,273 @@
+#nullable enable
+
+using System.Collections.Generic;
+using System.Linq;
+
+namespace DotCC.FunctionalTests;
+
+/// <summary>The zig programs of a function that <c>comptime</c> calls for what it does or finds wrong, not for a value
+/// (<c>comptime check()</c>, <c>try comptime check()</c>, GH #606), and of functions that give the same when they run and when
+/// they are evaluated. Run by <see cref="ZigOptionalRunTests"/> and compared with zig by the <c>comptime_*</c> rows of
+/// <see cref="ZigOracleTests"/>. Each checks many values, in the order they are written, and returns 200 when all are right,
+/// else the number of the first wrong one.</summary>
+public static class ZigComptimeRunPrograms
+{
+    /// <summary>A sum of values, which two evaluations of one function are compared by.</summary>
+    private const string Sum = """
+        const Sum = struct {
+            v: i64 = 7,
+            fn put(self: *Sum, n: i64) void {
+                self.v = @rem(self.v * 31 + n + 1000, 65521);
+            }
+        };
+
+        """;
+
+    /// <summary>The programs as (name, source).</summary>
+    public static readonly (string Name, string Source)[] Programs =
+    [
+        ("comptime_calls_without_a_value", ZigPlacePrograms.That + """
+            const S = struct {
+                n: u8 = 1,
+                l: [3]u8 = .{ 1, 2, 3 },
+                fn add(self: *S, k: u8) void {
+                    self.n += k;
+                    self.l[1] += k;
+                }
+                fn check(self: *const S, want: u8) !void {
+                    if (self.n != want) return error.Wrong;
+                }
+            };
+            fn need(ok: bool) !void {
+                if (!ok) return error.Needed;
+            }
+            fn both() !void {
+                var s: S = .{};
+                s.add(4);
+                try s.check(5);
+                try need(s.l[1] == 6);
+                for (0..3) |i| s.add(@intCast(i));
+                try need(s.n == 8);
+            }
+            fn sums(comptime T: type, n: T) !void {
+                var sum: T = 0;
+                var i: T = 1;
+                while (i <= n) : (i += 1) sum += i;
+                try need(sum == n * (n + 1) / 2);
+            }
+            fn nothing(n: u8) void {
+                var k = n;
+                k += 1;
+                if (k == 0) unreachable;
+            }
+            fn fails(n: u8) !void {
+                if (n == 1) return error.One;
+                if (n == 2) try need(false);
+            }
+            fn found(n: u8) !u8 {
+                if (n > 3) return error.TooBig;
+                return n + 1;
+            }
+            fn all() !void {
+                try both();
+                try comptime both();
+                comptime nothing(3);
+                try comptime sums(u8, 10);
+                try comptime sums(u64, 100);
+                try comptime need(@sizeOf(S) == 4);
+            }
+            pub fn main() u8 {
+                all() catch return 100;
+                (comptime fails(0)) catch return 101;
+                that(if (comptime fails(1)) |_| false else |e| e == error.One);
+                that(if (comptime fails(2)) |_| false else |e| e == error.Needed);
+                that(if (comptime fails(3)) |_| true else |_| false);
+                that(((comptime found(2)) catch 9) == 3);
+                that(((comptime found(4)) catch 9) == 9);
+                const three = (comptime found(2)) catch return 102;
+                that(three == 3);
+                const kept: anyerror!u8 = comptime found(7);
+                that(if (kept) |_| false else |e| e == error.TooBig);
+                const good: anyerror!u8 = comptime found(1);
+                that((good catch 0) == 2);
+                return verdict();
+            }
+            """),
+        ("comptime_and_defer", ZigPlacePrograms.That + Sum + """
+            const S = struct { v: u8 = 1, l: [2]u8 = .{ 1, 2 } };
+            fn bad(sum: *Sum, n: u8) !u8 {
+                sum.put(n);
+                if (n > 1) return error.Big;
+                return n;
+            }
+            fn order(sum: *Sum) void {
+                defer sum.put(1);
+                defer {
+                    defer sum.put(2);
+                    sum.put(3);
+                }
+                sum.put(4);
+            }
+            fn early(sum: *Sum, k: u8) u8 {
+                defer sum.put(5);
+                if (k == 1) return 6;
+                defer sum.put(7);
+                sum.put(8);
+                return 9;
+            }
+            fn failing(sum: *Sum, k: u8) !u8 {
+                defer sum.put(10);
+                errdefer sum.put(11);
+                const x = try bad(sum, k);
+                errdefer sum.put(12);
+                if (k == 0) return error.Zero;
+                return x + 1;
+            }
+            fn loops(sum: *Sum) void {
+                var i: u8 = 0;
+                while (i < 5) : (i += 1) {
+                    defer sum.put(i);
+                    if (i == 1) continue;
+                    if (i == 3) break;
+                    sum.put(13);
+                }
+            }
+            fn labels(sum: *Sum) u8 {
+                const w: u8 = blk: {
+                    defer sum.put(14);
+                    if (sum.v > 0) break :blk 15;
+                    break :blk 16;
+                };
+                sum.put(w);
+                return w;
+            }
+            fn taken(s: *S) S {
+                defer s.v = 90;
+                defer s.l[1] = 91;
+                return s.*;
+            }
+            fn all(k: u8) i64 {
+                var sum: Sum = .{};
+                order(&sum);
+                sum.put(early(&sum, k));
+                sum.put(failing(&sum, k) catch |e| if (e == error.Zero) 100 else 101);
+                loops(&sum);
+                sum.put(labels(&sum));
+                var s: S = .{};
+                const t = taken(&s);
+                sum.put(t.v);
+                sum.put(t.l[1]);
+                sum.put(s.v);
+                sum.put(s.l[1]);
+                return sum.v;
+            }
+            pub fn main() u8 {
+                var k: u8 = 0;
+                while (k < 3) : (k += 1) {
+                    const evaluated = switch (k) {
+                        0 => comptime all(0),
+                        1 => comptime all(1),
+                        else => comptime all(2),
+                    };
+                    that(all(k) == evaluated);
+                }
+                that(all(0) != all(1) and all(1) != all(2));
+                return verdict();
+            }
+            """),
+        ("comptime_gives_what_runs", ZigPlacePrograms.That + Sum + """
+            const I = struct { v: u8 = 1, w: u16 = 2 };
+            const S = struct { v: u8 = 1, i: I = .{}, l: [3]u8 = .{ 1, 2, 3 }, o: ?u8 = 4, p: ?*const I = null };
+            fn number(sum: *Sum, k: u8) void {
+                var o: ?u8 = 250;
+                o.? += k;
+                o.? +%= 9;
+                sum.put(o.?);
+                o.? = if (k == 1) 5 else 6;
+                if (o) |x| sum.put(x);
+                var f: ?f32 = 1.5;
+                f.? *= 0.1;
+                sum.put(@intFromFloat(f.? * 100000));
+                var u: ?u64 = 1 << 40;
+                u.? /= 1 << 30;
+                sum.put(@intCast(u.?));
+                var n: ?u8 = null;
+                sum.put(n orelse 77);
+                n = k;
+                sum.put(n orelse 77);
+            }
+            fn parts(sum: *Sum, k: u8) void {
+                var s: ?S = .{};
+                s.?.v = 5 + k;
+                s.?.i.w = 300;
+                s.?.l[k] += 5;
+                s.?.o.? += k;
+                const before = s.?;
+                s.?.i = .{ .v = 9 };
+                s.?.l = .{ 7, 8, 9 };
+                sum.put(before.v);
+                sum.put(before.i.w);
+                sum.put(before.l[k]);
+                sum.put(before.o.?);
+                sum.put(s.?.i.w);
+                sum.put(s.?.l[k]);
+                for (&s.?.l) |*x| x.* += 1;
+                for (s.?.l) |x| sum.put(x);
+            }
+            fn pointers(sum: *Sum, k: u8) void {
+                const none: ?*const I = null;
+                const some: ?*const I = &.{ .v = 8 };
+                if (none) |x| sum.put(x.v) else sum.put(60);
+                if (some) |x| sum.put(x.v) else sum.put(61);
+                sum.put(if (some != null and none == null) 62 else 63);
+                const i: I = .{ .v = 30 + k };
+                const s: S = .{ .p = &i };
+                sum.put(if (s.p) |x| x.v else 64);
+                var a = [_]u8{ 1, 2, 3 };
+                const x = &a[k];
+                const y = &a[k];
+                const z = &a[0];
+                x.* += 40;
+                sum.put(y.*);
+                sum.put(if (x == y) 65 else 66);
+                sum.put(if (x == z) 67 else 68);
+            }
+            fn numbers(sum: *Sum, k: u8) void {
+                const zero: f64 = @floatFromInt(k - k);
+                const nan = zero / zero;
+                sum.put(if (nan == nan) 70 else 71);
+                sum.put(if (nan < 1 or nan > 1 or nan <= 1 or nan >= 1) 72 else 73);
+                sum.put(if (nan != nan) 74 else 75);
+                sum.put(if (zero == -zero) 76 else 77);
+                sum.put(if (1 / zero > 1e300) 78 else 79);
+                var i: i8 = 100;
+                i +%= @intCast(k * 50);
+                sum.put(i);
+                i = @divTrunc(i, 7);
+                sum.put(@rem(i, 5));
+            }
+            fn all(comptime f: fn (*Sum, u8) void, k: u8) i64 {
+                var sum: Sum = .{};
+                f(&sum, k);
+                return sum.v;
+            }
+            fn same(comptime f: fn (*Sum, u8) void) void {
+                var k: u8 = 1;
+                _ = &k;
+                that(all(f, k) == comptime all(f, 1));
+                that(all(f, k + 1) == comptime all(f, 2));
+                that(all(f, k) != all(f, k + 1));
+            }
+            pub fn main() u8 {
+                same(number);
+                same(parts);
+                same(pointers);
+                same(numbers);
+                return verdict();
+            }
+            """),
+    ];
+
+    /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>
+    public static IEnumerable<object[]> All => Programs.Select(p => new object[] { p.Name, p.Source });
+}
