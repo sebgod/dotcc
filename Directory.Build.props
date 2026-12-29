@@ -44,6 +44,12 @@
     <UseLocalLalrCc Condition="'$(UseLocalLalrCc)' == ''
       AND Exists('$(MSBuildThisFileDirectory)..\..\sharpastro\LALR.CC\LALR.CC\LALR.CC.csproj')
       AND Exists('$(MSBuildThisFileDirectory)..\..\sharpastro\LALR.CC\LALR.CC.SourceGenerators\LALR.CC.SourceGenerators.csproj')">true</UseLocalLalrCc>
+    <!--
+      The checkout is not in dotcc.sln, and a build of a solution gives a referenced project that it does not list
+      that project's default configuration: a Release build took a Debug LALR.CC, whose lexer and parser need twice
+      the CPU (GH #603). This passes the configuration of the project that refers to it.
+    -->
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
   </PropertyGroup>
 
 </Project>

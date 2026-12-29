@@ -102,7 +102,7 @@ The single-source-of-truth design intent: **the same `.c` file should compile un
 | **Sibling** (`UseLocalLalrCc=true`) | `../../sharpastro/LALR.CC/` exists | `ProjectReference` to `LALR.CC.csproj` + generator project as `Analyzer` + `PackageReference YamlDotNet` (`PrivateAssets=all`) feeding the analyzer host |
 | **NuGet** (`UseLocalLalrCc!=true`) | sibling absent, or `-p:UseLocalLalrCc=false` | Single `PackageReference Include="SharpAstro.LALR.CC"` (the package bundles the analyzer DLL + YamlDotNet under `analyzers/dotnet/cs/`) |
 
-Auto-detection lives in `Directory.Build.props` (MSBuild `Exists(...)`); the conditional `ItemGroup`s in `DotCC.Lib/DotCC.Lib.csproj`. CI always builds the NuGet path — override locally with `-p:UseLocalLalrCc=false` to validate the same. Same pattern as `sharpastro/tianwen` and `sharpastro/Console.Lib`; intentionally **different** from `sebgod/chess` (NuGet-only). Sibling mode picks up a LALR.CC generator/runtime tweak on the next dotcc build with no version bump.
+Auto-detection lives in `Directory.Build.props` (MSBuild `Exists(...)`); the conditional `ItemGroup`s in `DotCC.Lib/DotCC.Lib.csproj`. CI always builds the NuGet path — override locally with `-p:UseLocalLalrCc=false` to validate the same. Same pattern as `sharpastro/tianwen` and `sharpastro/Console.Lib`; intentionally **different** from `sebgod/chess` (NuGet-only). Sibling mode picks up a LALR.CC generator/runtime tweak on the next dotcc build with no version bump. It builds the checkout in the configuration of the dotcc build, although `dotcc.sln` does not list it (`ShouldUnsetParentConfigurationAndPlatform`, GH #603).
 
 ## Grammar conventions
 
