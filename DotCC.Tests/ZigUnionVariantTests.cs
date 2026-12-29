@@ -41,9 +41,9 @@ public sealed class ZigUnionVariantTests
     public void A_value_switch_compares_the_tag(string main)
     {
         var cs = EmitZig($"fn dbl(x: u8) u8 {{ return x * 2; }}\npub fn main() u8 {{ var u: U = .b; _ = &u; {main} }}\n");
-        cs.ShouldContain("((int)u.__tag) switch {");
-        cs.ShouldContain("(int)U_Tag.a => ");
-        cs.ShouldContain("(int)U_Tag.b => ");
+        cs.ShouldContain("((byte)u.__tag) switch {");
+        cs.ShouldContain("(byte)U_Tag.a => ");
+        cs.ShouldContain("(byte)U_Tag.b => ");
         cs.ShouldContain("_ => ");
     }
 
@@ -51,7 +51,7 @@ public sealed class ZigUnionVariantTests
     public void Several_labels_and_an_else_are_tag_patterns()
     {
         var cs = EmitZig("pub fn main() u8 { var u: U = .b; _ = &u; return switch (u) { .a, .b => 1, else => 2 }; }\n");
-        cs.ShouldContain("(int)U_Tag.a or (int)U_Tag.b => ");
+        cs.ShouldContain("(byte)U_Tag.a or (byte)U_Tag.b => ");
         cs.ShouldContain("_ => ");
     }
 
@@ -59,7 +59,7 @@ public sealed class ZigUnionVariantTests
     public void A_pointer_subject_reads_the_tag_through_it()
         => EmitZig("fn n(p: *const U) u8 { return switch (p.*) { .a => 1, .b => 2, .c => 3 }; }\n"
                 + "pub fn main() u8 { var u: U = .b; _ = &u; return n(&u); }\n")
-            .ShouldContain("((int)(*p).__tag) switch {");
+            .ShouldContain("((byte)(*p).__tag) switch {");
 
     [Fact]
     public void A_range_label_is_refused_as_in_the_statement_form()

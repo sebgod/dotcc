@@ -992,11 +992,9 @@ internal sealed partial class ZigLowering
         var variants = ParseUnionVariants(variantItems);
 
         // Synthesize the tag enum `U_Tag` + its member symbols (variant name → tag constant = index). Its integer is
-        // the spelled one (`union(enum(u8))`), else `u0` for at most one variant, as zig infers, else dotcc's default `int`
-        // (zig infers the smallest; see RegisterEnumZig).
+        // the spelled one (`union(enum(u8))`), else the one zig infers (InferredTagType).
         var tagName = name + TagSuffix;
-        var tagUnderlying = tagInt is not null ? LowerType(tagInt) : variants.Count <= 1 ? CType.IntegerOf(0, signed: false) : CType.Int;
-        if (tagInt is not null) { _enumsWithSpelledTag.Add(tagName); }
+        var tagUnderlying = tagInt is not null ? LowerType(tagInt) : InferredTagType(variants.Count);
         var tagType = new CType.Enum(tagName, tagUnderlying);
         var tagMembers = new List<EnumMember>();
         var tagSyms = new Dictionary<string, Symbol>(System.StringComparer.Ordinal);
@@ -1128,27 +1126,40 @@ internal sealed partial class ZigLowering
         return methods;
     }
 
+    /// <summary>The tag type zig infers for an enum of <paramref name="tags"/> tags that spells none: the unsigned integer
+    /// of the fewest bits that hold the largest tag, <c>tags - 1</c> (they count up from 0). So <c>u0</c> for at most one,
+    /// <c>u1</c> for two, <c>u2</c> for three or four, <c>u8</c> for 256 and <c>u9</c> for 257.</summary>
+    private static CType InferredTagType(int tags) =>
+        CType.IntegerOf(BitLength((ulong)System.Math.Max(tags - 1, 0)), signed: false);
+
     /// <summary>Register a Zig <c>enum</c> declaration: assign each member its value
     /// (explicit <c>= value</c> via <see cref="ZigConstEval"/>, else auto-incremented from
     /// the previous, starting at 0), build the shared <see cref="EnumTypeDef"/> via
     /// <see cref="IrModule.RegisterEnumType"/>, and record a per-member
     /// <see cref="SymKind.EnumConst"/> symbol (so <c>Color.red</c> / a sink-typed
     /// <c>.red</c> resolve to an <see cref="EnumConstRef"/>). The underlying type is the
-    /// <c>enum(T)</c> base; else, for at most one member with no value of its own, the <c>u0</c> zig infers, which has size
-    /// zero; else C's default <see cref="CType.Int"/>. Returns the body's method
+    /// <c>enum(T)</c> base, else the one zig infers (<see cref="InferredTagType"/>). Without a base, zig refuses a member
+    /// with a value of its own and a trailing <c>_</c>, and so does this. Returns the body's method
     /// items (each a <c>FnDef</c>) for declaration in pass 1, and registers its consts (e.g.
     /// <c>const Self = @This();</c> → the enum type).</summary>
     private List<Item> RegisterEnumZig(string name, Item? underlyingType, Item membersItem)
     {
         var (fieldItems, methods, consts) = SplitEnumMembers(membersItem);
-        var underlying = underlyingType is not null ? LowerType(underlyingType)
-            : fieldItems is [] or [{ Content: Zig.EnumField }] ? CType.IntegerOf(0, signed: false)
-            : CType.Int;
-        // Remember whether the SOURCE spelled the tag type. zig INFERS one for an untyped enum (the
-        // smallest unsigned int holding the largest member — `u2` for four members) while dotcc
-        // defaults to `int`, so reporting an inferred tag through `@typeInfo(E).@"enum".tag_type`
-        // would disagree with zig on its width and @sizeOf. Only a spelled tag is answered there.
-        if (underlyingType is not null) { _enumsWithSpelledTag.Add(name); }
+        CType underlying;
+        if (underlyingType is not null) { underlying = LowerType(underlyingType); }
+        else
+        {
+            // zig's refusals: the inferred tag holds only the positions, so neither would fit it.
+            if (fieldItems.Any(f => f.Content is Zig.EnumFieldInit))
+            {
+                throw new CompileException($"zig: enum '{name}': explicitly valued enum missing integer tag type");
+            }
+            if (fieldItems.Any(f => f.Content is Zig.EnumField marker && Tok(marker.Arg0) == "_"))
+            {
+                throw new CompileException($"zig: enum '{name}': non-exhaustive enum missing integer tag type");
+            }
+            underlying = InferredTagType(fieldItems.Count);
+        }
         var enumType = new CType.Enum(name, underlying);
         var members = new List<EnumMember>();
         var memberSyms = new Dictionary<string, Symbol>(System.StringComparer.Ordinal);
@@ -2594,8 +2605,7 @@ internal sealed partial class ZigLowering
                 {
                     throw new IrUnsupportedException("zig `@intFromEnum` expects an enum operand");
                 }
-                var tagValue = new Cast(en.Underlying, enumOperand) { Type = en.Underlying };
-                return TagTypeOf(en) is CType.Prim tagType && tagType != en.Underlying ? Narrowed(tagValue, tagType, wraps: false) : tagValue;
+                return new Cast(en.Underlying, enumOperand) { Type = en.Underlying };
             case "@intFromBool":
                 // `@intFromBool(b)`: a bool's integer value (0 or 1), a `u1`. The operand's lowered `_Bool` (CBool)
                 // carries a defined conversion to int, so the cast is valid C#. Used by `std.ascii`'s

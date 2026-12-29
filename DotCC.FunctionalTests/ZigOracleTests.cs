@@ -12644,7 +12644,8 @@ public sealed class ZigOracleTests
             .Select(p => new object[] { p.Name, p.Source, 200, "" }))
         .Concat(ZigStringElementPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }))
         .Concat(ZigZeroSizePrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }))
-        .Concat(ZigContainerVarPathPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }));
+        .Concat(ZigContainerVarPathPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }))
+        .Concat(ZigLayoutPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }));
 
     private static string Norm(string s) => s.ReplaceLineEndings("\n").TrimEnd('\n');
 

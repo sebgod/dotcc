@@ -87,7 +87,7 @@ public sealed class ZigFnConstAndHintTests
                 return 0;
             }
             """);
-        cs.ShouldMatch(@"Cond\.B\(one\) && Cond\.B\(\(\(\(int\)size\) switch");
+        cs.ShouldMatch(@"Cond\.B\(one\) && Cond\.B\(\(\(\(byte\)size\) switch");
         cs.ShouldNotContain("branchHint");
     }
 

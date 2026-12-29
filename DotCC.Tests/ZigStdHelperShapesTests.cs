@@ -1075,7 +1075,7 @@ public sealed class ZigStdHelperShapesTests
             """);
         // Task #93: `@tagName` of a comptime key (`comptime keyFor(i)`) is the member's name as a string literal; the
         // enum-typed fold is cast to the enum (it had been spliced as `E key = 0UL;`, which C# rejects).
-        cs.ShouldContain("E key = (E)0;");
+        cs.ShouldContain("E key = (E)(byte)0;");
         cs.ShouldContain("Libc.L(\"bb\\0\"u8)");
         cs.ShouldContain("Libc.L(\"ccc\\0\"u8)");
     }
@@ -1906,8 +1906,8 @@ public sealed class ZigStdHelperShapesTests
         // switch after `+=` fills a temp, as after `=`. zig returns 193.
         cs.ShouldContain("*acc += n;");
         cs.ShouldContain("*acc *= n__1;");
-        cs.ShouldContain("(int)c.__tag == (int)Cmd_Tag.reset");
-        cs.ShouldContain("(int)st.__tag != (int)__AnonUnion0_Tag.busy");
+        cs.ShouldContain("(byte)c.__tag == (byte)Cmd_Tag.reset");
+        cs.ShouldContain("(byte)st.__tag != (byte)__AnonUnion0_Tag.busy");
         cs.ShouldContain("bonus += __vcf0;");
         cs.ShouldContain("seen += b;");
     }
@@ -1978,7 +1978,7 @@ public sealed class ZigStdHelperShapesTests
         // `u8` call is unsigned `%` (a plain function's declared return type is the zig peer type). zig returns 166.
         cs.ShouldContain("new score__Card { __tag = score__Card_Tag.face, __payload = new score__Card_Payload { face = score__Suit.hearts } }");
         cs.ShouldContain("score__Raw r = new score__Raw { word = 5 };");
-        cs.ShouldContain("return (byte)(int)other__Suit.c;");
+        cs.ShouldContain("return (byte)other__Suit.c;");
         cs.ShouldContain("return (byte)((score() + other()) % 256);");
     }
 
@@ -6629,7 +6629,7 @@ public sealed class ZigStdHelperShapesTests
         // Task #207 (std.json's `Token` / `TokenType`): zig's primitive values are plain names after `.` and in a field
         // list, escaped as C# identifiers.
         // A value switch compares the tag (GH #492), so its labels are the tag constants.
-        cs.ShouldContain("((int)t.__tag) switch { (int)Tok_Tag.@true => 1");
+        cs.ShouldContain("((byte)t.__tag) switch { (byte)Tok_Tag.@true => 1");
         cs.ShouldContain("Kind k = Kind.@false;");
         cs.ShouldContain("__tag = Tok_Tag.@null");
     }

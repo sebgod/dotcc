@@ -336,7 +336,7 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>Register an enum <c>@Enum</c> built (<see cref="ReifyEnumBuiltin"/>) under <paramref name="name"/>: its members
-    /// and their symbols, as a declared <c>enum(TagInt) { … }</c> registers them, with the tag type spelled.</summary>
+    /// and their symbols, as a declared <c>enum(TagInt) { … }</c> registers them.</summary>
     private CType.Enum RegisterReifiedEnum(string name, ReifiedEnum reified)
     {
         var enumType = new CType.Enum(name, reified.Tag);
@@ -353,7 +353,6 @@ internal sealed partial class ZigLowering
         _ir.RegisterEnumType(name, reified.Tag, members);
         _containerTypes[name] = enumType;
         _enumMembers[name] = memberSyms;
-        _enumsWithSpelledTag.Add(name);
         if (reified.NonExhaustive) { _nonExhaustiveEnums.Add(name); }
         return enumType;
     }
@@ -701,13 +700,12 @@ internal sealed partial class ZigLowering
     /// returns null deliberately — see the cut in <see cref="ZigBitWidth"/>.</summary>
     private int? ExactBitWidth(CType type)
     {
-        // A type of size zero (`void`, the runtime's `Unit`, `u0`, an empty struct, `[3]Z`) has no bits. An enum is its tag
-        // type, which TagTypeOf knows.
-        if (type.Unqualified is not CType.Enum && _ir.IsZeroSize(type)) { return 0; }
+        // A type of size zero (`void`, the runtime's `Unit`, `u0`, an enum of one tag, an empty struct, `[3]Z`) has no bits.
+        if (_ir.IsZeroSize(type)) { return 0; }
         return type.Unqualified switch
         {
             CType.Pointer => 64,
-            CType.Enum e => ExactBitWidth(TagTypeOf(e)),
+            CType.Enum e => ExactBitWidth(e.Underlying),
             CType.Prim p => p.Bits,
             CType.Named n => UniformStructBits(n.Name),
             _ => null,

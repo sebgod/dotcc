@@ -275,14 +275,14 @@ that retire curated shortcuts.
 > `@hasField` / `@hasDecl` plus comptime-named `@field(x, "n")` (73 + 220 uses). Still all
 > lowering-tier: no list reaches the IR.
 >
-> **Two refusals, both the same shape of judgement `bits` made in S5b.**
+> **One refusal, the same shape of judgement `bits` made in S5b.**
 > - `decl_names` is cut: dotcc's container-const and method registries are NAME-KEYED, so a
 >   declaration-ORDER list is not available. `@hasDecl` works precisely because membership needs no
 >   order — the error says so rather than implying the whole area is missing.
-> - `tag_type` is answered only for a SPELLED tag (`enum(u8) {…}`). zig INFERS an untyped enum's tag
->   as the smallest unsigned int holding its largest member (`u2` for four members) while dotcc
->   defaults to `int` — reporting that would disagree on the width and on `@sizeOf`. A new
->   `_enumsWithSpelledTag` set records which is which.
+>
+> `tag_type` was refused here too for an enum with no spelled tag, because dotcc carried one in an
+> `int`. Since GH #484 an enum's underlying type is the one zig infers (`u2` for four members), so
+> `tag_type` is that type for every enum.
 >
 > **Gotcha worth keeping:** `TryFoldTypeInfoListType` runs SPECULATIVELY from the type-alias probe
 > (`const first = names[0];`), so a non-type element must return false, not throw — otherwise a
