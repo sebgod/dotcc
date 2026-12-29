@@ -115,7 +115,7 @@ internal sealed partial class ZigLowering
 
         // No type param: the signature is concrete at template time (runtime + comptime-VALUE parameter
         // types don't depend on a type param). Lower it now — a `!T` return (Zig's inferred error set)
-        // wraps the payload in an error union (V1 erases the set, so the leading `!` just marks it).
+        // wraps the payload in an error union (its members are not worked out, so the set is not known).
         var ret = LowerType(retType);
         if (errUnion) { ret = new CType.ErrorUnion(ret); }
         // A `comptime`-value parameter (wall-plan W3a) has NO runtime storage — it is a
@@ -135,7 +135,6 @@ internal sealed partial class ZigLowering
         }, qualify: mangledName is null);
         // Stash the raw return-type AST so the body can resolve its declared error set in pass 2
         // (the set decls aren't processed until pass 1.5) for the foreign-error return check.
-        if (ret is CType.ErrorUnion) { _fnErrorReturnTypes[funcSym] = (retType, errUnion); }
 
         // A comptime-VALUE-only generic (wall-plan W3a): retain the template + DON'T lower a base body
         // (the caller skips it via `AddFnEntry`); a call instantiates a specialized body per value.
@@ -432,14 +431,6 @@ internal sealed partial class ZigLowering
         _localContainerShadows.Clear();  // per-function: local containers scope to this body
         _bodyTypeAliases.Clear();        // per-function: the aliases this body declares (task #124)
         _currentFnHasErrdefer = false;   // set lazily as `errdefer`s are encountered (Milestone H)
-        // The declared error set for the foreign-error return check (Milestone X, part 3); resolved
-        // NOW (pass 2 — all `const E = error{…}` set decls are processed by here). Null (unconstrained)
-        // for an inferred `!T` / `anyerror!T` or a non-error-union function.
-        _currentFnErrorSet =
-            _fnErrorReturnTypes.TryGetValue(funcSym, out var rt)
-            && TryDeclaredErrorSet(rt.retType, rt.errUnion, out var esName, out var esMembers)
-                ? (esName, esMembers)
-                : null;
         _lowerings.Clear();              // per-function: what this body's expressions lowered to
         _symbols.BeginFunction();
         // A std body may call a root unit's function (std.PriorityDequeue's `compareFn` bound to the user's `order`, task
@@ -1975,7 +1966,7 @@ internal sealed partial class ZigLowering
             // `try` unwraps, so the call resolves on the sink and `try` unwraps what it returns.
             case Zig.PreTry { Arg1.Content: Zig.CallArgs { Arg2: not null, Arg0.Content: Zig.EnumLit } or Zig.CallArgs { Arg2: null, Arg0.Content: Zig.EnumLit } } tdl
                 when DeclLiteralContainer(sink) is not null:
-                return LowerTry(LowerExprSink(tdl.Arg1, sink));
+                return LowerWrittenTry(LowerExprSink(tdl.Arg1, sink));
             // `.{ 1, 5, 9, 5 }` at a SIMD-vector sink: one lane per element (T5).
             case Zig.AnonStructInit vecInit when sink?.Unqualified is CType.Vector vecSink:
                 return LowerVectorLiteral(Flatten(vecInit.Arg2), vecSink);

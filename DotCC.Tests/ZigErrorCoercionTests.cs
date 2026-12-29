@@ -83,7 +83,7 @@ public sealed class ZigErrorCoercionTests
     [InlineData("fn g() E!u8 { return 1; }\nfn f(c: bool) E!u32 { return if (c) g() else 5; }")]
     public void A_union_of_another_payload_is_refused(string functions)
         => Should.Throw<Exception>(() => Emit(functions + "\npub fn main() u8 { _ = &f; return 0; }"))
-            .Message.ShouldContain("expected type 'anyerror!u32', found 'anyerror!u8'");
+            .Message.ShouldContain("expected type 'error{A,B}!u32', found 'error{A,B}!u8'");
 
     [Theory]
     [InlineData("fn f(o: ?u16) E!u8 { return o orelse error.A; }\npub fn main() u8 { return f(1) catch 9; }")]
@@ -132,8 +132,8 @@ public sealed class ZigErrorCoercionTests
     [InlineData("fn f(o: ?u32) E!u25 { return o orelse error.A; }", "expected type 'u25', found 'u32'")]
     [InlineData("fn f(o: ?u128) E!u113 { return o orelse error.A; }", "expected type 'u113', found 'u128'")]
     [InlineData("fn g() E!u32 { return 1; }\nfn f() E!u25 { return g() catch 2; }", "expected type 'u25', found 'u32'")]
-    [InlineData("fn g() E!u32 { return 1; }\nfn f() E!u25 { return g(); }", "expected type 'anyerror!u25', found 'anyerror!u32'")]
-    [InlineData("fn g() E!?u32 { return 1; }\nfn f() E!?u25 { return g() catch error.B; }", "expected type 'anyerror!?u25', found '?u32'")]
+    [InlineData("fn g() E!u32 { return 1; }\nfn f() E!u25 { return g(); }", "expected type 'error{A,B}!u25', found 'error{A,B}!u32'")]
+    [InlineData("fn g() E!?u32 { return 1; }\nfn f() E!?u25 { return g() catch error.B; }", "expected type 'error{A,B}!?u25', found '?u32'")]
     public void An_integer_payload_is_told_by_its_width_not_by_what_carries_it(string functions, string message)
         => Should.Throw<CompileException>(() => Emit(functions + "\npub fn main() u8 { _ = &f; return 0; }")).Message.ShouldContain(message);
 
@@ -180,15 +180,15 @@ public sealed class ZigErrorCoercionTests
     [InlineData("fn f() E!u8 { return {}; }\npub fn main() u8 { return f() catch 9; }", "found 'void'")]
     [InlineData("fn f() ?E!u8 { return; }\npub fn main() u8 { _ = &f; return 0; }", "found 'void'")]
     [InlineData("fn v() void {}\npub fn main() u8 { const r: E!u8 = v(); return r catch 9; }", "found 'void'")]
-    [InlineData("fn f(n: u8) E!void { return n; }\npub fn main() u8 { f(1) catch return 9; return 0; }", "expected type 'anyerror!void', found 'u8'")]
-    [InlineData("pub fn main() u8 { const r: ?E!void = 5; _ = r; return 0; }", "expected type 'anyerror!void', found 'comptime_int'")]
+    [InlineData("fn f(n: u8) E!void { return n; }\npub fn main() u8 { f(1) catch return 9; return 0; }", "expected type 'error{A,B}!void', found 'u8'")]
+    [InlineData("pub fn main() u8 { const r: ?E!void = 5; _ = r; return 0; }", "expected type 'error{A,B}!void', found 'comptime_int'")]
     public void A_void_and_a_value_are_not_each_other_s_payload(string program, string message)
         => Should.Throw<CompileException>(() => Emit(program)).Message.ShouldContain(message);
 
     [Theory]
-    [InlineData("E!?u8", "anyerror!?u8", "?u32")]
-    [InlineData("?E!?u8", "anyerror!?u8", "?u32")]
-    [InlineData("E!?u32", "anyerror!?u32", "?u8")]
+    [InlineData("E!?u8", "error{A,B}!?u8", "?u32")]
+    [InlineData("?E!?u8", "error{A,B}!?u8", "?u32")]
+    [InlineData("E!?u32", "error{A,B}!?u32", "?u8")]
     public void An_optional_operand_payload_keeps_its_integer_type(string place, string expected, string found)
         => Should.Throw<CompileException>(() => Emit($"fn g() E!{found} {{ return 5; }}\nfn f() {place} {{ return g() catch error.B; }}\npub fn main() u8 {{ _ = &f; return 0; }}"))
             .Message.ShouldContain($"expected type '{expected}', found '{found}'");

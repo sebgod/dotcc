@@ -51,7 +51,7 @@ internal sealed class ZigFrontend : IFrontend
     {
         var lexerTable = Zig.BuildLexer();
         // One error-code registry shared across the build's units — a given `error.Foo`
-        // name maps to one code program-wide (V1 erases the error set into a flat space).
+        // name maps to one code program-wide (the emitted program has one flat space and no sets).
         var errorCodes = new Dictionary<string, int>(StringComparer.Ordinal);
         // One module graph shared across the build — resolves a relative `@import("./x.zig")` to a
         // sibling module (parsed resiliently, lowered lazily into this same IR on first reference), so a

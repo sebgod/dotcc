@@ -157,6 +157,15 @@ internal sealed partial class ZigLowering
         // that worked before changes shape. A cross-module constant had no lowering at all.
         if (TryFoldImportedComptimeValue(expr, out var importedValue)) { return importedValue; }
         var fieldName = Tok(fld.Arg2);
+        // `E.member` where E names an error set (Milestone X, part 2): the set-qualified form of `error.member`, the same
+        // flat code. A USE as a value: bound to a const/var, compared (`x == E.member`), a `catch`/`switch` operand. The
+        // error-RETURN form is handled in LowerReturn. A member that is not in the set is refused. Ahead of the module
+        // paths below, which would read `util.E` of `util.E.member` as a value const.
+        if (TryErrorSetMember(expr, out var esSet, out var esSpelled, out var esMember))
+        {
+            ValidateSetMember(esSet, esSpelled, esMember);
+            return LowerErrorLit(esMember, esSet);
+        }
         // A dotted std path used as a VALUE (Milestone F): the C-heap default
         // (`std.heap.page_allocator`/`c_allocator`) materializes a runtime Allocator; a std
         // TYPE used as a value, or any unmodeled std path, errors. (A `.alloc(…)` /
@@ -254,16 +263,6 @@ internal sealed partial class ZigLowering
         if (baseType is not null && MemberOfEnum(baseType, fieldName) is { } enumMember)
         {
             return enumMember;
-        }
-        // `E.member` where E is a registered error set (Milestone X, part 2) — the
-        // set-qualified form of `error.member`, resolving to the same flat code (membership
-        // erased). A USE as a value: bound to a const/var, compared (`x == E.member`), a
-        // `catch`/`switch` operand. The error-RETURN form is handled in LowerReturn. Part 3
-        // rejects a member not declared in the set (a good compiler rejects illegal programs).
-        if (TryErrorSetMember(expr, out var esSet, out var esMember))
-        {
-            ValidateSetMember(esSet, esMember);
-            return LowerErrorLit(esMember);
         }
         // `Allocating.drain` — a container's own FUNCTION named as a value (std.Io.Writer.Allocating's vtable
         // literal, `.drain = Allocating.drain`): declared on demand, then a function reference as a bare one is.

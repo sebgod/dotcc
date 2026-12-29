@@ -17,11 +17,11 @@ internal sealed partial class ZigLowering
 
     /// <summary>Whether zig converts a value of type <paramref name="from"/> into <paramref name="to"/> by itself. It says yes
     /// where the lowered types do not tell what zig goes by: whether a pointer is a <c>*T</c>, a <c>[*]T</c> or a <c>[*c]T</c>,
-    /// whether it may be null, and which errors a set has.</summary>
+    /// and whether it may be null.</summary>
     private bool Coerces(CType from, CType to) => SameInMemory(from, to, writable: false) || (from.Unqualified, to.Unqualified) switch
     {
         (_, CType.Optional optional) => Coerces(from, optional.Inner),
-        (CType.ErrorSetType, CType.ErrorUnion) => true,
+        (CType.ErrorSetType error, CType.ErrorUnion union) => error.Set.GoesInto(union.Set) || Coerces(from, union.Payload),
         (_, CType.ErrorUnion union) => Coerces(from, union.Payload),
         (CType.EnumLiteral, CType.Enum or CType.Named) => true,
         (CType.Named union, CType.Enum tag) => IsTagOf(tag, union),
@@ -94,13 +94,19 @@ internal sealed partial class ZigLowering
         (CType.Func a, CType.Func b) => a.Params.Count == b.Params.Count && SameInMemory(a.Return, b.Return, writable)
             && a.Params.Zip(b.Params).All(p => SameInMemory(p.Second, p.First, writable)),
         (CType.Optional a, CType.Optional b) => SameInMemory(a.Inner, b.Inner, writable),
-        (CType.ErrorUnion a, CType.ErrorUnion b) => SameInMemory(a.Payload, b.Payload, writable),
+        (CType.ErrorUnion a, CType.ErrorUnion b) => SameErrors(a.Set, b.Set, writable) && SameInMemory(a.Payload, b.Payload, writable),
+        (CType.ErrorSetType a, CType.ErrorSetType b) => SameErrors(a.Set, b.Set, writable),
         (CType.Array a, CType.Array b) => a.Count == b.Count && a.Sentinel == b.Sentinel && SameInMemory(a.Element, b.Element, writable),
         (CType.Vector a, CType.Vector b) => a.Count == b.Count && SameInMemory(a.Element, b.Element, writable),
         (CType.Tuple a, CType.Tuple b) => a.Elements.Count == b.Elements.Count && a.Elements.Zip(b.Elements).All(e => SameInMemory(e.First, e.Second, writable)),
         (CType.ZigList a, CType.ZigList b) => SameInMemory(a.Element, b.Element, writable: true),
         var (a, b) => a.Equals(b) || IsVoid(a) && IsVoid(b),
     };
+
+    /// <summary><see cref="SameInMemory"/> for two error sets: every error of the one is one of the other, and the other way
+    /// round as well where the place can be written through.</summary>
+    private static bool SameErrors(CType.ErrorMembers from, CType.ErrorMembers to, bool writable)
+        => from.GoesInto(to) && (!writable || to.GoesInto(from));
 
     /// <summary>Whether two pointers or slices lead to one type, const for both, or for the second alone where nothing can be
     /// stored in its place.</summary>
@@ -233,7 +239,8 @@ internal sealed partial class ZigLowering
             CType.Array a => "[" + (a.Count is { } n ? Number(n) : "_") + End(a.Sentinel) + "]" + ZigName(a.Element),
             CType.Vector v => "@Vector(" + Number(v.Count) + ", " + ZigName(v.Element) + ")",
             CType.Optional o => "?" + ZigName(o.Inner),
-            CType.ErrorUnion u => "anyerror!" + ZigName(u.Payload),
+            CType.ErrorSetType e => ZigSetName(e.Set),
+            CType.ErrorUnion u => ZigSetName(u.Set) + "!" + ZigName(u.Payload),
             CType.Tuple t => "struct { " + Many(t.Elements) + " }",
             CType.Func f => "*const fn (" + Many(f.Params) + ") " + ZigName(f.Return),
             CType.EnumLiteral => "@EnumLiteral()",

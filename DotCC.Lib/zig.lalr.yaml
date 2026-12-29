@@ -241,8 +241,7 @@ symbols:
                    #     (`=` | any compound `+=`/…/wrap `+%=`/saturating `+|=`), so the continue clause
                    #     accepts the full Zig AssignExpr operator set — not just plain `=`.
   - '||'           # 162 error-set MERGE (Zig's PIPEPIPE — a Mul-level binary op, NOT boolean-or which
-                   #     is `or`). dotcc erases error sets into one flat code space, so a merge is just
-                   #     an (erased) error set — `const E = A || B;` registers E as an unconstrained set.
+                   #     is `or`). `const E = A || B;` declares the set of both (CType.ErrorMembers).
   - '++'           # 163 array/string CONCAT (Zig's PLUS2 — an Add-level binary op). Comptime op;
                    #     parses today, lowering (comptime array/string concat) is deferred (loud cut).
   - '**'           # 164 array REPEAT (Zig's ASTERISK2 — a Mul-level binary op). Comptime op; parses
@@ -979,10 +978,9 @@ productions:
       # Saturating multiplicative op (Milestone P, part 2) — same precedence/associativity as `*`.
       - { lhs: Mul, rhs: [Mul, '*|', Prefix], action: mulSat }
       # Error-set MERGE `A || B` (road-to-zig-std). In Zig's grammar `||` (merge error sets) is a
-      # Mul-level, left-assoc binary op (NOT boolean-or — that's `or`). dotcc erases error sets into
-      # one flat code space, so a merge is just an (erased) error set: `const E = A || B || C;` is
-      # recognized as a comptime error-set binding (TryComptimeConstBinding → registers E, emits
-      # nothing); anywhere else it is a loud cut. std's `error{…} || Io.Cancelable`-style set unions.
+      # Mul-level, left-assoc binary op (NOT boolean-or — that's `or`). `const E = A || B || C;` is a
+      # comptime error-set binding (TryComptimeConstBinding → registers E, emits nothing), and `A || B`
+      # is also a type of its own; as a value it is a loud cut. std's `error{…} || Io.Cancelable`-style set unions.
       - { lhs: Mul, rhs: [Mul, '||', Prefix], action: errSetMerge }
       # Array REPEAT `a ** n` (Zig's ASTERISK2 — a Mul-level, left-assoc binary op). Parses today;
       # lowering (comptime array repeat) is deferred (loud cut) — parse coverage is the goal.
@@ -1292,10 +1290,9 @@ productions:
       # Primary/IDENT). After `error`, a `'.'` selects the value literal and a `'{'` the set
       # declaration (below) — disjoint lookahead, conflict-free.
       - { lhs: Primary, rhs: ['error', '.', IDENT], action: errorLit }
-      # `error{ A, B }` — an explicit error-SET declaration (Milestone N, part 5). dotcc erases the
-      # set into the flat global code space, so a `const E = error{A,B};` is a comptime binding that
-      # registers the member names (assigning them stable codes) and emits NO decl; `E` is then used
-      # only as the (erased) set in an `E!T` return type. An empty `error{}` is the never-erroring set.
+      # `error{ A, B }` — an explicit error-SET declaration (Milestone N, part 5). A `const E = error{A,B};`
+      # is a comptime binding that registers the set (giving its members stable codes) and emits NO
+      # decl; the members ride on the types that name `E` (CType.ErrorMembers). An empty `error{}` is the never-erroring set.
       - { lhs: Primary, rhs: ['error', '{', ErrSetList?, '}'], action: errorSet }
 
   # error-set member list inside `error{ … }` — a comma-separated IDENT list with an optional

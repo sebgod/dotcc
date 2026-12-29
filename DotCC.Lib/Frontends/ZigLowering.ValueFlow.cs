@@ -287,6 +287,7 @@ internal sealed partial class ZigLowering
             finally { ExitComptimeProng(); }
         }
         var subject = LowerExpr(subjectItem);
+        RejectUnhandledErrors(subject.Type, prongsItem);
         if (UnionSubject(subject) is { Info: var valueUnion })
         {
             return LowerUnionSwitch(subject, prongsItem, valueUnion, item => FillValueTemp(item, rt));
@@ -331,7 +332,7 @@ internal sealed partial class ZigLowering
             {
                 if (capture is { } cap && cap != "_")
                 {
-                    var capSym = DeclareCapture(cap, subject.Type);
+                    var capSym = DeclareCapture(cap, ProngCaptureType(subject.Type, prongItem, prongsItem));
                     stmts.Add(new DeclStmt(new List<LocalDecl> { new(capSym, subject) }));
                 }
                 var stmt = body();
@@ -421,9 +422,14 @@ internal sealed partial class ZigLowering
             CondExpr c => c with { Then = Arm(c.Then), Else = Arm(c.Else), Type = eu },
             Call { Callee: "__dotcc_unreachable" } trap => trap,
             var leaf when leaf.Type?.Unqualified is CType.ErrorUnion => PassUnion(leaf, eu),
-            var leaf when IsError(leaf) => new ErrUnionErr(leaf) { Type = eu },
+            var leaf when IsError(leaf) => Failure(leaf),
             var leaf => VoidCallSuccess(leaf, eu) ?? new ErrUnionOk(leaf) { Type = eu },
         };
+        CExpr Failure(CExpr error)
+        {
+            RejectOtherErrors(error, eu);
+            return new ErrUnionErr(error) { Type = eu };
+        }
         return Unparen(value) is SwitchExpr or CondExpr && NeedsUnify(value) ? Arm(value) : null;
     }
 }

@@ -12659,10 +12659,15 @@ public sealed class ZigOracleTests
     public static IEnumerable<object[]> ErrorCoercionPrograms => TestShard.Rows(
         ZigErrorCoercionPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }));
 
+    /// <remarks>This host's rows of <see cref="ZigErrorSetPrograms.Programs"/> (<see cref="TestShard"/>).</remarks>
+    public static IEnumerable<object[]> ErrorSetPrograms => TestShard.Rows(
+        ZigErrorSetPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }));
+
     [Theory]
     [MemberData(nameof(Programs))]
     [MemberData(nameof(ElementTypePrograms))]
     [MemberData(nameof(ErrorCoercionPrograms))]
+    [MemberData(nameof(ErrorSetPrograms))]
     public void Dotcc_matches_zig(string name, string program, int expectedExit, string expectedOutput)
     {
         if (!ZigRunRequested)

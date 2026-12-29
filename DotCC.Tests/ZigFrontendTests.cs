@@ -5037,8 +5037,7 @@ public sealed class ZigFrontendTests
             "const E = error{ A };\n" +
             "fn f() E!u8 { return error.B; }\n" +
             "pub fn main() u8 { return f() catch 0; }\n"));
-        ex.Message.ShouldContain("'B'");
-        ex.Message.ShouldContain("'E'");
+        ex.Message.ShouldContain("expected type 'error{A}!u8', found 'error{B}'");
     }
 
     [Fact]

@@ -54,7 +54,7 @@ internal sealed class CSharpTarget : ITarget
         // A Zig error union `E!T` → the runtime `ErrUnion<Payload>` value type (ErrorUnionName).
         CType.ErrorUnion eu => ErrorUnionName(eu.Payload),
         // A Zig error-set value (a bare `error.Foo` / a captured error, Milestone N) → the raw
-        // `ushort` error code. V1 erases the named set into one flat code space, so an error value
+        // `ushort` error code. The emitted program has one flat code space and no sets, so an error value
         // IS its code; error-value equality and a future error `switch` compare the codes directly.
         CType.ErrorSetType => "ushort",
         // A Zig slice `[]T` → the runtime `Slice<T>` fat-pointer value type; `[]const T`

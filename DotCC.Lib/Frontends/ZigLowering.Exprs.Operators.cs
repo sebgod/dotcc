@@ -127,7 +127,7 @@ internal sealed partial class ZigLowering
             // `try e` — unwrap the error union's payload, or propagate its error by throwing
             // ZigErrorReturn (caught at the enclosing `!T` function's emitted try/catch — the
             // backend's Func wrap). An expression, so it works in any position.
-            case Zig.PreTry p: return LowerTry(LowerExpr(p.Arg1));
+            case Zig.PreTry p: return LowerWrittenTry(LowerExpr(p.Arg1));
             // `comptime EXPR` (Milestone T) — force compile-time evaluation of a value. The inner
             // expression is lowered now and wrapped in a ComptimeFold, resolved at once if it evaluates
             // (a pending callee body lowers on demand), else queued and evaluated + spliced after pass 2.

@@ -62,8 +62,9 @@ public abstract partial record CType
     public CType Unqualified => Quals == TypeQual.None ? this : this with { Quals = TypeQual.None };
 
     /// <summary>Is a value of this type one of <paramref name="other"/> as it stands? The types are equal up to qualifiers
-    /// and the sentinels of slices, which change the type and not the value. An array's sentinel has a slot in the value.</summary>
-    public bool SameLayout(CType other) => Unterminated(this).Equals(Unterminated(other));
+    /// and the sentinels of slices and the members of error sets, which change the type and not the value. An array's
+    /// sentinel has a slot in the value.</summary>
+    public bool SameLayout(CType other) => Unterminated(WithoutErrorSets()).Equals(Unterminated(other.WithoutErrorSets()));
 
     /// <summary>This type without qualifiers of its own, and without the sentinel of any slice it is or holds.</summary>
     private static CType Unterminated(CType type) => type.Unqualified switch
@@ -97,7 +98,7 @@ public abstract partial record CType
         Float128Type => "_Float128",
         Optional o => "?" + o.Inner.Describe(),
         ErrorUnion eu => "!" + eu.Payload.Describe(),
-        ErrorSetType => "anyerror",
+        ErrorSetType => "anyerror",   // zig's messages name the members (ZigName)
         Slice s => (s.Sentinel is { } end ? "[:" + end.Describe() + "]" : "[]") + (s.Element.IsConst ? "const " : "") + s.Element.Unqualified.Describe(),
         Allocator => "std.mem.Allocator",
         ZigList l => "std.ArrayList(" + l.Element.Describe() + ")",
@@ -311,28 +312,32 @@ public abstract partial record CType
     /// <summary>A Zig error union <c>E!T</c> (Milestone B2). The C# backend lowers it to
     /// the runtime <c>ErrUnion&lt;Payload&gt;</c> value type (<c>ErrUnion&lt;Unit&gt;</c> for
     /// a <c>void</c> payload, since C# has no generic-over-void) — either a payload or a
-    /// non-zero error code. V1 erases the error SET: every union shares one flat global code
-    /// space, so the set <c>E</c> is dropped here (<c>!T</c> / <c>anyerror!T</c> / <c>E!T</c>
-    /// all carry just the payload). The C front-end never produces it (C has no error
-    /// unions); only the C# target renders it.</summary>
+    /// non-zero error code. Every union shares one flat global code space, so the set <c>E</c>
+    /// (<see cref="Set"/>) is for the front end's checks alone and is not rendered. The C front-end
+    /// never produces it (C has no error unions); only the C# target renders it.</summary>
     public sealed record ErrorUnion(CType Payload) : CType
     {
+        /// <summary>The errors the union can fail with; not known for an inferred <c>!T</c>.</summary>
+        public ErrorMembers Set { get; init; } = ErrorMembers.Unknown;
+
         // Approximate: the payload plus a 2-byte code, padded. @sizeOf(E!T) is not a B2
         // feature, so an exact layout isn't needed here.
         public override int SizeOf => Payload.SizeOf + 2;
     }
 
     /// <summary>A Zig error SET value (Milestone N) — the type of a bare <c>error.Foo</c> and of an
-    /// <c>else |e|</c> / <c>catch |e|</c> capture. V1 erases the named set into one flat global code
-    /// space (each <c>error.Foo</c> name → a stable <c>ushort</c> code, shared program-wide), so this
-    /// is a single nameless marker the C# backend renders as <c>ushort</c> — the raw code. A bare
+    /// <c>else |e|</c> / <c>catch |e|</c> capture. The runtime has one flat global code space (each
+    /// <c>error.Foo</c> name → a stable <c>ushort</c> code, shared program-wide), so the C# backend
+    /// renders this as <c>ushort</c>, the raw code, whatever the set (<see cref="Set"/>). A bare
     /// <c>error.Foo</c> lowers to that code as a literal of this type, so error-value equality
     /// (<c>e == error.Foo</c>) and a future error <c>switch</c> compare codes. Distinct from a plain
-    /// <see cref="UShort"/> so error operands are recognisable structurally (and so a named
-    /// <c>error{A,B}</c> set has a type to attach to later). The C front-end never produces it; only
-    /// the C# target renders it.</summary>
+    /// <see cref="UShort"/> so error operands are recognisable structurally. The C front-end never
+    /// produces it; only the C# target renders it.</summary>
     public sealed record ErrorSetType : CType
     {
+        /// <summary>The errors a value of this type can be.</summary>
+        public ErrorMembers Set { get; init; } = ErrorMembers.Unknown;
+
         // The flat global error code (a ushort). @sizeOf of an error set isn't a Zig surface
         // feature, so an exact layout isn't needed here.
         public override int SizeOf => 2;
@@ -512,7 +517,7 @@ public abstract partial record CType
     public static readonly CType Float128 = new Float128Type();
 
     /// <summary>The Zig error-set value type — a bare <c>error.Foo</c> value / a captured error
-    /// (Milestone N). See <see cref="ErrorSetType"/>.</summary>
+    /// (Milestone N), with a set that is not known. See <see cref="ErrorSetType"/>.</summary>
     public static readonly CType ErrorSet = new ErrorSetType();
 
     /// <summary>The decayed type of a string literal: <c>char*</c> (i.e. <c>byte*</c>).</summary>

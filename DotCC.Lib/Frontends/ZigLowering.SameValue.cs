@@ -43,7 +43,7 @@ internal sealed partial class ZigLowering
             case CType.Vector { IsMask: false } vector when TryVectorBinary(BinOp.Eq, a, b) is { } lanes:
                 return EveryLane(lanes, vector.Count);
             case var whole when HasParts(whole):
-                return CallComparison("__same_" + MangleType(whole), whole, a, b, (x, y) => [new Return(All(PartsOf(whole, x, y)))]);
+                return CallComparison("__same_" + MangleType(whole.WithoutErrorSets()), whole, a, b, (x, y) => [new Return(All(PartsOf(whole, x, y)))]);
             default:
                 return new Binary(BinOp.Eq, a, b) { Type = CType.Bool };
         }
@@ -52,7 +52,7 @@ internal sealed partial class ZigLowering
     /// <summary>Whether two <c>[]const T</c>, of <paramref name="element"/>s, are of one length and have the same
     /// elements.</summary>
     private CExpr SameElements(CExpr a, CExpr b, CType element)
-        => CallComparison("__same_each_" + MangleType(element), new CType.Slice(element.WithQuals(TypeQual.Const)), a, b, (x, y) =>
+        => CallComparison("__same_each_" + MangleType(element.WithoutErrorSets()), new CType.Slice(element.WithQuals(TypeQual.Const)), a, b, (x, y) =>
         {
             CExpr Is(bool value) => new LitBool(value) { Type = CType.Bool };
             CExpr LengthOf(CExpr slice) => new Member(slice, "Len", false) { Type = CType.ULong };

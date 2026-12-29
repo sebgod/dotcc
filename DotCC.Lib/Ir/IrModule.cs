@@ -680,6 +680,10 @@ internal sealed partial class IrModule
     /// before every other global, whose initializer may call a function that reads one.</summary>
     internal HashSet<Symbol> ConstStatics { get; } = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>The error each zig <c>const</c> that names one holds (<c>const ex: E = error.X;</c>), by its name: a prong of a
+    /// switch written as the constant is that error.</summary>
+    internal Dictionary<Symbol, string> ZigErrorConsts { get; } = new(ReferenceEqualityComparer.Instance);
+
     /// <summary>How many of <see cref="ConstStatics"/> have no name in the source. Numbered over the whole program: every
     /// root unit's are called <c>root__anonN</c>, and two units with a literal each had collided.</summary>
     internal int AnonStaticCount { get; set; }

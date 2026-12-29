@@ -127,7 +127,6 @@ internal sealed partial class ZigLowering
         private readonly CType? _currentFnRet;
         private readonly string _currentFnName;
         private readonly bool _currentFnHasErrdefer;
-        private readonly (string? name, HashSet<string> members)? _currentFnErrorSet;
         private readonly string? _currentContainer;
         private readonly string? _currentConstContainer;
         private readonly List<CStmt>? _hoist;
@@ -156,7 +155,6 @@ internal sealed partial class ZigLowering
             _comptimeDepth = o._comptimeDepth;
             _impliedComptimeDepth = o._impliedComptimeDepth;
             _currentFnHasErrdefer = o._currentFnHasErrdefer;
-            _currentFnErrorSet = o._currentFnErrorSet;
             _currentContainer = o._currentContainer;
             _currentConstContainer = o._currentConstContainer;
             _hoist = o._hoist;
@@ -200,7 +198,6 @@ internal sealed partial class ZigLowering
             o._comptimeDepth = _comptimeDepth;
             o._impliedComptimeDepth = _impliedComptimeDepth;
             o._currentFnHasErrdefer = _currentFnHasErrdefer;
-            o._currentFnErrorSet = _currentFnErrorSet;
             o._currentContainer = _currentContainer;
             o._currentConstContainer = _currentConstContainer;
             o._hoist = _hoist;

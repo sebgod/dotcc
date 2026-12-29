@@ -80,26 +80,22 @@ internal sealed partial class ZigLowering
             case Zig.VoidArg or Zig.VoidValue: return new DefaultLit { Type = CType.Void };
 
             // A bare `error.Foo` value (Milestone N): the error's stable code in the flat global
-            // set, typed `CType.ErrorSet` (rendered `ushort`). This makes error values usable
+            // set, typed as the set that holds it alone (rendered `ushort`). This makes error values usable
             // outside `return error.Foo;` — bound to a const/var and compared (`e == error.Foo`)
-            // via the ordinary `==`/`!=` lowering, since equal codes mean equal error values. V1
-            // still erases the named SET (an explicit `error{A,B}` decl / a named `E!T` is later
-            // Milestone N work); the comparison just matches codes.
+            // via the ordinary `==`/`!=` lowering, since equal codes mean equal error values.
             case Zig.ErrorLit el:
                 return LowerErrorLit(Tok(el.Arg2));
 
-            // `error{A, B}` as a VALUE is not meaningful in dotcc's erased model — it is only a
-            // `const E = error{…};` declaration (handled in TryComptimeConstBinding, emits nothing)
-            // or an (ignored) set in an `E!T` return type.
+            // `error{A, B}` as a VALUE is not meaningful: it is a type, or a `const E = error{…};`
+            // declaration (handled in TryComptimeConstBinding, emits nothing).
             case Zig.ErrorSet:
                 throw new IrUnsupportedException(
                     "zig `error{…}` set literal is only valid as a `const E = error{…};` declaration or an `E!T` return-type set");
 
-            // `A || B` (error-set merge) as a VALUE is not meaningful in dotcc's erased model — it is
-            // only a `const E = A || B;` declaration (handled in TryComptimeConstBinding, emits nothing).
+            // Likewise `A || B` (error-set merge), which is a type and not a value.
             case Zig.ErrSetMerge:
                 throw new IrUnsupportedException(
-                    "zig error-set merge `A || B` is only valid as a `const E = A || B;` declaration (dotcc erases error sets)");
+                    "zig error-set merge `A || B` is only valid as a `const E = A || B;` declaration or a type");
 
             default: throw new IrUnsupportedException("zig expression: " + (expr.Content?.GetType().Name ?? "null"));
         }
