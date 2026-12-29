@@ -239,13 +239,22 @@ internal sealed partial class IrModule
     /// shared: a pointer to an aggregate is the aggregate itself here, and copying a pointer copies no pointee (GH #151).</summary>
     private ComptimeValue CloneComptime(ComptimeValue v, CType? type = null) => v switch
     {
-        CtStruct or CtArray when type?.Unqualified is CType.Pointer or CType.Optional { Inner.Unqualified: CType.Pointer } => v,
+        CtStruct or CtArray when type is not null && HeldType(type) is CType.Pointer => v,
         CtStruct s => new CtStruct(s.Fields.ToDictionary(kv => kv.Key, kv => CloneComptime(kv.Value, FieldTypeOf(s, kv.Key))), s.Type) { Active = s.Active },
         // A zig `[N:s]T` in a place of type `[N]T` leaves its sentinel behind.
         CtArray a when type?.Unqualified is CType.Array { Sentinel: null, Count: { } count, Element.Unqualified: not CType.Array } && a.Elems.Length == count + 1
             => new CtArray(a.Elems.Take(count).Select(e => CloneComptime(e, a.Element)).ToArray(), a.Element, type),
         CtArray a => a with { Elems = a.Elems.Select(e => CloneComptime(e, a.Element)).ToArray() },
         _ => v,
+    };
+
+    /// <summary>The type of a value here that has the type <paramref name="type"/>: an optional that is not null and an error
+    /// union without an error are their payload.</summary>
+    private static CType HeldType(CType type) => type.Unqualified switch
+    {
+        CType.Optional optional => HeldType(optional.Inner),
+        CType.ErrorUnion union => HeldType(union.Payload),
+        var held => held,
     };
 
     /// <summary>The declared type of a comptime struct's field, or of a tuple's element; null when it is not known.</summary>
@@ -455,7 +464,7 @@ internal sealed partial class IrModule
         // it is pure, and running it yields the same value.
         // An enum-typed call (`comptime Indexer.keyForIndex(i)`) evaluates to its tag integer, which C# will not store
         // into the enum without a cast (`E key = 0UL;` had been emitted).
-        try { return inner.Type?.Unqualified is CType.Enum en ? SpliceAt(v, en) : Splice(v); }
+        try { return inner.Type?.Unqualified is CType.Enum or CType.ErrorUnion ? SpliceAt(v, inner.Type) : Splice(v); }
         catch (UnspliceableComptime) { return inner; }
     }
 
@@ -511,6 +520,10 @@ internal sealed partial class IrModule
         CType.Pointer pointer when SplicePointerTo(v, pointer) is { } pointed => pointed,
         // A null is that of the place, whatever it was written as: C# converts no `void*` to a `byte?` or a `byte*`.
         CType.Optional or CType.Pointer when v is CtNull => new DefaultLit { Type = type.Unqualified },
+        // An error union is its payload or its error here, and has to be a union again where the running program reads it
+        // (`try comptime f(2)`, GH #601).
+        CType.ErrorUnion when v is CtError failed => new ErrUnionErr(SpliceInt(new CtInt(failed.Code, CType.ErrorSet))) { Type = type },
+        CType.ErrorUnion { Payload: var payload } => new ErrUnionOk(v is CtVoid ? null : SpliceAt(v, payload)) { Type = type },
         _ => Splice(v),
     };
 
@@ -752,6 +765,8 @@ internal sealed partial class IrModule
         // An enum tag zeroes to its first value; an optional / pointer to null; a slice to the empty one.
         if (u is CType.Enum) { return new CtInt(System.Int128.Zero, t); }
         if (u is CType.Optional or CType.Pointer) { return new CtNull(t); }
+        // The runtime's one is a success (its code is 0), whose payload is zero.
+        if (u is CType.ErrorUnion { Payload: var success }) { return ZeroValue(success); }
         if (u is CType.Slice { Element: var se })
         {
             return new CtSlice(new CtArray(System.Array.Empty<ComptimeValue>(), se, new CType.Array(se, 0)), 0, 0, t);
@@ -1016,6 +1031,11 @@ internal sealed partial class IrModule
             case Assign a:
                 return EvalComptimeAssign(a);
 
+            // What the header of a loop does after each turn, when that is more than one thing.
+            case CommaSeq steps when _comptimeFrame is not null:
+                foreach (var each in steps.Items) { RunComptime(each); }
+                return CtVoid.Value;
+
             case Call c:
                 return EvalComptimeCall(c);
 
@@ -1251,14 +1271,39 @@ internal sealed partial class IrModule
         _ => null,
     };
 
-    /// <summary>Fold a cast at comptime: the conversion every store makes (<see cref="ConvertTo"/>). A target with no
-    /// arithmetic of its own (a pointer cast) lets the operand's value through unchanged. A number out of something
-    /// that is none (an array's address) is not a compile-time value.</summary>
+    /// <summary>Fold a cast at comptime: the conversion every store makes (<see cref="ConvertTo"/>). A pointer goes to a pointer
+    /// that reads what it does (<see cref="ReadsTheSame"/>); any other cast of one would read the bytes, which a value here has
+    /// none of. A number out of something that is none (an array's address) is not a compile-time value.</summary>
     private ComptimeValue? EvalCast(Cast c)
     {
         if (EvalComptime(c.Operand) is not { } v) { return null; }
-        if (v is CtNull) { return c.Target.Unqualified is CType.Optional or CType.Pointer ? new CtNull(c.Target) : null; }
-        return v is CtInt or CtFloat or CtBool || c.Target.Unqualified is not CType.Prim ? ConvertTo(v, c.Target) : null;
+        var target = c.Target.Unqualified;
+        if (v is CtNull)
+        {
+            // An optional that is there and holds a null (`@as(?E!?T, …)`): there is one null here, which would say it is not.
+            if (target is CType.Optional { Inner: var held } && held.Unqualified.Equals(c.Operand.Type.Unqualified)) { return null; }
+            return target is CType.Optional or CType.Pointer ? new CtNull(c.Target) : null;
+        }
+        if (target is CType.Pointer { Pointee: var pointee } && !ReadsTheSame(v, pointee)) { return null; }
+        return v is CtInt or CtFloat or CtBool || target is not CType.Prim ? ConvertTo(v, c.Target) : null;
+    }
+
+    /// <summary>Whether a pointer to <paramref name="pointee"/> reads from <paramref name="pointer"/> the values that are there: an
+    /// element of an array, several of them, or a whole aggregate. Behind an opaque pointer they stay what they are.</summary>
+    private static bool ReadsTheSame(ComptimeValue pointer, CType pointee)
+    {
+        if (pointee.Unqualified is CType.VoidType) { return true; }
+        return pointer switch
+        {
+            CtElemPtr { Backing.Element: var element } => IsOrHolds(pointee, element),
+            CtArray { Element: var element } => IsOrHolds(pointee, element),
+            CtSlice { Backing.Element: var element } => IsOrHolds(pointee, element),
+            CtStruct { Type: var type } => pointee.Unqualified.Equals(type.Unqualified),
+            _ => true,
+        };
+
+        static bool IsOrHolds(CType type, CType element) => type.Unqualified.Equals(element.Unqualified)
+            || type.Unqualified is CType.Array { Element: var inner } && IsOrHolds(inner, element);
     }
 
     private ComptimeValue? EvalUnary(Unary u)
@@ -1322,8 +1367,10 @@ internal sealed partial class IrModule
     {
         if (op is BinOp.Lt or BinOp.Gt or BinOp.Le or BinOp.Ge or BinOp.Eq or BinOp.Ne)
         {
-            return new CtBool(Compare(op, l, r));
+            return Compare(op, l, r) is { } holds ? new CtBool(holds) : null;
         }
+        // There is no arithmetic on anything else that a value here can be (the distance of two pointers).
+        if (l is not (CtInt or CtFloat or CtBool) || r is not (CtInt or CtFloat or CtBool)) { return null; }
 
         if (l is CtFloat || r is CtFloat)
         {
@@ -1365,11 +1412,43 @@ internal sealed partial class IrModule
     private static System.Int128 ShiftRightSaturating(System.Int128 a, System.Int128 count)
         => count >= 128 ? (a < 0 ? System.Int128.NegativeOne : System.Int128.Zero) : a >> (int)count;
 
-    private bool Compare(BinOp op, ComptimeValue l, ComptimeValue r)
+    /// <summary>Whether a comparison holds, null when it is not known here. Two numbers compare by value, where a NaN is
+    /// neither less than, equal to nor greater than any. Of what is no number, only what is there and what is not can be told
+    /// apart (<c>p != null</c>), and one pointer from another into the same memory.</summary>
+    private static bool? Compare(BinOp op, ComptimeValue l, ComptimeValue r)
     {
-        int cmp;
-        if (l is CtFloat || r is CtFloat) { cmp = ToDouble(l).CompareTo(ToDouble(r)); }
-        else { cmp = ToInt128(l).CompareTo(ToInt128(r)); }
+        if (l is not (CtInt or CtFloat or CtBool) || r is not (CtInt or CtFloat or CtBool))
+        {
+            bool? same = (l, r) switch
+            {
+                (CtNull, CtNull) => true,
+                // C's 0 beside a pointer is the null one.
+                (CtNull { Type.Unqualified: CType.Pointer or CType.Func }, CtInt n) => n.Value == 0,
+                (CtInt n, CtNull { Type.Unqualified: CType.Pointer or CType.Func }) => n.Value == 0,
+                (CtNull, _) or (_, CtNull) => false,
+                (CtElemPtr a, CtElemPtr b) when ReferenceEquals(a.Backing, b.Backing) => a.Index == b.Index,
+                (CtStruct or CtArray, CtStruct or CtArray) when ReferenceEquals(l, r) => true,
+                (CtError a, CtError b) => a.Code == b.Code,
+                (CtEnumLiteral a, CtEnumLiteral b) => a.Name == b.Name,
+                _ => null,
+            };
+            return op switch { BinOp.Eq => same, BinOp.Ne => !same, _ => null };
+        }
+        if (l is CtFloat || r is CtFloat)
+        {
+            var (x, y) = (ToDouble(l), ToDouble(r));
+            return op switch
+            {
+                BinOp.Lt => x < y,
+                BinOp.Gt => x > y,
+                BinOp.Le => x <= y,
+                BinOp.Ge => x >= y,
+                BinOp.Eq => x == y,
+                BinOp.Ne => x != y,
+                _ => null,
+            };
+        }
+        var cmp = ToInt128(l).CompareTo(ToInt128(r));
         return op switch
         {
             BinOp.Lt => cmp < 0,
@@ -1378,15 +1457,18 @@ internal sealed partial class IrModule
             BinOp.Ge => cmp >= 0,
             BinOp.Eq => cmp == 0,
             BinOp.Ne => cmp != 0,
-            _ => false,
+            _ => null,
         };
     }
 
+    /// <summary>Whether a condition of this value holds: a number that is not 0, a pointer that is not null.</summary>
     private static bool Truthy(ComptimeValue v) => v switch
     {
         CtBool b => b.Value,
         CtInt i => i.Value != System.Int128.Zero,
         CtFloat f => f.Value != 0.0,
+        // A pointer to an aggregate, which is the aggregate here, or to an element of one.
+        CtStruct or CtArray or CtElemPtr => true,
         _ => false,
     };
 
@@ -1649,8 +1731,9 @@ internal sealed partial class IrModule
         try
         {
             EvalComptimeStmt(fn.Body);
-            // A `void` function returns by falling off its end (`std.debug.assert`).
-            if (c.Type.Unqualified is CType.VoidType) { return CtVoid.Value; }
+            // A function without a value returns by falling off its end: a `void` one (`std.debug.assert`), and an `!void`
+            // one, whose success that is (`std.testing.expect`).
+            if (c.Type.Unqualified is CType.VoidType or CType.ErrorUnion { Payload.Unqualified: CType.VoidType }) { return CtVoid.Value; }
             ComptimeMiss ??= $"the end of '{cs.Name}' (no return value)";
             return null;   // fell off the end with no `return` value — treat as non-constant
         }
@@ -1730,10 +1813,11 @@ internal sealed partial class IrModule
     /// cast, a store, an argument, a return and an operand all make (C11 6.3.1): to an integer, the value without its
     /// fraction, wrapped to the type's width, since the arithmetic runs in 128 bits (std.hash.crc's non-reflected table:
     /// <c>crc = (crc &lt;&lt; 1) ^ …</c> on a u32); to <c>_Bool</c>, whether it is not 0; to a floating type, rounded to its
-    /// precision. An enum converts as its underlying integer. Any other value, or one going to a type without arithmetic,
-    /// is unchanged.</summary>
+    /// precision. An enum converts as its underlying integer, and an optional and an error union hold their payload. Any other
+    /// value, or one going to a type without arithmetic, is unchanged.</summary>
     private static ComptimeValue ConvertTo(ComptimeValue v, CType t)
     {
+        t = HeldType(t);
         if (v is not (CtInt or CtFloat or CtBool) || CType.OperandType(t).Unqualified is not CType.Prim p) { return v; }
         if (p.Name == "_Bool") { return new CtBool(Truthy(v)); }
         if (p.Integer) { return new CtInt(p.Wrap(v is CtFloat f ? (System.Int128)f.Value : ToInt128(v)), t); }
@@ -1934,34 +2018,20 @@ internal sealed partial class IrModule
             }
 
             case ExprStmt e:
-                // Evaluated for its effect on the frame (assignments). An assignment of a value that is not known at
-                // compile time (a runtime `var` read in a const's initializer block) stops the evaluation; skipping it
-                // silently had left the target at its default. A memory copy the interpreter could not perform stops it
-                // for the same reason (it had left a struct's array field zeroed).
-                if (EvalComptime(e.Expr) is null)
-                {
-                    if (e.Expr is Assign) { throw new ComptimeAbort("an assignment of a value not known at compile time"); }
-                    if (e.Expr is Call { Callee: "memcpy" or "memmove" or "memset" } mem)
-                    {
-                        throw new ComptimeAbort($"a `{mem.Callee}` over values not known at compile time");
-                    }
-                    // Any other call or memory operation the interpreter could not run has an effect it cannot model:
-                    // skipping it had left an array copy (`const final = result;`) all zeros.
-                    if (e.Expr is Call or ZigMemCall)
-                    {
-                        throw new ComptimeAbort("a call whose effect is not known at compile time");
-                    }
-                }
+                RunComptime(e.Expr);
+                break;
+
+            case DeferGuard guard:
+                RunGuarded(guard);
                 break;
 
             case If i:
-                if (EvalComptime(i.Cond) is not { } cnd) { throw new ComptimeAbort("non-constant comptime condition"); }
-                if (Truthy(cnd)) { EvalComptimeStmt(i.Then); }
+                if (ComptimeCondition(i.Cond)) { EvalComptimeStmt(i.Then); }
                 else if (i.Else is { } el) { EvalComptimeStmt(el); }
                 break;
 
             case While w:
-                while (EvalComptime(w.Cond) is { } wc && Truthy(wc))
+                while (ComptimeCondition(w.Cond))
                 {
                     StepComptime();
                     try { EvalComptimeStmt(w.Body); }
@@ -1978,23 +2048,28 @@ internal sealed partial class IrModule
                     catch (ComptimeContinue) { }
                     catch (ComptimeBreak) { break; }
                 }
-                while (EvalComptime(dw.Cond) is { } dc && Truthy(dc));
+                while (ComptimeCondition(dw.Cond));
                 break;
 
             case For fo:
                 if (fo.Init is { } ini) { EvalComptimeStmt(ini); }
-                while (fo.Cond is null || (EvalComptime(fo.Cond) is { } fc && Truthy(fc)))
+                while (fo.Cond is null || ComptimeCondition(fo.Cond))
                 {
                     StepComptime();
                     try { EvalComptimeStmt(fo.Body); }
                     catch (ComptimeContinue) { }
                     catch (ComptimeBreak) { break; }
-                    if (fo.Post is { } post) { EvalComptime(post); }
+                    if (fo.Post is { } post) { RunComptime(post); }
                 }
                 break;
 
             case Return r:
-                throw new ComptimeReturn { Value = r.Value is { } rv ? EvalComptime(rv) : null };
+                // As a copy: what runs on the way out (a `defer`) no longer changes it.
+                throw new ComptimeReturn
+                {
+                    Value = r.Value is not { } returned ? null
+                        : StoreAs(EvalComptime(returned) ?? throw new ComptimeAbort("a returned value that is not known at compile time"), returned.Type),
+                };
 
             // `return error.X;` through an errdefer boundary.
             case ZigErrorThrow zet:
@@ -2010,6 +2085,55 @@ internal sealed partial class IrModule
                 throw new ComptimeAbort("comptime: unsupported statement " + s.GetType().Name);
         }
     }
+
+    /// <summary>Run the region that a <c>defer</c> or an <c>errdefer</c> guards. The first cleans up however the region is left,
+    /// at its end or by a jump out of it, the second only where it returns an error.</summary>
+    private void RunGuarded(DeferGuard guard)
+    {
+        try { EvalComptimeStmt(guard.Body); }
+        catch (System.Exception leaving) when (leaving is ComptimeReturn or ComptimeBreak or ComptimeContinue or ComptimeGoto)
+        {
+            if (!guard.OnErrorOnly || leaving is ComptimeReturn { Value: CtError }) { EvalComptimeStmt(guard.Cleanup); }
+            throw;
+        }
+        if (!guard.OnErrorOnly) { EvalComptimeStmt(guard.Cleanup); }
+    }
+
+    /// <summary>Whether the condition of an <c>if</c> or a loop holds. One that is not known stops the evaluation: a loop
+    /// that ended there had left what it was to compute at its first value.</summary>
+    private bool ComptimeCondition(CExpr condition)
+        => Truthy(EvalComptime(condition) ?? throw new ComptimeAbort("non-constant comptime condition"));
+
+    /// <summary>Evaluate <paramref name="e"/> for its effect on the frame, its value unread. One that the interpreter cannot
+    /// evaluate stops the evaluation, as skipping it would leave out an effect: an assignment of a runtime value had left
+    /// its target at the default, a memory copy a struct's array field zeroed, and a check (<c>try expect(…)</c>) that
+    /// was never made had passed. Only what has none is skipped (<c>_ = &amp;x;</c>).</summary>
+    private void RunComptime(CExpr e)
+    {
+        if (EvalComptime(e) is not null || HasNoEffect(e)) { return; }
+        throw new ComptimeAbort(e switch
+        {
+            Assign => "an assignment of a value not known at compile time",
+            Call { Callee: "memcpy" or "memmove" or "memset" } mem => $"a `{mem.Callee}` over values not known at compile time",
+            _ => "a call whose effect is not known at compile time",
+        });
+    }
+
+    /// <summary>Whether evaluating <paramref name="e"/> only gives a value: it names or reads storage, and computes.</summary>
+    private static bool HasNoEffect(CExpr e) => e switch
+    {
+        LitInt or LitBool or LitFloat or LitStr or NullPtr or DefaultLit or VarRef or EnumConstRef or SizeOfExpr or OffsetOf => true,
+        Paren p => HasNoEffect(p.Inner),
+        Cast c => HasNoEffect(c.Operand),
+        BitCast c => HasNoEffect(c.Operand),
+        Unary u => u.Op is not (UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec) && HasNoEffect(u.Operand),
+        Binary b => HasNoEffect(b.Left) && HasNoEffect(b.Right),
+        Member m => HasNoEffect(m.Base),
+        Index ix => HasNoEffect(ix.Base) && HasNoEffect(ix.Idx),
+        TupleIndex t => HasNoEffect(t.Tuple),
+        SliceNew s => HasNoEffect(s.Ptr) && HasNoEffect(s.Len),
+        _ => false,
+    };
 
     /// <summary>True when a switch label (a value or an inclusive range) matches <paramref name="value"/>.</summary>
     private bool LabelMatches(SwitchLabel label, System.Int128 value)

@@ -167,7 +167,7 @@ internal sealed partial class ZigLowering
         // `comptime f() catch unreachable` (std.Random.int's `comptime std.math.divCeil(u16, bits, 8) catch unreachable`,
         // task #117): zig's `comptime` takes the whole expression, so it is one compile-time value. dotcc's `comptime` binds
         // tighter, but its fold already evaluated the call: a success is the payload, and the fallback never runs.
-        if (union is ComptimeFold { Resolved: { } comptimeValue } && comptimeValue.Type?.Unqualified is not CType.ErrorUnion)
+        if (union is ComptimeFold { Resolved: ErrUnionOk { Payload: { } comptimeValue } })
         {
             // At the payload's own type (`u16` from `divCeil(u16, …)`), not the literal's default `int`.
             return (new List<CStmt>(), comptimeValue is LitInt && union.Type?.Unqualified is CType.ErrorUnion { Payload: var foldPayload }
