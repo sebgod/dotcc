@@ -229,7 +229,7 @@ public static partial class Compiler
                 objImports, objDefs, cg.Exports, cg.MainReturnsVoid, cg.MainReturnsErrUnion, cg.MainErrPayloadIsVoid, irBuilder.RuntimePieces,
                 cg.Constructors ?? []);
         }
-        return BuildShell(cg.MainArity, cg.Functions, cg.Structs, cg.Aliases, cg.Globals, emit, cg.Exports, debugHeap, importsClass, importsAreStatic, cg.MainReturnsVoid, cg.MainReturnsErrUnion, cg.MainErrPayloadIsVoid, testMode, cg.Tests, runtimePieces: irBuilder.RuntimePieces, posixPaths: posixPaths,
+        return BuildShell(cg.MainArity, cg.Functions, cg.Structs, cg.Aliases, cg.Globals, emit, cg.Exports, debugHeap, importsClass, importsAreStatic, cg.MainReturnsVoid, cg.MainReturnsErrUnion, cg.MainErrPayloadIsVoid, testMode, cg.Tests, testErrorNames: irBuilder.ZigErrorCodes is { Count: > 0 }, runtimePieces: irBuilder.RuntimePieces, posixPaths: posixPaths,
             constructors: cg.Constructors);
     }
 

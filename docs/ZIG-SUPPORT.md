@@ -572,7 +572,9 @@ PASSES when its body returns normally and FAILS when it returns an error (a prop
 `return error.X`) or panics. `main` is ignored in test mode (as in real `zig test`). The curated
 assertions — `expect(ok)`, `expectEqual(expected, actual)`, `expectError(expected_error, result)`,
 `expectEqualStrings(a, b)`, and `expectEqualSlices(T, a, b)` — each return an error union so `try`
-propagates a failure to the test boundary; more grow on demand. `expectEqual` takes both values at the
+propagates a failure to the test boundary; more grow on demand. The error is the one that zig's own
+assertion returns (`error.TestUnexpectedResult`, `error.TestExpectedEqual`, …) and one of the program
+like any other, so it can be compared and named (GH #616), and the runner prints its name. `expectEqual` takes both values at the
 type that they meet at, as the arms of an `if` are (GH #562: `expectEqual(5, k)`, `expectEqual(null, o)`,
 `expectEqual(.big, kind)`), and compares them as zig does: numbers, pointers and other single values by
 `==` (so a NaN is never equal), a slice by its pointer and length, and what has parts (an array, a struct,

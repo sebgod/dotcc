@@ -2,8 +2,6 @@
 
 using System;
 using System.IO;
-using DotCC.Ir;
-using DotCC.Libc;
 using Shouldly;
 using Xunit;
 
@@ -95,14 +93,26 @@ public sealed class ZigComptimeRunTests
     public void A_call_gives_at_compile_time_what_it_gives_when_it_runs(string body, int value)
         => Evaluated(body.Contains('k') ? body : "_ = k; " + body).ShouldContain($"byte r = (byte){value};");
 
-    /// <summary>A failed <c>expect</c> is an error like any other. The other assertions would print, so zig refuses the
-    /// program.</summary>
+    /// <summary>A failed <c>expect</c> is an error like any other, one of the program's (GH #616). The other assertions would
+    /// print, so zig refuses the program.</summary>
     [Fact]
     public void A_failed_expect_is_an_error()
+        => EmitZig("fn f() !void { _ = &error.First; try std.testing.expect(false); }\npub fn main() u8 { (comptime f()) catch |e| return @intCast(@errorName(e).len); return 0; }\n")
+            .ShouldSatisfyAllConditions(
+                cs => cs.ShouldContain("ZigTesting.expect(false, 3)"),
+                cs => cs.ShouldContain(".Err(3)"),
+                cs => cs.ShouldContain("3 => new ConstSlice<byte>(L(\"TestUnexpectedResult\"u8), 20)"));
+
+    [Theory]
+    [InlineData("expect(k == 1)", "TestUnexpectedResult")]
+    [InlineData("expectEqual(k, 1)", "TestExpectedEqual")]
+    [InlineData("expectEqualStrings(\"a\", \"b\")", "TestExpectedEqual")]
+    [InlineData("expectEqualSlices(u8, \"a\", \"b\")", "TestExpectedEqual")]
+    [InlineData("expectError(error.Needed, need(k == 1))", "TestExpectedError", "TestUnexpectedError")]
+    public void An_assertion_fails_with_the_error_of_zigs_own(string assertion, params string[] errors)
     {
-        IrModule.TestUnexpectedResult.ShouldBe(ZigTesting.TestUnexpectedResult);
-        EmitZig("fn f() !void { try std.testing.expect(false); }\npub fn main() u8 { (comptime f()) catch return 5; return 0; }\n")
-            .ShouldContain($".Err({IrModule.TestUnexpectedResult})");
+        var cs = EmitZig($"fn f(k: u8) !void {{ try std.testing.{assertion}; }}\npub fn main() u8 {{ f(1) catch return 5; return 0; }}\n");
+        foreach (var error in errors) { cs.ShouldContain($"L(\"{error}\"u8)"); }
     }
 
     [Theory]
