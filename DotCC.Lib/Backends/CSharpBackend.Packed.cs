@@ -183,6 +183,17 @@ internal sealed partial class CSharpBackend
     /// stored back (<c>v.n = v.n with { y = e }</c>). A compound assignment is written out first.</summary>
     private (string, int) RenderThroughProperty(Assign a, (Member Property, List<string> Path) through)
     {
+        // The value goes ahead of the statement below, so what leads to the struct goes ahead of it.
+        var property = through.Property;
+        var owner = property.Arrow ? property.Base : new Unary(UnOp.AddrOf, property.Base) { Type = new CType.Pointer(property.Base.Type) };
+        if (_canHoist && !IsPure(a.Value) && !IsPure(owner))
+        {
+            var pointer = $"__pk{_lvCounter++}";
+            _pending.Add($"var {pointer} = {Expr(owner)}");
+            CExpr Held(CExpr place) => ReferenceEquals(place, property) ? property with { Arrow = true, Base = new NameRef(pointer) { Type = owner.Type } }
+                : place is Paren p ? p with { Inner = Held(p.Inner) } : place is Member m ? m with { Base = Held(m.Base) } : place;
+            return RenderNode(a with { Target = Held(a.Target) });
+        }
         if (a.CompoundOp is { } op) { return RenderNode(WrittenOut(a, op)); }
         var value = Coerced(a.Value, a.Target.Type);
         // What the value's own effects store into the same struct must be in the copy.
