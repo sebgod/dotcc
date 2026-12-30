@@ -738,7 +738,11 @@ internal sealed partial class ZigLowering
             // `_` — evaluate the element/read; ExprStmt renders a `_ = …` discard when it isn't a call.
             return new ExprStmt(elemItem is not null ? LowerExpr(elemItem) : snapshotRead!);
         }
-        return StoreAt(target, elemItem is null ? CoerceRead(snapshotRead!, target.Type) : LowerExprSink(elemItem, target.Type));
+        if (elemItem is null) { return StoreAt(target, CoerceRead(snapshotRead!, target.Type)); }
+        var into = DestinationAt(target);
+        using var stored = StoredIn(elemItem, into);
+        var value = LowerExprSink(elemItem, target.Type);
+        return StoreAt(into?.Target ?? target, value);
     }
     /// <summary>Coerce a snapshot read (a <c>__tupN.ItemK</c> CExpr) to a binder's declared/lvalue
     /// type, inserting a <see cref="Cast"/> only when the types differ (a no-op when they match, or are both zig's

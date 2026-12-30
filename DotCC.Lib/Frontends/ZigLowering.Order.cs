@@ -363,7 +363,7 @@ internal sealed partial class ZigLowering
             || helper.StartsWith("ZigVec.", System.StringComparison.Ordinal) && helper is not "ZigVec.Store"
             || helper.StartsWith("System.Runtime.Intrinsics.", System.StringComparison.Ordinal)
             || helper is "System.Math.Min" or "System.Numerics.BitOperations.PopCount" or "ErrUnion.OrError" or "ErrUnion.Const"
-                or "Alignment.fromByteUnits" or "ZigAlloc.CHeap" or "ZigAlloc.FbaAllocator" or "__zigErrorName"),
+                or "Alignment.fromByteUnits" or "ZigAlloc.CHeap" or "ZigAlloc.FbaAllocator" or "__zigErrorName" or "ZigMem.ErrorPayload"),
         Call => true,
         _ => false,
     };

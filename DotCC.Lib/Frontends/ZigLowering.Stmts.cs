@@ -1040,6 +1040,8 @@ internal sealed partial class ZigLowering
             // `v[i] = x` on a SIMD vector lane (std.crypto.blake3's counterLow vector, task #155) replaces the lane.
             if (TryVectorLaneStore(lhsItem, null, rhsItem) is { } laneStore) { return new ExprStmt(laneStore); }
             var target = LowerExpr(lhsItem);
+            var into = DestinationAt(target);
+            using var stored = StoredIn(rhsItem, into);
             // `d = a;` between arrays: an element copy (the C# rep is the element pointer, so a plain assignment
             // would alias the storage). `d = undefined;` changes nothing. A ROW of a multi-dimensional array
             // (`self.cv_stack[self.cv_stack_len] = new_cv;` in std.crypto.blake3, task #154) is such a target too, and so is
@@ -1052,7 +1054,7 @@ internal sealed partial class ZigLowering
             {
                 if (rhsItem.Content is Zig.UndefinedLit) { return new Seq(new List<CStmt>()); }
                 var assigned = LowerExprSink(rhsItem, assignArr);
-                return StoreAt(target, assigned);
+                return StoreAt(into?.Target ?? target, assigned);
             }
             // `x = blk: { … break :blk v; };` — a labeled value-block assignment (Milestone L, part 2), and
             // `x = switch (y) { … blk: {…} };` / `x = if (c) blk:{…} else …;` — a value-position
@@ -1061,19 +1063,21 @@ internal sealed partial class ZigLowering
             if (IsLabeledValue(rhsItem) || IsValueControlFlowStmt(rhsItem))
             {
                 var chosen = HoistChoice(rhsItem, target.Type);
-                return FillFromArm(target, chosen, target.Type);
+                return FillFromArm(into?.Target ?? target, chosen, target.Type);
             }
             var value = LowerExprSink(rhsItem, target.Type);   // target type is the sink (`x = .member;`)
             if (holdsLiteral is not null && (StringArrayType(value) is { } text ? !text.Equals(holdsLiteral) : value.Type.Unqualified is CType.Slice))
             {
                 throw Mismatch(ZigTypeOf(target), ZigTypeOf(value));
             }
-            return StoreAt(target, value);
+            return StoreAt(into?.Target ?? target, value);
         });
 
-    /// <summary>The statement that stores <paramref name="value"/>, lowered at the type of <paramref name="place"/>, there.</summary>
+    /// <summary>The statement that stores <paramref name="value"/>, lowered at the type of <paramref name="place"/>, there: nothing when a
+    /// literal has stored it already.</summary>
     private CStmt StoreAt(CExpr place, CExpr value)
     {
+        if (_storedInPlace.Contains(value is ErrUnionOk { Payload: { } payload } ? payload : value)) { return new Seq(new List<CStmt>()); }
         if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
         if (place is Call { Callee: "ZigVec.Get", Args: [var vector, var lane] })
         {

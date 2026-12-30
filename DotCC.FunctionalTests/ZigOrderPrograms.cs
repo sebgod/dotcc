@@ -7,8 +7,9 @@ namespace DotCC.FunctionalTests;
 
 /// <summary>The zig programs of the order in which things happen (GH #628): operands from left to right, whatever statements a
 /// later one takes, the target of an assignment before its value, and what an arm needs in that arm only. Each is evaluated once
-/// (<c>once_*</c>, GH #620). Run by <see cref="ZigOptionalRunTests"/> and compared with zig by the rows of the same names of
-/// <see cref="ZigOracleTests"/>. Each checks many values, in the order they are written, and returns 200 when all are
+/// (<c>once_*</c>, GH #620), and an anonymous literal that is assigned is stored element by element
+/// (<c>element_by_element</c>, GH #621). Run by <see cref="ZigOptionalRunTests"/> and compared with zig by the rows of the same
+/// names of <see cref="ZigOracleTests"/>. Each checks many values, in the order they are written, and returns 200 when all are
 /// right, else the number of the first wrong one.</summary>
 public static class ZigOrderPrograms
 {
@@ -355,6 +356,7 @@ public static class ZigOrderPrograms
                     p.n.x = 9;
                     break :v p.n.x;
                 };
+                p.n = .{ .x = 3, .y = p.n.x };
                 return ((bits[0].n.x * @as(u32, 1000) + bits[0].n.y) * 100 + bits[1].n.x) * 1000 + bits[1].b + p.n.y;
             }
             pub fn main() u8 {
@@ -366,7 +368,7 @@ public static class ZigOrderPrograms
                 that(swapped(1) == 22232);
                 that(lanes(1) == 9125);
                 that(into(1) == 79);
-                that(inside(1) == 363906127);
+                that(inside(1) == 363906121);
                 that(inside(0) == 999);
                 return verdict();
             }
@@ -727,6 +729,137 @@ public static class ZigOrderPrograms
                 that(filled() == 315233);
                 that(lengths() == 63);
                 that(targets() == 7584);
+                return verdict();
+            }
+            """),
+        ("element_by_element", ZigPlacePrograms.That + """
+            const S = struct { a: u32 = 6, b: u32 = 5 };
+            const D = struct { s: S, l: [2]u32, t: struct { u32, [2]u32 } = .{ 0, .{ 0, 0 } } };
+            const U = union(enum) { l: [2]u32, s: S, n: u32 };
+            const V = @Vector(4, u32);
+            var kept = [_]u32{ 1, 2, 3 };
+            fn digits(s: []const u32) u32 {
+                var r: u32 = 0;
+                for (s) |d| r = r * 10 + d;
+                return r;
+            }
+            fn sum() u32 {
+                return kept[0] + kept[1] + kept[2];
+            }
+            fn arrays() u32 {
+                var a = [_]u32{ 1, 2, 3 };
+                a = .{ a[2], a[0], a[1] };
+                var b = [_]u32{ 1, 2, 3 };
+                b = [3]u32{ b[2], b[0], b[1] };
+                var c = [_]u32{ 1, 2, 3 };
+                c = @as([3]u32, .{ c[2], c[0], c[1] });
+                return digits(&a) * 1000000 + digits(&b) * 1000 + digits(&c);
+            }
+            /// The fields are stored in the order they are written, those left out at last.
+            fn structs() u32 {
+                var a: S = .{ .a = 1, .b = 2 };
+                a = .{ .a = a.b, .b = a.a };
+                var b: S = .{ .a = 1, .b = 2 };
+                b = .{ .b = b.a, .a = b.b };
+                var c: S = .{ .a = 1, .b = 2 };
+                c = .{ .a = c.b };
+                var d: S = .{ .a = 1, .b = 2 };
+                d = S{ .a = d.b, .b = d.a };
+                return ((a.a * 10 + a.b) * 100 + b.a * 10 + b.b) * 10000 + (c.a * 10 + c.b) * 100 + d.a * 10 + d.b;
+            }
+            fn nested() u32 {
+                var a: D = .{ .s = .{ .a = 1, .b = 2 }, .l = .{ 3, 4 }, .t = .{ 6, .{ 7, 8 } } };
+                a = .{ .s = .{ .a = a.l[0], .b = a.s.a }, .l = .{ a.s.b, a.t[1][0] }, .t = .{ a.l[1], .{ a.t[0], a.t[1][0] } } };
+                var m = [2][2]u32{ .{ 1, 2 }, .{ 3, 4 } };
+                m = .{ m[1], .{ m[0][1], m[1][0] } };
+                return (a.s.a * 10 + a.s.b) * 1000000 + digits(&a.l) * 10000 + a.t[0] * 1000 + digits(&a.t[1]) * 10 + digits(&m[0]) * 100000000 + m[1][0] + m[1][1];
+            }
+            fn places() u32 {
+                var t: struct { u32, u32 } = .{ 1, 2 };
+                t = .{ t[1], t[0] };
+                var l = [_][2]u32{ .{ 1, 2 }, .{ 3, 4 } };
+                const s: [][2]u32 = &l;
+                s[1] = .{ s[1][1], s[1][0] };
+                const p = &l[0];
+                p.* = .{ l[0][1], l[0][0] };
+                var v: V = .{ 1, 2, 3, 4 };
+                v = .{ v[2], v[0], v[1], v[3] };
+                return ((t[0] * 10 + t[1]) * 10000 + digits(&l[0]) * 100 + digits(&l[1])) * 1000 + v[0] * 100 + v[1] * 10 + v[2];
+            }
+            fn choices(k: u32) u32 {
+                var a = [_]u32{ 1, 2 };
+                a = if (k == 1) .{ a[1], a[0] } else .{ 9, 9 };
+                var b = [_]u32{ 1, 2 };
+                b = switch (k) {
+                    1 => .{ b[1], b[0] },
+                    else => b,
+                };
+                var c = [_]u32{ 1, 2 };
+                c = @as(?[2]u32, if (k == 1) null else a) orelse .{ c[1], c[0] };
+                var d = [_]u32{ 1, 2 };
+                d = v: {
+                    if (k == 0) break :v a;
+                    break :v .{ d[1], d[0] };
+                };
+                var e = [_]u32{ 1, 2 };
+                e = failing(k) catch .{ e[1], e[0] };
+                return (digits(&a) * 10000 + digits(&b) * 100 + digits(&c)) * 1000 + digits(&d) * 10 + e[0] - e[1];
+            }
+            fn failing(k: u32) error{No}![2]u32 {
+                return if (k == 1) error.No else .{ k, k };
+            }
+            /// What an optional, an error union or a union holds is a place as well.
+            fn payloads() u32 {
+                var o: ?[2]u32 = .{ 1, 2 };
+                o = .{ o.?[1], o.?[0] };
+                var e: error{No}!S = .{ .a = 1, .b = 2 };
+                e = .{ .a = (e catch unreachable).b, .b = (e catch unreachable).a };
+                var u: U = .{ .l = .{ 1, 2 } };
+                u = .{ .l = .{ u.l[1], u.l[0] } };
+                const f = e catch return 0;
+                return digits(&o.?) * 10000 + (f.a * 10 + f.b) * 100 + digits(&u.l);
+            }
+            fn tag(u: U) u32 {
+                return switch (u) {
+                    .l => 1,
+                    .s => 2,
+                    .n => 3,
+                };
+            }
+            var global: U = .{ .n = 1 };
+            /// The tag is set before the payload is evaluated.
+            fn tags() u32 {
+                var u: U = .{ .n = 1 };
+                u = .{ .s = .{ .a = tag(u), .b = 5 } };
+                const a = u.s.a;
+                u = .{ .n = tag(u) };
+                const b = u.n;
+                u = U{ .l = .{ tag(u), 0 } };
+                const c = u.l[0];
+                global = .{ .s = .{ .b = tag(global) } };
+                const d = global.s;
+                var o: ?U = null;
+                o = .{ .n = if (o == null) 4 else tag(o.?) };
+                return digits(&.{ a, b, c, d.a, d.b, o.?.n });
+            }
+            /// A function that is called for an element sees the ones before it.
+            fn watched() u32 {
+                kept = .{ 1, 2, 3 };
+                kept = .{ sum(), sum(), sum() };
+                const a = kept;
+                kept = .{ 1, 2, 3 };
+                kept = [3]u32{ sum(), sum(), sum() };
+                return (a[0] * 10000 + a[1] * 100 + a[2]) * 1000 + kept[0] * 100 + kept[1] * 10 + kept[2];
+            }
+            pub fn main() u8 {
+                that(arrays() == 333312312);
+                that(structs() == 22112521);
+                that(nested() == 3433377778);
+                that(places() == 222244333);
+                that(choices(1) == 222222220);
+                that(payloads() == 222222);
+                that(watched() == 61120666);
+                that(tags() == 233623);
                 return verdict();
             }
             """),

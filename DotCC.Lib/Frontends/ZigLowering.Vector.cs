@@ -76,7 +76,7 @@ internal sealed partial class ZigLowering
 
     /// <summary>A positional list literal at a vector sink: <c>VectorN.Create(e0, e1, …)</c>, one lane per element,
     /// each at the lane type. A bool vector's literal must be comptime-known and becomes its mask constant.</summary>
-    private CExpr LowerVectorLiteral(IReadOnlyList<Item> inits, CType.Vector vector)
+    private CExpr LowerVectorLiteral(IReadOnlyList<Item> inits, CType.Vector vector, Destination? into = null)
     {
         if (inits.Count != vector.Count)
         {
@@ -84,14 +84,17 @@ internal sealed partial class ZigLowering
                 $"zig {vector.Describe()}: a literal needs exactly {vector.Count} element(s); got {inits.Count}");
         }
         var lanes = new List<CExpr>(inits.Count);
+        var stored = new LiteralElements(this, vector.IsMask ? null : into, vector);
         foreach (var init in inits)
         {
             if (init.Content is not Zig.FieldInitPositional pos)
             {
                 throw new IrUnsupportedException($"zig {vector.Describe()}: a vector literal lists its lanes positionally");
             }
-            lanes.Add(LowerExprSink(pos.Arg0, vector.Element));
+            var at = lanes.Count;
+            lanes.Add(stored.Lower(pos.Arg0, vector.Element, whole => VectorLane(whole, IntLit(at), vector)));
         }
+        if (stored.InPlace([]) is { } inPlace) { return inPlace; }
         if (vector.IsMask)
         {
             ulong bits = 0;

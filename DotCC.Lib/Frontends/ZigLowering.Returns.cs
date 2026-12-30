@@ -495,7 +495,7 @@ internal sealed partial class ZigLowering
                 // block arm (`x orelse init: { …; break :init v; }`, std.fmt.ArgState) FILLS a result on the failure path, each
                 // prong a value or a jump, and the success path fills it with the payload, so the consumer reads one temp
                 // either way.
-                var filled = new FilledTemp(this) { Temp = result, Sink = resultSink };
+                var filled = new FilledTemp(this) { Temp = result, Sink = resultSink, Into = _destinations.GetValueOrDefault(arm) };
                 var onSuccess = Supply(filled, lhsItem, payload);
                 CStmt Fill(Symbol temp) => Supply(filled, arm, new VarRef(temp) { Type = temp.Type });
                 onFail.Add(IsLabeledValue(arm) ? LowerLabeledValue(arm, resultSink, Fill, payload.Type) : LowerValueControlFlowStmt(arm, resultSink, Fill, payload.Type));
