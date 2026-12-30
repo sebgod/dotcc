@@ -8,7 +8,8 @@
       1. Drives DotCC.Compiler.EmitCSharp() over the fixture's .c files
          (in-process, no frontend exe spawn).
       2. Compiles the emitted C# string with Roslyn (Microsoft.CodeAnalysis.CSharp,
-         AllowUnsafe=true, OutputKind.ConsoleApplication).
+         AllowUnsafe=true, OutputKind.ConsoleApplication). The runtime,
+         which every program ends with, is compiled once for all (EmittedCSharp.cs).
       3. Loads the resulting assembly into a fresh AssemblyLoadContext.
       4. Invokes its entry point with Console.Out redirected to a StringWriter.
       5. Asserts the captured stdout equals expected-stdout.txt.

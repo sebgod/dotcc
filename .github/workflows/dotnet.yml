@@ -137,6 +137,10 @@ jobs:
         run: dotnet test DotCC.Tests/DotCC.Tests.csproj -c Release --no-build --nologo --blame-hang-timeout 5m --blame-hang-dump-type mini
 
       - name: Functional tests (fixtures; opt-in oracles skip)
+        # Every program whole, with its own copy of the runtime, as a user gets it. zig-oracle does so too; the
+        # other jobs compile the runtime once per test host (docs/testing.md).
+        env:
+          DOTCC_TEST_WHOLE_PROGRAMS: '1'
         run: dotnet test DotCC.FunctionalTests/DotCC.FunctionalTests.csproj -c Release --no-build --nologo --blame-hang-timeout 10m --blame-hang-dump-type mini
 
       - name: Upload test results (a hung test's name and dump)
@@ -443,6 +447,8 @@ jobs:
       ZIG_VERSION: '0.16.0'
       ZIG_SHA256: '70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00'
       DOTCC_RUN_ZIG_ORACLE: '1'
+      # Every program whole, with its own copy of the runtime, as in build-test.
+      DOTCC_TEST_WHOLE_PROGRAMS: '1'
       # Share zig's caches across all oracle invocations. Each test case builds in
       # a fresh Guid work dir, so zig's LOCAL cache (.zig-cache under the build cwd)
       # would otherwise be cold for every one of the ~138 programs; pinning both

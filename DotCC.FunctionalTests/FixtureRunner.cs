@@ -6,9 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Loader;
-using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Fixture = (string name, string dir, string[] sources, string expectedStdout, string std, bool posixPaths);
 
 namespace DotCC.FunctionalTests;
@@ -96,63 +94,6 @@ internal static class FixtureRunner
         string csharpSource, string[] args,
         IReadOnlyList<MetadataReference>? extraReferences = null, AssemblyLoadContext? loadContext = null)
     {
-        // Strip the file-based-program directive — Roslyn doesn't parse it
-        // (it's a `dotnet run --file` thing). The rest of the source compiles
-        // unchanged as a regular console app.
-        var cleaned = StripFileBasedHeader(csharpSource);
-
-        var syntax = CSharpSyntaxTree.ParseText(cleaned,
-            new CSharpParseOptions(LanguageVersion.Preview));
-
-        var refs = AppDomain.CurrentDomain.GetAssemblies()
-            .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
-            .Select(a => MetadataReference.CreateFromFile(a.Location))
-            .Cast<MetadataReference>()
-            .ToList();
-        // The spliced DotCC.Libc runtime block references assemblies that aren't
-        // in the harvested set above (they may not be loaded into the test
-        // AppDomain yet, or are type-forwarded), so add them explicitly (dedup by
-        // path). At AOT publish / `dotnet run` this is free — the full framework
-        // ref set already includes them.
-        //   - System.Diagnostics.Process  -> system()
-        //   - System.Net.Sockets (Socket) -> SocketLib
-        //   - System.Net.Primitives (IPAddress/IPEndPoint) -> SocketLib
-        AddReferenceByType(refs, typeof(System.Diagnostics.Process));
-        AddReferenceByType(refs, typeof(System.Net.Sockets.Socket));
-        AddReferenceByType(refs, typeof(System.Net.IPAddress));
-        // SocketException derives from System.ComponentModel.Win32Exception
-        // (Microsoft.Win32.Primitives) — needed so `catch (SocketException)` binds.
-        AddReferenceByType(refs, typeof(System.ComponentModel.Win32Exception));
-        if (extraReferences is not null) { refs.AddRange(extraReferences); }
-
-        var options = new CSharpCompilationOptions(
-            OutputKind.ConsoleApplication,
-            allowUnsafe: true,
-            optimizationLevel: OptimizationLevel.Debug,
-            // Top-level statements + the inline ref struct + utf8 string literals
-            // exercise a few language features that nullable-warning analysis
-            // can otherwise grumble about. Turn warnings to off — tests assert
-            // on behavior, not warning posture.
-            nullableContextOptions: NullableContextOptions.Disable);
-
-        var comp = CSharpCompilation.Create(
-            assemblyName: "DotCCEmitted_" + Guid.NewGuid().ToString("N"),
-            syntaxTrees: new[] { syntax },
-            references: refs,
-            options: options);
-
-        using var pe = new MemoryStream();
-        var result = comp.Emit(pe);
-        if (!result.Success)
-        {
-            var errs = string.Join('\n',
-                result.Diagnostics
-                    .Where(d => d.Severity == DiagnosticSeverity.Error)
-                    .Select(d => d.ToString()));
-            throw new InvalidOperationException("Roslyn rejected emitted C#:\n" + errs + "\n\n--- source ---\n" + cleaned);
-        }
-        pe.Position = 0;
-
         // Fresh ALC so each fixture run is isolated. NON-collectible on purpose:
         // emitted programs take the address of file-scope statics via
         // `Unsafe.AsPointer(ref staticField)`, which is only sound when the static
@@ -170,7 +111,7 @@ internal static class FixtureRunner
         // contract and removes the relocation, at the cost of not unloading the
         // per-fixture assemblies (they were never explicitly unloaded anyway).
         var alc = loadContext ?? new AssemblyLoadContext($"dotcc-fixture-{Guid.NewGuid():N}", isCollectible: false);
-        var asm = alc.LoadFromStream(pe);
+        var asm = EmittedCSharp.LoadProgram(csharpSource, alc, extraReferences ?? []);
         var entry = asm.EntryPoint
             ?? throw new InvalidOperationException("emitted assembly has no entry point");
 
@@ -210,38 +151,5 @@ internal static class FixtureRunner
             }
         }
         return (captured.ToString(), capturedErr.ToString(), exitCode);
-    }
-
-    /// <summary>
-    /// Append the assembly that defines <paramref name="type"/> to the Roslyn
-    /// reference set, unless a reference with the same file path is already
-    /// present. Used to pull in type-forwarded framework assemblies (e.g.
-    /// System.Diagnostics.Process, referenced by the spliced runtime block for
-    /// system()) that <c>AppDomain.GetAssemblies()</c> doesn't surface.
-    /// </summary>
-    internal static void AddReferenceByType(List<MetadataReference> refs, Type type)
-    {
-        var loc = type.Assembly.Location;
-        if (string.IsNullOrEmpty(loc)) { return; }
-        bool present = refs.Any(r =>
-            r is PortableExecutableReference pe &&
-            string.Equals(pe.FilePath, loc, StringComparison.OrdinalIgnoreCase));
-        if (!present) { refs.Add(MetadataReference.CreateFromFile(loc)); }
-    }
-
-    private static string StripFileBasedHeader(string source)
-    {
-        var sb = new StringBuilder(source.Length);
-        var sawNonDirective = false;
-        foreach (var line in source.Split('\n'))
-        {
-            if (!sawNonDirective && line.StartsWith("#:", StringComparison.Ordinal))
-            {
-                continue;
-            }
-            sawNonDirective = true;
-            sb.Append(line).Append('\n');
-        }
-        return sb.ToString();
     }
 }

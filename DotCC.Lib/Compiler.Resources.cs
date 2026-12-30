@@ -142,6 +142,22 @@ public static partial class Compiler
     /// without the others.</summary>
     private static string RuntimeBlock(RuntimePieces pieces) => _runtimeBlocks[(int)(pieces & RuntimePieces.All)].Value;
 
+    /// <summary>The runtime with <paramref name="pieces"/> as a C# file of its own, for a host that runs many programs: it
+    /// compiles this once, and each program as <see cref="WithoutRuntime"/> leaves it against the result.</summary>
+    internal static string RuntimeSource(RuntimePieces pieces) => SystemUsings + "\n" + RuntimeBlock(pieces);
+
+    /// <summary><paramref name="program"/>, as <see cref="EmitCSharp"/> returns it, without the runtime at its end, and which
+    /// one that is. Null if it carries none: a program linked against a managed library uses the library's.</summary>
+    internal static (string Program, RuntimePieces Runtime)? WithoutRuntime(string program)
+    {
+        for (var pieces = RuntimePieces.None; pieces <= RuntimePieces.All; pieces++)
+        {
+            var runtime = RuntimeBlock(pieces);
+            if (program.EndsWith(runtime, StringComparison.Ordinal)) { return (program[..^runtime.Length], pieces); }
+        }
+        return null;
+    }
+
     private static string LoadRuntimeBlock(RuntimePieces wanted)
     {
         const string prefix = "DotCC.Runtime.";
