@@ -897,7 +897,10 @@ internal sealed partial class ZigLowering
         var lowered = read.Value ?? throw new System.InvalidOperationException("an argument read ahead has neither a value nor a failure");
         if (lowered.Type is null) { throw new IrUnsupportedException("zig `anytype` argument has no statically known type"); }
         // A string literal is a `*const [N:0]u8` in the callee too (std.hash.XxHash32.hash(0, "hello") had read 6, silently, task #87).
-        return ZigTypeOf(lowered).Unqualified;
+        var type = ZigTypeOf(lowered).Unqualified;
+        // A function passed by name is the function itself, as `@TypeOf` of it is: `&f` of the parameter is then a
+        // function pointer, and the instance is not the one that takes `&four` (GH #488).
+        return IsFunctionItself(lowered) && type is CType.Func fn ? fn with { IsFunctionType = true } : type;
     }
 
     /// <summary>Each <c>const</c> whose value is an untyped integer (<c>const n = 5 * 3;</c>): a <c>comptime_int</c> in zig,
@@ -1167,6 +1170,10 @@ internal sealed partial class ZigLowering
             CType.Prim { IsComptimeInt: true } => "comptime_int",   // not `i128`, which is another type
             CType.Prim p => (p.IsInteger ? p.Signed ? "i" : "u" : "f") + p.Bits.ToString(CultureInfo.InvariantCulture),
             CType.VoidType => "void",
+            // Nor is a pointer of the C calling convention one of the managed, though the two types compare equal.
+            CType.Func { IsNativeCallConv: true } native => "cc_" + MangleType(native with { IsNativeCallConv = false }),
+            // `fn () u8` is not `*const fn () u8`, though both are one CType.Func here (GH #488).
+            CType.Func { IsFunctionType: true } body => "body_" + SanitizeIdent(body.Describe()) + MangleErrorSetsIn(body),
             CType.Named n => n.Name,
             CType.Enum e => e.Name,
             // Spelled out, since `?T` and `E!T` sanitize to one name and would share an instantiation.

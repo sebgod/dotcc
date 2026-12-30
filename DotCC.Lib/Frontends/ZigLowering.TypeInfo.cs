@@ -107,7 +107,9 @@ internal sealed partial class ZigLowering
         CType.Array => "array",
         CType.Vector => "vector",
         CType.Enum => "enum",
-        CType.Func => "fn",
+        // A function type is `.fn`; a function pointer, the same CType.Func unmarked, is a `.pointer` to one.
+        CType.Func { IsFunctionType: true } => "fn",
+        CType.Func => "pointer",
         CType.ErrorUnion => "error_union",
         CType.ErrorSetType => "error_set",
         // A named aggregate is a struct unless it was registered as a `union(enum)`; the tuple /
@@ -229,7 +231,7 @@ internal sealed partial class ZigLowering
             };
             value = Tok(attrField.Arg2) switch
             {
-                "const" => new LitBool(attrPointee.IsConst) { Type = CType.Bool },
+                "const" => new LitBool(attrPointee.IsConst || attrInfo.Type.Unqualified is CType.Func) { Type = CType.Bool },
                 "volatile" => new LitBool((attrPointee.Quals & TypeQual.Volatile) != 0) { Type = CType.Bool },
                 var other => throw new IrUnsupportedException(
                     $"zig `@typeInfo({attrInfo.Type.Describe()}).pointer.attrs.{other}` is not modeled (only `const` and `volatile`)"),
@@ -260,7 +262,8 @@ internal sealed partial class ZigLowering
                     CType.Slice s => s.Element,
                     _ => CType.Void,
                 };
-                value = new LitBool(pointee.IsConst) { Type = CType.Bool };
+                // A function pointer is `*const` always.
+                value = new LitBool(pointee.IsConst || info.Type.Unqualified is CType.Func) { Type = CType.Bool };
                 return true;
 
             case ("vector", "len"):
@@ -350,6 +353,7 @@ internal sealed partial class ZigLowering
             CType.Optional o => o.Inner,
             CType.Array a => a.Element,
             CType.Vector v => v.Element,
+            CType.Func target => target with { IsFunctionType = true },
             _ => null,
         };
         if (child is null)
@@ -436,7 +440,7 @@ internal sealed partial class ZigLowering
         if (expr.Content is Zig.Field sz && Tok(sz.Arg2) == "size" && TryEvalTypeInfo(sz.Arg0, out var zInfo)
             && zInfo.Tag == "pointer"
             && (zInfo.Type.Unqualified is CType.Slice ? "slice"
-                : zInfo.PointerSize ?? (zInfo.Type.Unqualified is CType.Pointer { Pointee.Unqualified: CType.Array } ? "one" : null)) is { } sizeClass)
+                : zInfo.PointerSize ?? (zInfo.Type.Unqualified is CType.Func or CType.Pointer { Pointee.Unqualified: CType.Array } ? "one" : null)) is { } sizeClass)
         {
             tag = sizeClass;
             return true;

@@ -743,7 +743,7 @@ internal sealed partial class ZigLowering
             Zig.Ident => lowered is VarRef { Sym: var s } && (s.Kind == SymKind.Param || s.IsGlobal || _annotatedLocals.Contains(s) || _typedLocals.Contains(s)),
             Zig.Field => lowered is Member m && !IsAnonymousStruct(m.Base.Type),
             Zig.Index or Zig.Deref or Zig.Unwrap => lowered is not TupleIndex,
-            Zig.CallArgs => lowered is Call { CalleeSym: not null },
+            Zig.CallArgs => lowered is Call { CalleeSym: not null } or IndirectCall,
             Zig.BuiltinCall b when Tok(b.Arg0) == "@as" => true,
             _ => TypedByOperands(item).Any(Gives),
         };

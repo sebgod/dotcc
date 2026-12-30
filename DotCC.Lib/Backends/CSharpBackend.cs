@@ -840,6 +840,10 @@ internal sealed partial class CSharpBackend
         // faithful lowering of C's "please inline this". Short spelling: the shell's
         // usings include System.Runtime.CompilerServices.
         if (fn.Sym.IsInline) { sb.Append("[MethodImpl(MethodImplOptions.AggressiveInlining)]\n"); }
+        if (fn.IsUnmanagedCdecl)
+        {
+            sb.Append("[System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]\n");
+        }
         // `unsafe` only where the function needs it (NeedsUnsafe): a function over plain values is safe C#.
         sb.Append(NeedsUnsafe(fn) ? "static unsafe " : "static ").Append($"{Cs(retTy)} {fn.Sym.TargetName}({ps})\n");
         _callStorage = new StringBuilder();
@@ -2993,7 +2997,12 @@ internal sealed partial class CSharpBackend
                 ? ($"&{v.Sym.TargetName}", PUnary)
                 : QualifiedRead(v, GlobalName(v.Sym), PPrimary);
             case IndirectCall ic:
-                return ($"{Sub(ic.Callee, PPostfix)}({IndirectCallArgs(ic)})", PPostfix);
+                // A function named as the callee (`(&S.f)()`) is an untyped method group until a cast gives it a type,
+                // and the call binds tighter than the cast, so the two are parenthesized together.
+                var calleeText = IsFunctionDesignator(ic.Callee)
+                    ? $"({CmpOperand(ic.Callee, PPostfix)})"
+                    : Sub(ic.Callee, PPostfix);
+                return ($"{calleeText}({IndirectCallArgs(ic)})", PPostfix);
             case Paren p: return Render(p.Inner); // explicit C parens are redundant; precedence re-adds as needed
             case Cast c: return RenderCast(c);
             case BitCast bc:
@@ -3256,6 +3265,10 @@ internal sealed partial class CSharpBackend
                             ? UnreachableThrow(a.Value)
                             : sw.Type.Unqualified is CType.Optional or CType.ErrorSetType
                             ? TypedArm(a.Value, sw.Type, sw.Arms.Select(arm => arm.Value))
+                            // As in the ternary's arms: a switch of bare functions has no C# type where nothing gives it
+                            // one, a callee for instance.
+                            : IsFnPtrType(sw.Type) && IsFunctionDesignator(a.Value)
+                            ? CmpOperand(a.Value, PAssign)
                             : Coerced(a.Value, sw.Type);
                         return a.Labels is null
                             ? $"_ => {val}"
@@ -3734,7 +3747,8 @@ internal sealed partial class CSharpBackend
     /// (<see cref="VarRef"/> of a function, possibly parenthesised) renders as the
     /// method-group address <c>&amp;fn</c>, which C# leaves untyped until a target
     /// type is supplied — a comparison has none, so cast it to its own function-
-    /// pointer type. Every other operand passes through unchanged.</summary>
+    /// pointer type. Every other operand passes through unchanged. A function called as it is named has no
+    /// target type either, so a callee renders the same way.</summary>
     private string CmpOperand(CExpr e, int p)
         => IsFunctionDesignator(e) ? $"({Cs(e.Type)})({Sub(e, PUnary)})" : Sub(e, p);
 
@@ -4867,7 +4881,7 @@ internal sealed partial class CSharpBackend
                 continue;
             }
             var text = type.IsPointerLowered
-                ? $"(nint)({Coerced(e, type)})"   // a pointer-like element rides as nint (CS0306)
+                ? NintValue(Coerced(e, type), e)   // a pointer-like element rides as nint (CS0306)
                 : Coerced(e, type);
             // The cast gives C# the element's type to infer: a bare `5` would make it an int.
             if (before.Count > 0) { text = $"({_target.TypeArgument(type)})({text})"; }

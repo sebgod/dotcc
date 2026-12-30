@@ -59,7 +59,7 @@ internal sealed partial class ZigLowering
         if (from.IsConst && !to.IsConst && !(holdsNothing && to.Unqualified is CType.VoidType)) { return false; }
         return (from.Unqualified, to.Unqualified) switch
         {
-            (var pointee, CType.VoidType) => pointee is not (CType.Pointer or CType.Slice),
+            (var pointee, CType.VoidType) => pointee is not (CType.Pointer or CType.Slice or CType.Func),
             (CType.Array a, CType.Array b) => a.Count == b.Count && ElementsCoerce(ElementOf(from, a), ElementOf(to, b)) && KeepsSentinel(a.Sentinel, b.Sentinel),
             (CType.Array a, _) => ElementsCoerce(ElementOf(from, a), to),
             (_, CType.Array { Count: 1 } b) => ElementsCoerce(from, ElementOf(to, b)),

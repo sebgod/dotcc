@@ -855,7 +855,12 @@ public readonly record struct ParamInfo(CType Type, string Name)
 }
 
 /// <summary>A function definition: signature symbol + parameter symbols + body.</summary>
-public sealed record FuncDef(Symbol Sym, IReadOnlyList<Symbol> Params, Block Body, bool Variadic);
+public sealed record FuncDef(Symbol Sym, IReadOnlyList<Symbol> Params, Block Body, bool Variadic)
+{
+    /// <summary>Whether native code may call it: C# <c>[UnmanagedCallersOnly]</c> with the C calling convention, which
+    /// no managed call reaches by name.</summary>
+    public bool IsUnmanagedCdecl { get; init; }
+}
 
 /// <summary>A file-scope variable.</summary>
 public sealed record GlobalVar(Symbol Sym, CExpr? Init)

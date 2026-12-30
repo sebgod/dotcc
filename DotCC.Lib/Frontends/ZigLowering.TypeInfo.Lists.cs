@@ -490,6 +490,17 @@ internal sealed partial class ZigLowering
         {
             return ResolveEnumLit(fieldName, receiverEnum);
         }
+        // `@field(S, "f")` with `S` a container: its declaration of that name, as `S.f` is.
+        if (!(bargs[0].Content is Zig.Ident based && _symbols.Resolve(Tok(based.Arg0)) is not null)
+            && MemberBaseType(bargs[0]) is { } namespaceType && ContainerTypeName(namespaceType) is { } namespaceName)
+        {
+            if (TryLowerContainerConstAnywhere(namespaceName, fieldName) is { } constant) { return constant; }
+            if (TryLowerContainerVarAnywhere(namespaceName, fieldName) is { } variable) { return variable; }
+            if (EnsureMethodDeclared(namespaceName, fieldName) is { Kind: SymKind.Func } function && !_genericFns.ContainsKey(function))
+            {
+                return FunctionValue(function);
+            }
+        }
         var receiver = LowerExpr(bargs[0]);
         // A TUPLE's fields are named by position (`"0"`, `"1"`: what `field_names` lists for `.{ a, b }`), so
         // `@field(args, field_names[i])` in std.Io.Writer.print is its i-th element.
@@ -499,11 +510,8 @@ internal sealed partial class ZigLowering
         {
             return ElementOfTuple(receiver, tuple, position);
         }
-        var isPtr = receiver.Type.Unqualified is CType.Pointer;
-        var fieldType = _ir.StructFieldType(receiver.Type, fieldName)
-            ?? throw new IrUnsupportedException(
-                $"zig `@field`: {receiver.Type.Describe()} has no field '{fieldName}'");
-        return new Member(receiver, fieldName, isPtr) { Type = fieldType, IsLValue = true };
+        // Any other is the field `receiver.name` is: a struct's, or a union's variant.
+        return LowerFieldOfValue(receiver, bargs[0], fieldName);
     }
 
     /// <summary>Resolve a comptime index into a member list, bounds-checked. The index must be

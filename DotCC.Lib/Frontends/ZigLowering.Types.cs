@@ -537,8 +537,37 @@ internal sealed partial class ZigLowering
         var lowered = LowerExpr(arg);
         if (lowered.Type is null) { throw new IrUnsupportedException("zig `@TypeOf`: the operand has no statically known type"); }
         // A file-level `const a = "abc".*;` named before its global is declared (by a field's type) is its recorded literal.
-        return _stringArrayConstants.Contains(lowered) && StringArrayType(lowered) is { } text ? text : ValueTypeOf(ZigTypeOf(lowered));
+        if (_stringArrayConstants.Contains(lowered) && StringArrayType(lowered) is { } text) { return text; }
+        var type = ValueTypeOf(ZigTypeOf(lowered));
+        // `@TypeOf(f)` of a function is the function's type, which a pointer collapses into, as `fn () u8` does.
+        return IsFunctionItself(lowered) && type is CType.Func fn ? fn with { IsFunctionType = true } : type;
     }
+
+    /// <summary>Whether <paramref name="operand"/> is a function itself (its name, also in parentheses or through a
+    /// container or module, or a value of a function type), rather than a place or value holding a function pointer.</summary>
+    private static bool IsFunctionItself(CExpr operand)
+        => Unparen(operand) switch
+        {
+            VarRef { Sym.Kind: SymKind.Func } => true,
+            // A `switch` or an `if` that gives a function on every way is one too (`const f = switch (n) { 1 => a, else => b };`).
+            SwitchExpr choice => IsFunctionOnEveryWay(choice.Arms.Select(arm => arm.Value)),
+            CondExpr choice => IsFunctionOnEveryWay([choice.Then, choice.Else]),
+            _ => operand.Type.Unqualified is CType.Func { IsFunctionType: true },
+        };
+
+    /// <summary>Whether every way of a <c>switch</c> or an <c>if</c> that gives a value gives a function itself
+    /// (<see cref="IsFunctionItself"/>). A way that is <c>unreachable</c> gives none, so it does not count.</summary>
+    private static bool IsFunctionOnEveryWay(IEnumerable<CExpr> ways)
+    {
+        var giving = ways.Where(way => !IsUnreachableCallExpr(way)).ToList();
+        return giving.Count > 0 && giving.All(IsFunctionItself);
+    }
+
+    /// <summary>The type of a <c>const</c> declared without one, whose initializer is <paramref name="init"/>: a const
+    /// naming a function (<c>const h = f;</c>) holds the function itself, so <c>&amp;h</c> is the function pointer and not
+    /// a pointer to <c>h</c> (GH #488). Any other type is returned as it is.</summary>
+    private static CType AsFunctionAlias(CType type, CExpr init)
+        => type is CType.Func function && IsFunctionItself(init) ? function with { IsFunctionType = true } : type;
 
     /// <summary>Walk an <c>error{ A, B, … }</c> member list (the right-recursive <c>ErrSetList</c>)
     /// into its member names, mirroring the grammar's one / trailing-comma / cons shapes.</summary>
@@ -742,17 +771,17 @@ internal sealed partial class ZigLowering
         Zig.TyTuple t => LowerTupleType(t.Arg2),
         // Function-pointer TYPE `fn (Params) RetType` (Milestone W, part 1a) → a bare CType.Func
         // (the C# backend renders it as a managed `delegate*<P…, Ret>`, the same shape the Zig
-        // allocator vtable uses). `*const fn (…) R` / `?*const fn (…) R` reach here as the pointee
-        // and are collapsed to the bare Func by PointerTo / LowerOptional. Params are named
+        // allocator vtable uses). The type written here is the FUNCTION, marked IsFunctionType: PointerTo
+        // collapses `*const fn (…) R` to the bare Func, the function pointer, and clears the mark. Params are named
         // (`IDENT : Type`); their names are irrelevant to the type, only the types matter.
         // An optional `callconv(Expr)` sits between `)` and the return type (nullable CallConv), so
         // the return type is one slot further right than the pre-CallConv layout. `callconv(.c)` /
         // `(.C)` honors the C ABI via IsNativeCallConv (→ `delegate* unmanaged[Cdecl]`); every other
         // convention (and the absent/epsilon case) stays managed. See IsCCallConv.
-        Zig.TyFn { Arg5: null } f => new CType.Func(LowerType(f.Arg6), LowerFnTypeParams(f.Arg2), Variadic: false) { IsNativeCallConv = IsCCallConv(f.Arg4) },
+        Zig.TyFn { Arg5: null } f => new CType.Func(LowerType(f.Arg6), LowerFnTypeParams(f.Arg2), Variadic: false) { IsNativeCallConv = IsCCallConv(f.Arg4), IsFunctionType = true },
         // `!T`-returning fn-pointer types: the return is an error union `!T` (like a FnDef with `!`). The
         // Func's Return carries the CType.ErrorUnion, so a bound fn-ptr's result is an ErrUnion<T>.
-        Zig.TyFn f          => new CType.Func(new CType.ErrorUnion(LowerType(f.Arg6)), LowerFnTypeParams(f.Arg2), Variadic: false) { IsNativeCallConv = IsCCallConv(f.Arg4) },   // `!T`
+        Zig.TyFn f          => new CType.Func(new CType.ErrorUnion(LowerType(f.Arg6)), LowerFnTypeParams(f.Arg2), Variadic: false) { IsNativeCallConv = IsCCallConv(f.Arg4), IsFunctionType = true },   // `!T`
         // `@This()` — Zig's reflective self-type → the container currently being lowered, so
         // `self: @This()` / `self: *@This()` name the receiver without repeating the type name.
         // The `const Self = @This();` alias form (the common Zig idiom) is also supported — it
@@ -1375,13 +1404,16 @@ internal sealed partial class ZigLowering
     /// such an optional against null.</summary>
     private static bool IsNullablePointer(CType type) => type.Unqualified is CType.Pointer or CType.Func;
 
-    /// <summary>Form a pointer to <paramref name="pointee"/>, collapsing a pointer-to-FUNCTION to
-    /// the bare <see cref="CType.Func"/> (Milestone W, part 1a). In dotcc's IR a function pointer
-    /// is a bare <c>Func</c> rendered as a <c>delegate*&lt;…&gt;</c> (the C-frontend convention), so
-    /// <c>*const fn (…) R</c> / <c>*fn (…) R</c> lower to the same <c>Func</c> as a bare <c>fn</c>
-    /// type — keeping every downstream call / coercion / sizeof path identical to C's.</summary>
+    /// <summary>Form a pointer to <paramref name="pointee"/>. A pointer to a FUNCTION is the bare
+    /// <see cref="CType.Func"/> (Milestone W, part 1a): in dotcc's IR a function pointer is a <c>Func</c> rendered as a
+    /// <c>delegate*&lt;…&gt;</c>, as in C. So <c>*const fn (…) R</c> loses its <c>const</c>, which says the function
+    /// cannot be written and nothing about the place holding the pointer. A <c>Func</c> not marked
+    /// <see cref="CType.Func.IsFunctionType"/> is such a pointer already, so <c>*F</c> of it is a pointer of its own
+    /// (GH #488).</summary>
     private static CType PointerTo(CType pointee) =>
-        pointee.Unqualified is CType.Func ? pointee : new CType.Pointer(pointee);
+        pointee.Unqualified is CType.Func { IsFunctionType: true } function
+            ? function with { IsFunctionType = false }
+            : new CType.Pointer(pointee);
 
     /// <summary>Lower a single-item pointer's pointee, or <c>void</c> (an OPAQUE pointer) when the pointee
     /// is a lazy module's container whose registration failed (road-to-zig-std G3). A pointer needs no
