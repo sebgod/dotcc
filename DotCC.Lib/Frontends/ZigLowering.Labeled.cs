@@ -66,11 +66,10 @@ internal sealed partial class ZigLowering
 
     /// <summary>A value that takes statements to yield (<see cref="IsStatementValue"/>, or an <c>if</c> or a <c>switch</c> with
     /// such an arm) in a sub-expression (std.hash.XxHash3.final's `acc.digest(len, last_block: { … })`, a call argument, task
-    /// #178): the statements run in the statement's hoist, before the expression, and fill a result temp the position reads.
-    /// Refused past an earlier side-effecting operand of the same statement, whose order it would change.</summary>
+    /// #178): the statements run in the statement's hoist, before the expression, and fill a result temp the position
+    /// reads.</summary>
     private CExpr HoistChoice(Item item, CType? sink)
     {
-        var savedImpure = _hoistImpureSeen;
         Symbol? result = null;
         CStmt Take(Symbol temp)
         {
@@ -78,7 +77,6 @@ internal sealed partial class ZigLowering
             return new Seq(new List<CStmt>());
         }
         var filled = IsLabeledValue(item) ? LowerLabeledValue(item, sink, Take) : LowerValueControlFlowStmt(item, sink, Take);
-        _hoistImpureSeen = savedImpure;   // what is inside runs in the buffer, in order
         var buf = RequireHoistable("value if/switch/block/loop in a sub-expression");
         if (result is not { } temp) { throw new IrUnsupportedException("internal: a value of statements produced no result temp"); }
         buf.Add(filled);

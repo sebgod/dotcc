@@ -198,9 +198,7 @@ internal sealed partial class ZigLowering
             EnterComptimeProng(prong, payload);
             try
             {
-                CExpr lowered;
-                using (EnterThrowawayHoist()) { lowered = LowerExpr(value); }
-                if (_ir.ConstEval(lowered) is not { } folded) { return false; }
+                if (LoweredAlone(value) is not { } lowered || _ir.ConstEval(lowered) is not { } folded) { return false; }
                 hasValue = true;
                 v = folded;
                 if (lowered.Type?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false, Name: not "_Bool" } t) { inner = t; }
@@ -236,9 +234,7 @@ internal sealed partial class ZigLowering
                     _ => throw new System.InvalidOperationException(),
                 };
                 if (!LooksLikeFnAliasArms(prongsItem)) { return null; }
-                CExpr subject;
-                using (EnterThrowawayHoist()) { subject = LowerExpr(subjectItem); }
-                if (_ir.ConstEval(subject) is not { } v) { return null; }
+                if (LoweredAlone(subjectItem) is not { } subject || _ir.ConstEval(subject) is not { } v) { return null; }
                 Item? elseArm = null;
                 foreach (var prong in Flatten(prongsItem))
                 {
@@ -258,9 +254,7 @@ internal sealed partial class ZigLowering
             {
                 // std/sort/block.zig: `if (builtin.mode == .Debug) struct { … }.lessThan else lessThanFn`.
                 if (TryFoldComptimeCondition(e.Arg2) is { } taken) { return TryResolveFnAlias(taken ? e.Arg5 : e.Arg8); }
-                CExpr cond;
-                using (EnterThrowawayHoist()) { cond = LowerExpr(e.Arg2); }
-                return _ir.ConstEval(cond) is { } c ? TryResolveFnAlias(c != 0 ? e.Arg5 : e.Arg8) : null;
+                return LoweredAlone(e.Arg2) is { } cond && _ir.ConstEval(cond) is { } c ? TryResolveFnAlias(c != 0 ? e.Arg5 : e.Arg8) : null;
             }
             // An arm naming a comptime FUNCTION parameter (`else lessThanFn`), or a closure-idiom method.
             case Zig.Ident fid when _fnAliases.TryGetValue(Tok(fid.Arg0), out var passed):
@@ -299,8 +293,10 @@ internal sealed partial class ZigLowering
     {
         var before = _symbols.Resolve(Tok(nameTok));
         var decl = Hoisted(() => DeclOfInner(nameTok, typeItem, initExpr, isConst));
+        if (_symbols.Resolve(Tok(nameTok)) is not { } declared || ReferenceEquals(declared, before)) { return decl; }
+        if (!isConst) { _variables[declared] = LoopDepth; }
         // A `const` local is immutable: a later store to it is zig's "cannot assign to constant" (task #95).
-        if (isConst && _symbols.Resolve(Tok(nameTok)) is { } declared && !ReferenceEquals(declared, before))
+        else
         {
             _zigConstBindings.Add(declared);
             if ((ConstLocalValue(decl, declared) ?? _arrayCopySources.GetValueOrDefault(declared)) is { } value) { _constLocalValues[declared] = value; }
@@ -617,7 +613,12 @@ internal sealed partial class ZigLowering
         // Binders in source order: the leading one (Arg0) + the rest (the Arg2 list).
         var binders = new List<Item> { d.Arg0 };
         binders.AddRange(Flatten(d.Arg2));
-        var stmts = new List<CStmt>();
+        // zig takes every place that is stored to before it evaluates anything. Then each element goes into its own before the
+        // next one is evaluated.
+        var stmts = new HoistBuffer();
+        using var hoist = EnterHoist(stmts);
+        var places = binders.Select(DestructPlace).ToList();
+        SettleBeforeLater("destructuring", places);
 
         // RhsExpr is transparent, so d.Arg4.Content is the underlying literal/expr directly.
         if (IsPositionalTupleLiteral(d.Arg4, out var elemItems))
@@ -631,20 +632,15 @@ internal sealed partial class ZigLowering
             // binder passes its type as the element's sink). No temp — preserves Zig's aliasing.
             for (int i = 0; i < binders.Count; i++)
             {
-                stmts.Add(LowerDestructBinder(binders[i], elemItems[i], snapshotRead: null));
+                Bind(i, elemItems[i], null);
             }
-            return new Seq(stmts);
+            return new Seq([.. stmts]);
         }
 
         // `const scheme, const rest = std.mem.cutScalar(u8, text, ':') orelse return error.InvalidFormat;` (std.Uri.parse,
         // task #192): the RHS is a statement point, so a statement-lowering form (an `orelse` / `catch` with a control-flow
         // fallback) hoists ahead of the temp, as it does for a single binder.
-        CExpr rhs;
-        using (EnterFreshHoist())
-        {
-            rhs = LowerExpr(d.Arg4);
-            if (_hoist is { Count: > 0 } hoisted) { stmts.AddRange(hoisted); }
-        }
+        var rhs = LowerExpr(d.Arg4);
         if (rhs.Type.Unqualified is not CType.Tuple tup)
         {
             throw new IrUnsupportedException(
@@ -661,16 +657,44 @@ internal sealed partial class ZigLowering
         var tmpRef = new VarRef(tmp) { Type = tup, IsLValue = true };
         for (int i = 0; i < binders.Count; i++)
         {
-            stmts.Add(LowerDestructBinder(binders[i], elemItem: null, snapshotRead: ElementOfTuple(tmpRef, tup, i)));
+            Bind(i, null, ElementOfTuple(tmpRef, tup, i));
         }
-        return new Seq(stmts);
+        return new Seq([.. stmts]);
+
+        void Bind(int i, Item? element, CExpr? read)
+        {
+            var stmt = LowerDestructBinder(binders[i], places[i], element, read);
+            if (stmt is ExprStmt store) { store.Expr = InOrder(store.Expr); }
+            stmts.Add(stmt);
+        }
+    }
+
+    /// <summary>Each of <paramref name="places"/> is stored to by a statement of its own, behind which the next one is stored to. So
+    /// what leads to it is held in temps where it matters that it is evaluated ahead of a later place.</summary>
+    private void SettleBeforeLater(string what, List<CExpr?> places)
+    {
+        for (var i = 0; i < places.Count; i++)
+        {
+            foreach (var later in places.Skip(i + 1))
+            {
+                if (places[i] is { } place && later is not null && OrderShows(place, later)) { places[i] = Renameable(what, place, later); }
+            }
+        }
+    }
+
+    /// <summary>The place that a destructure binder stores to, or null when it declares a local or is <c>_</c>.</summary>
+    private CExpr? DestructPlace(Item binder)
+    {
+        if (binder.Content is not Zig.DestructBindLValue { Arg0: var lvalue } || lvalue.Content is Zig.Ident id && Tok(id.Arg0) == "_") { return null; }
+        RejectConstStore(lvalue);
+        return LowerExpr(lvalue);
     }
     /// <summary>Emit one destructure binder's statement (Milestone G + S). A fresh <c>const</c>/<c>var</c>
-    /// binder (optionally typed <c>: T</c>) declares a local; an existing-lvalue binder assigns through
-    /// it; <c>_</c> discards. The source value is either the tuple-literal element <paramref name="elemItem"/>
+    /// binder (optionally typed <c>: T</c>) declares a local; an existing-lvalue binder assigns to
+    /// <paramref name="place"/>; <c>_</c> discards. The source value is either the tuple-literal element <paramref name="elemItem"/>
     /// (lowered at the binder's declared/lvalue type as its sink) or the snapshot read
     /// <paramref name="snapshotRead"/> (coerced to the binder's type). Exactly one of the two is non-null.</summary>
-    private CStmt LowerDestructBinder(Item binder, Item? elemItem, CExpr? snapshotRead)
+    private CStmt LowerDestructBinder(Item binder, CExpr? place, Item? elemItem, CExpr? snapshotRead)
     {
         switch (binder.Content)
         {
@@ -678,7 +702,7 @@ internal sealed partial class ZigLowering
             case Zig.DestructBindVar v:        return DeclareDestructLocal(Tok(v.Arg1), null, elemItem, snapshotRead, isConst: false);
             case Zig.DestructBindConstTyped c: return DeclareDestructLocal(Tok(c.Arg1), LowerType(c.Arg3), elemItem, snapshotRead, isConst: true);
             case Zig.DestructBindVarTyped v:   return DeclareDestructLocal(Tok(v.Arg1), LowerType(v.Arg3), elemItem, snapshotRead, isConst: false);
-            case Zig.DestructBindLValue lv:    return AssignDestructTarget(lv.Arg0, elemItem, snapshotRead);
+            case Zig.DestructBindLValue:       return AssignDestructTarget(place, elemItem, snapshotRead);
             default:
                 throw new IrUnsupportedException(
                     "zig destructure binder: " + (binder.Content?.GetType().Name ?? "null"));
@@ -695,6 +719,7 @@ internal sealed partial class ZigLowering
         var symType = declType ?? value.Type;
         var sym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = symType });
         _runtimeNames[sym] = !isConst || IsRuntimeValue(value);
+        if (!isConst) { _variables[sym] = LoopDepth; }
         if (isConst && declType is null && elemItem is not null && IsUntypedItem(elemItem)) { _comptimeIntConsts.Add(sym); }
         // The snapshot is this statement's own, so its array can be the local's. The array that a literal names is another's.
         if (elemItem is not null && symType.Unqualified is CType.Array { Count: not null } array && IsArrayLvalue(value) && !IsStringLiteralValue(value))
@@ -703,24 +728,17 @@ internal sealed partial class ZigLowering
         }
         return ResultTempDecl(sym, symType, value);
     }
-    /// <summary>Assign a destructure element to an existing lvalue (or discard it for <c>_</c>). The
-    /// lvalue is the sink for a literal element; a snapshot read is coerced to the lvalue type. A
+    /// <summary>Assign a destructure element to the existing lvalue <paramref name="target"/> (or discard it for <c>_</c>, when that
+    /// is null). The lvalue is the sink for a literal element; a snapshot read is coerced to the lvalue type. A
     /// <c>_</c> binder just evaluates the element for its side effects (a value-context discard).</summary>
-    private CStmt AssignDestructTarget(Item lvalueItem, Item? elemItem, CExpr? snapshotRead)
+    private CStmt AssignDestructTarget(CExpr? target, Item? elemItem, CExpr? snapshotRead)
     {
-        if (lvalueItem.Content is Zig.Ident id && Tok(id.Arg0) == "_")
+        if (target is null)
         {
             // `_` — evaluate the element/read; ExprStmt renders a `_ = …` discard when it isn't a call.
             return new ExprStmt(elemItem is not null ? LowerExpr(elemItem) : snapshotRead!);
         }
-        RejectConstStore(lvalueItem);
-        var target = LowerExpr(lvalueItem);
-        CExpr value = elemItem is not null
-            ? LowerExprSink(elemItem, target.Type)
-            : CoerceRead(snapshotRead!, target.Type);
-        // As in any other store, an array's elements go into the one that is there.
-        return target.Type.Unqualified is CType.Array { Count: not null } array && StringArrayType(target) is null
-            ? new ExprStmt(ArrayElementCopy(target, value, array)) : StoreStatement(target, value);
+        return StoreAt(target, elemItem is null ? CoerceRead(snapshotRead!, target.Type) : LowerExprSink(elemItem, target.Type));
     }
     /// <summary>Coerce a snapshot read (a <c>__tupN.ItemK</c> CExpr) to a binder's declared/lvalue
     /// type, inserting a <see cref="Cast"/> only when the types differ (a no-op when they match, or are both zig's

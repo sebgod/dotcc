@@ -328,7 +328,7 @@ internal sealed partial class ZigLowering
     /// vector with that lane replaced is assigned back, <c>v = ZigVec.With(v, i, x)</c>. zig requires a store's index to
     /// be comptime-known ("vector index not comptime known"; a READ may take a runtime one), and so does dotcc. Null
     /// when the target is not a vector lane.</summary>
-    private CExpr? TryVectorLaneStore(Item targetItem, BinOp? op, Item valueItem)
+    private CExpr? TryVectorLaneStore(Item targetItem, BinOp? op, Item valueItem, bool saturates = false)
     {
         if (targetItem.Content is not Zig.Index ix) { return null; }
         CExpr probe;
@@ -343,16 +343,21 @@ internal sealed partial class ZigLowering
         {
             throw new IrUnsupportedException("zig vector lane store: the vector must be a variable, a field, an element (`vecs[i][j]`, std.crypto.blake3's transposeNxN) or a dereference");
         }
+        vec = Renameable("vector lane store", vec);
         var idx = LowerUsizeOperand(ix.Arg2);
         if (_ir.ConstEval(idx) is null)
         {
             throw new CompileException("zig: vector index not comptime known (a store to a vector lane needs a comptime-known index)");
         }
         var value = LowerExprSink(valueItem, vector.Element);
+        // Only the one lane is stored to, so the others are what the value leaves them.
+        CExpr? none = null;
+        var others = ReadAfter(vec, ref value, ref none);
         if (op is { } binOp)
         {
             // `v[i] +%= x`: the lane's new value, narrowed back to the lane type (C# widens a narrow operand to int).
-            var combined = new Binary(binOp, VectorLane(vec, idx, vector), value) { Type = vector.Element };
+            var lane = VectorLane(vec, idx, vector);
+            CExpr combined = saturates ? Saturated(binOp, lane, value, vector.Element) : new Binary(binOp, lane, value) { Type = vector.Element };
             value = new Cast(vector.Element, combined) { Type = vector.Element };
         }
         // `v[3] = 0x00ff;` (task #188): a literal renders as a bare `255`, which C# types `int`, and `ZigVec.With<T>` then
@@ -361,7 +366,7 @@ internal sealed partial class ZigLowering
         {
             value = new Cast(vector.Element, value) { Type = vector.Element };
         }
-        var with = new Call("ZigVec.With", new List<CExpr> { vec, idx, value }) { Type = vector };
+        var with = new Call("ZigVec.With", new List<CExpr> { others, idx, value }) { Type = vector };
         return new Assign(null, vec, with) { Type = vector };
     }
 

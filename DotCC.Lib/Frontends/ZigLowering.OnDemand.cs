@@ -129,8 +129,7 @@ internal sealed partial class ZigLowering
         private readonly bool _currentFnHasErrdefer;
         private readonly string? _currentContainer;
         private readonly string? _currentConstContainer;
-        private readonly List<CStmt>? _hoist;
-        private readonly bool _hoistImpureSeen;
+        private readonly HoistBuffer? _hoist;
         private readonly Item? _loopBeingWrapped;
         private readonly int _comptimeBoolCallDepth;
         private readonly int _inlineUnrollDepth;
@@ -158,7 +157,6 @@ internal sealed partial class ZigLowering
             _currentContainer = o._currentContainer;
             _currentConstContainer = o._currentConstContainer;
             _hoist = o._hoist;
-            _hoistImpureSeen = o._hoistImpureSeen;
             _loopBeingWrapped = o._loopBeingWrapped;
             _comptimeBoolCallDepth = o._comptimeBoolCallDepth;
             _inlineUnrollDepth = o._inlineUnrollDepth;
@@ -176,7 +174,6 @@ internal sealed partial class ZigLowering
             o._currentContainer = null;
             o._currentConstContainer = null;
             o._hoist = null;
-            o._hoistImpureSeen = false;
             o._loopBeingWrapped = null;
             o._comptimeBoolCallDepth = 0;
             o._inlineUnrollDepth = 0;
@@ -201,7 +198,6 @@ internal sealed partial class ZigLowering
             o._currentContainer = _currentContainer;
             o._currentConstContainer = _currentConstContainer;
             o._hoist = _hoist;
-            o._hoistImpureSeen = _hoistImpureSeen;
             o._loopBeingWrapped = _loopBeingWrapped;
             o._comptimeBoolCallDepth = _comptimeBoolCallDepth;
             o._inlineUnrollDepth = _inlineUnrollDepth;

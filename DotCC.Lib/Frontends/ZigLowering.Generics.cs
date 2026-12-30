@@ -161,7 +161,7 @@ internal sealed partial class ZigLowering
         IReadOnlyList<(string name, ZigLowering owner, Symbol fn)>? FnSeeds = null);
 
     /// <summary>Generic (comptime-param) function symbols → their retained template. Populated in
-    /// pass 1 (<see cref="DeclareFn"/>), consulted at every call site (<c>LowerCallInner</c>) so a
+    /// pass 1 (<see cref="DeclareFn"/>), consulted at every call site (<see cref="LowerCallItems"/>) so a
     /// call to a generic routes to <see cref="InstantiateGeneric"/> instead of a direct
     /// <see cref="BuildCall"/>.</summary>
     private readonly Dictionary<Symbol, GenericFnInfo> _genericFns = new();

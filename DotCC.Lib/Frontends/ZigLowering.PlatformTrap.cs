@@ -47,12 +47,12 @@ internal sealed partial class ZigLowering
 
     /// <summary>The per-body lowering state a body pushes and pops as it lowers, taken before it starts, so a body
     /// abandoned part-way (<see cref="WithdrawnParamTrap"/>) leaves nothing behind for the next one.</summary>
-    private readonly record struct BodyState(int ScopeDepth, List<CStmt>? Hoist, bool HoistImpureSeen, Item? LoopBeingWrapped,
+    private readonly record struct BodyState(int ScopeDepth, HoistBuffer? Hoist, Item? LoopBeingWrapped,
         int ComptimeBoolCallDepth, int InlineUnrollDepth, int ComptimeDepth, int LabeledBlocks, int LabeledLoops,
         int LoopBreakTargets, int LoopValues);
 
     /// <summary>Snapshot the per-body state (see <see cref="BodyState"/>).</summary>
-    private BodyState CaptureBodyState() => new(_symbols.Depth, _hoist, _hoistImpureSeen, _loopBeingWrapped,
+    private BodyState CaptureBodyState() => new(_symbols.Depth, _hoist, _loopBeingWrapped,
         _comptimeBoolCallDepth, _inlineUnrollDepth, _comptimeDepth, _labeledBlocks.Count, _labeledLoops.Count,
         _loopBreakTargets.Count, _loopValues.Count);
 
@@ -61,7 +61,6 @@ internal sealed partial class ZigLowering
     {
         _symbols.TruncateScopes(s.ScopeDepth);
         _hoist = s.Hoist;
-        _hoistImpureSeen = s.HoistImpureSeen;
         _loopBeingWrapped = s.LoopBeingWrapped;
         _comptimeBoolCallDepth = s.ComptimeBoolCallDepth;
         _inlineUnrollDepth = s.InlineUnrollDepth;

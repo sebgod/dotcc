@@ -79,7 +79,7 @@ public sealed class ZigTupleArrayTests
     /// <summary>What a call gives is no place, so its tuple is kept in one for as long as the array is read.</summary>
     [Fact]
     public void An_array_of_a_returned_tuple_is_read_from_an_object()
-        => EmitZig("a[0] = make(k)[0][1];").ShouldMatch(@"System\.ValueTuple<ZigArr_byte_2, byte> (__cl\d+) = make\(k\); .*\(\(byte\*\)&\1\.Item1\)\[1\]");
+        => EmitZig("a[0] = make(k)[0][1];").ShouldMatch(@"System\.ValueTuple<ZigArr_byte_2, byte> (\w+) = make\(k\); .*\(\(byte\*\)&\1\.Item1\)\[1\]");
 
     /// <summary>Reading the array is taking a copy of it, unless nothing stores to it while it is used.</summary>
     [Theory]
@@ -125,13 +125,14 @@ public sealed class ZigTupleArrayTests
     public void An_array_of_a_constant_tuple_is_not_stored_to()
         => Should.Throw<CompileException>(() => EmitZig("const c: T = .{ .{ 1, 2 }, 3 }; c[0][1] = 5;")).Message.ShouldContain("cannot assign to constant");
 
-    /// <summary>The rows of a two-dimensional array may be arrays in a tuple; one that a call returns would be called once per
-    /// element.</summary>
+    /// <summary>The rows of a two-dimensional array may be arrays in a tuple, also in one that a call returns, which is made
+    /// once.</summary>
     [Fact]
     public void An_array_in_a_tuple_is_a_row()
     {
         EmitZig("const m: [2][2]u8 = .{ t[0], .{ 3, 4 } }; a[0] = m[0][1];").ShouldContain("stackalloc byte[]{ ((byte*)&t.Item1)[0], ((byte*)&t.Item1)[1], 3, 4 };");
         EmitZig("const r = .{ a, [2]u8{ 3, 4 } }; const m: [2][2]u8 = r; a[0] = m[0][1];").ShouldContain("stackalloc byte[]{ ((byte*)&r.Item1)[0], ((byte*)&r.Item1)[1], ((byte*)&r.Item2)[0], ((byte*)&r.Item2)[1] };");
-        Should.Throw<IrUnsupportedException>(() => EmitZig("const m: [2][2]u8 = .{ make(k)[0], .{ 3, 4 } }; a[0] = m[0][1];")).Message.ShouldContain("a row must be a literal");
+        EmitZig("const m: [2][2]u8 = .{ make(k)[0], .{ 3, 4 } }; a[0] = m[0][1];")
+            .ShouldMatch(@"System\.ValueTuple<\w+, byte> (\w+) = make\(k\); .*?stackalloc byte\[\]\{ \(\(byte\*\)&\1\.Item1\)\[0\], \(\(byte\*\)&\1\.Item1\)\[1\], 3, 4 \};");
     }
 }

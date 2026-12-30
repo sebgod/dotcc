@@ -191,10 +191,15 @@ internal sealed partial class ZigLowering
 
         // The `else` value supplies the result on NORMAL completion. A `break v` jumped to `endLabel`,
         // skipping this. A `break` may have fixed the type that a literal here takes.
-        var elseVal = LowerSupplier(target, elseItem);
         // An `else unreachable` supplies no type: the `break`s do.
-        var elseStmt = Supply(target, elseItem, elseVal);
-        var resultType = Settle(target) ?? elseVal.Type;
+        CType elseType = CType.Void;
+        var elseStmt = Hoisted(() =>
+        {
+            var elseVal = LowerSupplier(target, elseItem);
+            elseType = elseVal.Type;
+            return Supply(target, elseItem, elseVal);
+        });
+        var resultType = Settle(target) ?? elseType;
 
         var stmts = new List<CStmt>
         {
@@ -246,8 +251,8 @@ internal sealed partial class ZigLowering
             return LowerLabeledValue(valueItem, rt.Sink, blkTemp => Supply(rt, valueItem, new VarRef(blkTemp) { Type = blkTemp.Type }), rt.Hint);
         }
         // An `unreachable` prong (`error.CodepointTooLarge => unreachable` in std.unicode's utf16LeToUtf8Impl, task #188)
-        // supplies no type, and no value to store (assigned, its `void` call was CS0029).
-        return Supply(rt, valueItem, LowerSupplier(rt, valueItem));
+        // supplies no type, and no value to store (assigned, its `void` call was CS0029). What a value hoists runs in its arm.
+        return Hoisted(() => Supply(rt, valueItem, LowerSupplier(rt, valueItem)));
     }
     /// <summary>Build the statement <c>switch</c> that fills a value-control-flow result temp — each
     /// prong assigns the temp (via <see cref="FillValueTemp"/>) then <c>break</c>s (Zig has no
@@ -314,7 +319,7 @@ internal sealed partial class ZigLowering
                 : view switch
                 {
                     { Expr: { } value } => () => FillValueTemp(value, rt),
-                    { Return: { } returned } => () => LowerReturn(returned),
+                    { Return: { } returned } => () => Hoisted(() => LowerReturn(returned)),
                     { ReturnsVoid: true } => () => LowerReturnVoid(),
                     { Jump: { } jump } => () => LowerProngJump(jump),
                     // A block that always jumps (`error.OutOfMemory => { return; }` in std.PriorityQueue's `ensureTotalCapacity`,

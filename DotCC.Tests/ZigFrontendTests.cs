@@ -4146,17 +4146,15 @@ public sealed class ZigFrontendTests
     }
 
     [Fact]
-    public void Rejects_a_hoisted_catch_past_a_side_effecting_operand()
+    public void A_hoisted_catch_runs_after_the_operand_to_its_left()
     {
-        // Eval-order correctness: a `catch` can't be hoisted before the statement if a side effect was
-        // already evaluated earlier in the same statement (`f() + (a catch b)` must run `f()` first).
-        // A clear error (not a silent reorder) — the user binds it to a `const` first.
-        var ex = Should.Throw<CompileException>(() => EmitZig(
+        // `f() + (a catch b)` runs `f()` first (GH #628), so its value is held ahead of what the `catch` hoists. zig returns 3.
+        var cs = EmitZig(
             "fn mk(ok: bool) !i32 { if (ok) return 5; return error.Bad; }\n" +
             "fn f() i32 { return 1; }\n" +
             "fn dflt() i32 { return 2; }\n" +
-            "pub fn main() u8 { return @as(u8, @intCast(f() + (mk(false) catch dflt()))); }\n"));
-        ex.Message.ShouldContain("side-effecting operand");
+            "pub fn main() u8 { return @as(u8, @intCast(f() + (mk(false) catch dflt()))); }\n");
+        cs.ShouldMatch(@"int (\w+) = f\(\);\s+ErrUnion<int> (\w+) = mk\(false\);\s+int (\w+) = \(Cond\.B\(\2\.IsErr\) \? dflt\(\) : \2\.Value\);\s+return \(byte\)\(byte\)\(\1 \+ \3\);");
     }
 
     [Fact]
@@ -4663,18 +4661,17 @@ public sealed class ZigFrontendTests
     }
 
     [Fact]
-    public void Rejects_a_saturating_compound_assignment_to_a_side_effecting_target()
+    public void A_saturating_compound_assignment_reaches_its_target_once()
     {
-        // The saturating compound desugar reads the lvalue twice; a target reached through a call
-        // (`slot().*`) would double-eval it, so it is a clear deferred error rather than silent.
-        var ex = Should.Throw<CompileException>(() => EmitZig(
+        // The target is named twice, to read it and to store to it, so the call that leads there is held (GH #628).
+        var cs = EmitZig(
             "var g: u8 = 0;\n" +
             "fn slot() *u8 { return &g; }\n" +
             "pub fn main() u8 {\n" +
             "    slot().* +|= 1;\n" +
             "    return 0;\n" +
-            "}\n"));
-        ex.Message.ShouldContain("side effects");
+            "}\n");
+        cs.ShouldMatch(@"byte\* (\w+) = slot\(\);\s+\*\1 = ZigMath\.SatAdd\(\*\1, \(byte\)1\);");
     }
 
     // ---- Milestone V: C↔Zig shared-heap interop -----------------------------

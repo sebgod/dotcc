@@ -104,6 +104,8 @@ internal sealed partial class ZigLowering
                 {
                     s.AddressTaken = true;
                 }
+                // `&s.len` leads into the variable that holds the slice.
+                else if (Unparen(operand) is Member { Arrow: false, Base: VarRef { Sym: var view, Type.Unqualified: CType.Slice } }) { view.AddressTaken = true; }
                 // `&fn` (address of a function) is a fn-POINTER VALUE — collapse pointer-to-function to
                 // the bare `CType.Func` (matching the `*const fn (…)` type collapse), so an INFERRED
                 // `const f = &fn;` global/local is itself callable (a `Pointer(Func)` would not be).

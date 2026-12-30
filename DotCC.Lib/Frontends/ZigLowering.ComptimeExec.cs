@@ -268,10 +268,7 @@ internal sealed partial class ZigLowering
     {
         try
         {
-            using (EnterThrowawayHoist())
-            {
-                return _ir.ConstEval(LowerExpr(cond)) is { } v ? v != 0 : null;
-            }
+            return LoweredAlone(cond) is { } lowered && _ir.ConstEval(lowered) is { } v ? v != 0 : null;
         }
         catch (IrUnsupportedException)
         {

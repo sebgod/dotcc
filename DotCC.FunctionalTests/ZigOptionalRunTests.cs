@@ -22,8 +22,8 @@ namespace DotCC.FunctionalTests;
 /// value has, and what a place takes of another one (GH #508, #535, #541, #542, #553, #583, <see cref="ZigPlacePrograms"/>). And
 /// for what a loop does every turn (GH #414, <see cref="ZigLoopStepPrograms"/>), and when two values are the same (GH #562,
 /// <see cref="ZigExpectEqualPrograms"/>). And for what an optional holds as a place (GH #560, <see cref="ZigPayloadPrograms"/>),
-/// what <c>comptime</c> calls (GH #601, #606, <see cref="ZigComptimeRunPrograms"/>), and an array in a tuple (GH #607,
-/// <see cref="ZigTuplePrograms"/>).
+/// what <c>comptime</c> calls (GH #601, #606, <see cref="ZigComptimeRunPrograms"/>), an array in a tuple (GH #607,
+/// <see cref="ZigTuplePrograms"/>), and the order in which things happen (GH #620, #628, <see cref="ZigOrderPrograms"/>).
 /// </summary>
 public class ZigOptionalRunTests
 {
@@ -121,6 +121,14 @@ public class ZigOptionalRunTests
     [Theory]
     [MemberData(nameof(ZigComptimeRunPrograms.All), MemberType = typeof(ZigComptimeRunPrograms))]
     public void A_function_does_the_same_at_compile_time_as_when_it_runs(string name, string source)
+    {
+        name.ShouldNotBeNullOrEmpty();
+        Run(source).exit.ShouldBe(200);
+    }
+
+    [Theory]
+    [MemberData(nameof(ZigOrderPrograms.All), MemberType = typeof(ZigOrderPrograms))]
+    public void Everything_happens_once_and_when_zig_does_it(string name, string source)
     {
         name.ShouldNotBeNullOrEmpty();
         Run(source).exit.ShouldBe(200);

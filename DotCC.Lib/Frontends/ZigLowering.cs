@@ -567,19 +567,7 @@ internal sealed partial class ZigLowering
     /// <see cref="Seq"/>, so the temps stay in scope). Installed by <see cref="Hoisted"/> only at
     /// eval-safe statement points (return / expr-stmt / assignment / decl init) — NOT a loop
     /// condition (a per-iteration re-eval), where it stays null and the construct is rejected.</summary>
-    private List<CStmt>? _hoist;
-
-    /// <summary>True once a SIDE-EFFECTING evaluation (a call) has occurred in the current
-    /// <see cref="_hoist"/> scope BEFORE the point being lowered. A construct that wants to hoist
-    /// checks this FIRST: hoisting past a prior side effect would reorder it (the hoisted pre runs
-    /// before the statement, hence before the earlier side effect), so that case is rejected. A
-    /// hoisted construct's OWN internals are sequenced into the buffer, so they restore the flag
-    /// (they don't count against a later hoist). See <see cref="Hoisted"/>.</summary>
-    private bool _hoistImpureSeen;
-
-    /// <summary>The innermost struct literal whose earlier fields' side effects are held back while a later field lowers
-    /// (task #195); see <see cref="SiblingSpillFrame"/>.</summary>
-    private SiblingSpillFrame? _siblingSpill;
+    private HoistBuffer? _hoist;
 
     /// <summary>Monotonic counter for ANF result temporaries (<c>__anfN</c>).</summary>
     private int _anfTempCounter;
@@ -2111,7 +2099,7 @@ internal sealed partial class ZigLowering
         using (EnterFreshHoist())
         {
             value = LowerExprSink(rhsItem, declared);
-            pre = _hoist ?? new List<CStmt>();
+            pre = [.. _hoist ?? []];
         }
         return pre.Count == 0 ? value : InitFunctionCall(name, pre, value);
     }
@@ -2332,7 +2320,7 @@ internal sealed partial class ZigLowering
                 result = temp;
                 return new Block(new List<CStmt>());
             });
-            hoisted = _hoist ?? new List<CStmt>();
+            hoisted = [.. _hoist ?? []];
         }
         finally
         {

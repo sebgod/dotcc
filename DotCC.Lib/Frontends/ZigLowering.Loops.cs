@@ -211,7 +211,7 @@ internal sealed partial class ZigLowering
     {
         using var hoist = EnterFreshHoist();
         var cond = LowerExpr(condItem);
-        return (cond, _hoist ?? []);
+        return (cond, [.. _hoist ?? []]);
     }
     /// <summary>The way out of a loop whose condition does not hold.</summary>
     private static If LeaveUnless(CExpr cond, CStmt leave) => new(new Unary(UnOp.LogNot, cond) { Type = CType.Int }, leave, null);
@@ -861,14 +861,16 @@ internal sealed partial class ZigLowering
     private CStmt LowerForRuntime(IReadOnlyList<ForObject> objects, IReadOnlyList<(string Name, bool ByRef)> captures, Item bodyItem,
         Item? elseItem = null)
     {
-        var pre = new List<CStmt>();
+        var pre = new HoistBuffer();
+        using var hoist = EnterHoist(pre);
         var walks = new List<(CExpr? Slice, CType.Slice? Type, CExpr? Start, bool IsArrayValue)>(objects.Count);
-        // The arrays the loop reads by value. Whether each is bound in place or as a copy is known once the body is lowered.
-        var arrayReads = new List<(List<CStmt> Into, CExpr Array, CType.Array Type, Func<CExpr, CStmt> Bind)>();
+        // The arrays the loop reads by value. Whether each is bound in place or as a copy is known once the body is lowered, and
+        // the statements that the operands after it need.
+        var arrayReads = new List<(List<CStmt> Into, int At, CExpr Array, CType.Array Type, Func<CExpr, CStmt> Bind)>();
         Seq ReadArray(CExpr array, CType.Array type, Func<CExpr, CStmt> bind)
         {
             var into = new List<CStmt>();
-            arrayReads.Add((into, array, type, bind));
+            arrayReads.Add((into, pre.Count + 1, array, type, bind));
             return new Seq(into);
         }
         CExpr? len = null;
@@ -909,7 +911,8 @@ internal sealed partial class ZigLowering
             var value = LowerExpr(obj.Expr);
             if (value.Type.Unqualified is CType.Tuple tuple && TupleForIndex(objects, captures, k, out var tupleIndex))
             {
-                return LowerTupleFor(value, tuple, captures[k].Name, captures[k].ByRef, tupleIndex, bodyItem, elseItem);
+                var unrolled = LowerTupleFor(value, tuple, captures[k].Name, captures[k].ByRef, tupleIndex, bodyItem, elseItem);
+                return pre.Count == 0 ? unrolled : new Block([.. pre, unrolled]);
             }
             if (value.Type.Unqualified is CType.Array arrayType && !captures[k].ByRef)
             {
@@ -992,16 +995,15 @@ internal sealed partial class ZigLowering
         }
         var userBody = LowerStmt(bodyItem);
         bodyStmts.Add(userBody);
-        foreach (var (into, array, type, bind) in arrayReads)
+        foreach (var (into, at, array, type, bind) in arrayReads)
         {
-            into.Add(bind(MayStoreTo(array, userBody) ? ArrayValueCopy(array, type, into) : array));
+            into.Add(bind(MayStoreTo(array, [.. pre.Skip(at), userBody]) ? ArrayValueCopy(array, type, into) : array));
         }
         symbolScope.Dispose();
         var forStmt = new For(init, natural is null ? cond : null, post, new Block(bodyStmts));
-        if (elseItem is not null && natural is not null) { return WithLoopElse(pre, natural, forStmt, [userBody], elseItem); }
+        if (elseItem is not null && natural is not null) { return WithLoopElse([.. pre], natural, forStmt, [userBody], elseItem); }
         if (pre.Count == 0) { return forStmt; }
-        pre.Add(forStmt);
-        return new Block(pre);
+        return new Block([.. pre, forStmt]);
     }
     /// <summary>Lower the statement <c>while (c) body else elsebody</c> (task #130, std.bit_set's findFirstSet) as the
     /// for-else is (<see cref="LowerForRuntime"/>): <c>while (true) { if (!c) { __natural = true; break; } body }</c>, then

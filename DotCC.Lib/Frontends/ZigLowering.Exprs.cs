@@ -26,6 +26,13 @@ internal sealed partial class ZigLowering
     /// calls and struct initializers delegate straight to their lowering.</summary>
     private CExpr LowerExpr(Item expr)
     {
+        var (buffer, before) = (_hoist, _hoist?.Size ?? default);
+        return AtItsTurn(buffer, before, LowerExprCore(expr));
+    }
+
+    /// <summary>See <see cref="LowerExpr"/>.</summary>
+    private CExpr LowerExprCore(Item expr)
+    {
         if (_placeRoot is var (root, constant) && ReferenceEquals(root, expr)) { return new VarRef(constant) { Type = constant.Type, IsLValue = true }; }
         if (TakeReadArgument(expr) is { } ready) { return Remember(expr, ready); }
         switch (expr.Content)
@@ -115,34 +122,38 @@ internal sealed partial class ZigLowering
             return BuildArrayInit(merged, new CType.Array(elem, null));   // inferred length = element count
         }
         // Two array VALUES of comptime-known length (std.unicode's `break :first a ++ b ++ c` over `@splat` locals, task
-        // #82): a new array of both lengths, element by element. Both operands are read once per element, so each must
-        // be an lvalue-like array (a local, a global, a field, or a nested concat), never a call.
-        CType? leftProbe = null, rightProbe = null;
+        // #82): a new array of both lengths, element by element.
+        CType.Array? leftProbe = null, rightProbe = null;
         using (EnterThrowawayHoist())
         {
-            try { leftProbe = LowerExpr(leftItem).Type; rightProbe = LowerExpr(rightItem).Type; }
+            try { leftProbe = ArrayOperand(leftItem).Type; rightProbe = ArrayOperand(rightItem).Type; }
             catch (IrUnsupportedException) { leftProbe = null; }
         }
-        if (leftProbe?.Unqualified is CType.Array { Count: int ln } la && rightProbe?.Unqualified is CType.Array { Count: int rn } ra
+        if (leftProbe is { Count: int ln } la && rightProbe is { Count: int rn } ra
             && CommonType(la.Element, ra.Element) is { } element && ln + rn <= MaxRepeat)
         {
-            var left = LowerExpr(leftItem);
-            var right = LowerExpr(rightItem);
-            if (left is not (VarRef or Member or StackArray) || right is not (VarRef or Member or StackArray))
-            {
-                throw new IrUnsupportedException("zig `a ++ b` of array values: each operand must be a named array (bind a call's result to a `const` first)");
-            }
-            IEnumerable<CExpr> Elems(CExpr arr, int n) => arr is StackArray sa
-                ? sa.Elems.Take(n)
-                : Enumerable.Range(0, n).Select(k => (CExpr)new DotCC.Ir.Index(arr,
-                    new LitInt(k.ToString(System.Globalization.CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = element });
+            var left = ArrayOperand(leftItem).Value;
+            var right = ArrayOperand(rightItem).Value;
             var joined = new CType.Array(element, ln + rn) { Sentinel = JoinedSentinel(la.Sentinel, ra.Sentinel) };
-            return new StackArray(element, Terminated(joined, Elems(left, ln).Concat(Elems(right, rn)).ToList())) { Type = joined };
+            return new StackArray(joined.FlatElement, Terminated(joined,
+                ElementsOf("a ++ b", [left, right], ln * (int)RowFlatCount(la), rn * (int)RowFlatCount(ra)))) { Type = joined };
         }
         throw new IrUnsupportedException(
             "zig `a ++ b`: only string / array-literal concatenation (incl. a `const` bound to a comptime string/array, "
             + "and an anon `.{…}` borrowing a typed operand's element type) is lowered (road-to-zig-std S9/S5); an "
             + "`@typeName`-of-user-type or a non-literal operand needs the fuller comptime aggregate engine (S5–S6)");
+    }
+
+    /// <summary>An operand of <c>++</c> that is an array value, with its type; a slice cut to a known length (<c>s[i..][0..2].*</c>)
+    /// is one too. The type is null for anything else.</summary>
+    private (CExpr Value, CType.Array? Type) ArrayOperand(Item operand)
+    {
+        var value = LowerSpliced(operand, null);
+        if (value is SliceNew { Len: var len, Type.Unqualified: CType.Slice { Element: var element } } && _ir.ConstEval(len) is { } known and >= 0 and <= MaxRepeat)
+        {
+            value = AtArray(value, new CType.Array(element.Unqualified, (int)known));
+        }
+        return (value, value.Type?.Unqualified as CType.Array);
     }
 
     /// <summary>Fold <c>a ++ b</c> when both operands are comptime STRING values (a string literal, a
@@ -423,15 +434,7 @@ internal sealed partial class ZigLowering
     /// field callee → <see cref="LowerMethodCall"/> (a UFCS instance method or a static/associated
     /// function). An indirect / function-pointer callee is still deferred.</summary>
     private CExpr LowerCall(Item calleeItem, Item? argListItem)
-    {
-        var result = LowerCallInner(calleeItem, argListItem);
-        // A call is a side effect, evaluated AFTER its arguments. Mark the ANF impurity watermark so a
-        // LATER sibling `catch`/`orelse` in the same statement is NOT hoisted past this call (which
-        // would reorder it). An argument's own `catch`/`orelse` was already lowered (and checked)
-        // inside LowerCallInner, BEFORE this set — so `f(a catch b)` still hoists cleanly.
-        if (_hoist is not null) { _hoistImpureSeen = true; }
-        return result;
-    }
+        => LowerCallItems(calleeItem, argListItem is null ? new List<Item>() : Flatten(argListItem));
 
     /// <summary>A bare name inside a container (a const's RHS re-lower or a method body) that names a SIBLING const or
     /// container <c>var</c>, of this container or an enclosing one (zig's lexical scoping), or null. An untyped const takes
@@ -485,10 +488,7 @@ internal sealed partial class ZigLowering
         return tried;
     }
 
-    private CExpr LowerCallInner(Item calleeItem, Item? argListItem)
-        => LowerCallItems(calleeItem, argListItem is null ? new List<Item>() : Flatten(argListItem));
-
-    /// <summary>The body of <see cref="LowerCallInner"/> over already-split argument items, so a call spelled
+    /// <summary>The body of <see cref="LowerCall"/> over already-split argument items, so a call spelled
     /// another way (<c>@call(modifier, f, .{ a, b })</c>) lowers exactly as <c>f(a, b)</c>.</summary>
     private CExpr LowerCallItems(Item calleeItem, List<Item> argItems)
     {
@@ -578,18 +578,8 @@ internal sealed partial class ZigLowering
         // `op(args)` over the (renamed-safe) VarRef.
         if (sym.Type.Unqualified is CType.Func fnptr)
         {
-            var callee = new VarRef(sym) { Type = sym.Type, IsLValue = sym.Kind is SymKind.Var or SymKind.Param };
-            if (argItems.Count != fnptr.Params.Count)
-            {
-                throw new IrUnsupportedException(
-                    $"call through fn-pointer '{name}': expected {fnptr.Params.Count} argument(s), got {argItems.Count}");
-            }
-            var args = new List<CExpr>(argItems.Count);
-            for (var i = 0; i < argItems.Count; i++)
-            {
-                args.Add(LowerExprSink(argItems[i], fnptr.Params[i]));
-            }
-            return new IndirectCall(callee, args) { Type = fnptr.Return };
+            return CallThrough(new VarRef(sym) { Type = sym.Type, IsLValue = sym.Kind is SymKind.Var or SymKind.Param }, fnptr, argItems,
+                $"call through fn-pointer '{name}'");
         }
         throw new IrUnsupportedException($"'{name}' is not callable (expected a function or a fn-pointer value)");
     }
@@ -628,6 +618,8 @@ internal sealed partial class ZigLowering
     {
         var baseExpr = LowerConstPlace(baseItem) ?? LowerExpr(baseItem);
         var lo = LowerUsizeOperand(loItem);
+        CExpr? end = null;
+        baseExpr = ReadAfter(baseExpr, ref lo, ref end);
         if (baseExpr.Type.Unqualified is CType.Pointer { Pointee.Unqualified: not CType.Array } manyPtr)
         {
             if (PointerSizeOfValue(baseItem) == "one")
@@ -656,6 +648,21 @@ internal sealed partial class ZigLowering
         Member m => IsPurePath(m.Base),
         _ => false,
     };
+
+    /// <summary>A call through the function pointer that <paramref name="held"/> holds. zig reads it before it evaluates the
+    /// arguments, each of which takes the type of its parameter.</summary>
+    private CExpr CallThrough(CExpr held, CType.Func signature, IReadOnlyList<Item> argItems, string what)
+    {
+        if (argItems.Count != signature.Params.Count)
+        {
+            throw new IrUnsupportedException($"{what}: expected {signature.Params.Count} argument(s), got {argItems.Count}");
+        }
+        _hoist?.Evaluate(held);
+        var args = new List<CExpr>(argItems.Count);
+        for (var i = 0; i < argItems.Count; i++) { args.Add(LowerExprSink(argItems[i], signature.Params[i])); }
+        CopyBeforeLater(what, args, i => signature.Params[i].Unqualified is CType.Array);
+        return new IndirectCall(held, args) { Type = signature.Return };
+    }
 
     /// <param name="read">The arguments of a generic call that were lowered to select <paramref name="sym"/>
     /// (<see cref="ResolvedCall"/>).</param>
@@ -699,6 +706,8 @@ internal sealed partial class ZigLowering
             }
             args.Add(arg);
         }
+
+        CopyBeforeLater($"call to '{sym.Name}'", args, i => i < fn.Params.Count && fn.Params[i].Unqualified is CType.Array);
 
         // A variadic callee (printf) needs AT LEAST the fixed params; the rest are the variadic
         // tail. A fixed-arity callee needs an exact match.
@@ -1066,18 +1075,8 @@ internal sealed partial class ZigLowering
             // pointer's parameter type, like a call through a fn-pointer local.
             if (_ir.StructFieldType(recv.Type, methodName)?.Unqualified is CType.Func fieldFn)
             {
-                if (argItems.Count != fieldFn.Params.Count)
-                {
-                    throw new IrUnsupportedException(
-                        $"call through fn-pointer field '{container}.{methodName}': expected {fieldFn.Params.Count} argument(s), got {argItems.Count}");
-                }
-                var callee = new Member(recv, methodName, recv.Type.Unqualified is CType.Pointer) { Type = fieldFn, IsLValue = true };
-                var fieldArgs = new List<CExpr>(argItems.Count);
-                for (var i = 0; i < argItems.Count; i++)
-                {
-                    fieldArgs.Add(LowerExprSink(argItems[i], fieldFn.Params[i]));
-                }
-                return new IndirectCall(callee, fieldArgs) { Type = fieldFn.Return };
+                return CallThrough(new Member(recv, methodName, recv.Type.Unqualified is CType.Pointer) { Type = fieldFn, IsLValue = true }, fieldFn,
+                    argItems, $"call through fn-pointer field '{container}.{methodName}'");
             }
             throw new IrUnsupportedException($"struct '{container}' has no method '{methodName}'");
         }
@@ -1329,7 +1328,6 @@ internal sealed partial class ZigLowering
         if (TrySplatBesideVector(op, l, r) is { } splatPair) { return TryVectorBinary(op, splatPair.Left, splatPair.Right) ?? splatPair.Left; }
         // The right side of `and` / `or` runs only when the left does not decide the result, so what it hoists (the early
         // return of `a and (opt orelse return false)`) stays with it (task #203).
-        var impureBeforeLeft = _hoistImpureSeen;
         List<CStmt>? rightHoisted = null;
         var (left, right) = op is BinOp.LogAnd or BinOp.LogOr
             ? LowerShortCircuitOperands(l, r, out rightHoisted)
@@ -1351,8 +1349,8 @@ internal sealed partial class ZigLowering
             // `a and b` is `if (a) b else false`; `a or b` is `if (a) true else b`.
             var decided = new LitBool(op == BinOp.LogOr) { Type = CType.Bool };
             return op == BinOp.LogAnd
-                ? HoistedValueIf(left, impureBeforeLeft, right, rightHoisted, decided, new List<CStmt>(), CType.Bool)
-                : HoistedValueIf(left, impureBeforeLeft, decided, new List<CStmt>(), right, rightHoisted, CType.Bool);
+                ? HoistedValueIf(left, right, rightHoisted, decided, new List<CStmt>(), CType.Bool)
+                : HoistedValueIf(left, decided, new List<CStmt>(), right, rightHoisted, CType.Bool);
         }
         // An operator over a SIMD vector is element-wise, a comparison a lane mask (T5).
         if (TryVectorBinary(op, left, right) is { } vectorOp) { return vectorOp; }

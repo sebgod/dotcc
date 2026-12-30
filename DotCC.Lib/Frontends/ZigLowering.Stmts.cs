@@ -102,6 +102,7 @@ internal sealed partial class ZigLowering
     }
     private CStmt LowerStmt(Item stmt)
     {
+        using var own = EnterNoHoist();
         if (IsRuntimeLoopStmt(stmt.Content) && !ReferenceEquals(_loopBeingWrapped, stmt))
         {
             return LowerLoopWithBreakTarget(stmt);
@@ -213,7 +214,7 @@ internal sealed partial class ZigLowering
             // The jump body of a statement `if` / prong (`if (c) return v else …`, `=> if (x) |v| break`), zig-grammar-peg P1b.
             case Zig.ReturnExpr or Zig.FbBreak or Zig.FbBreakLabel or Zig.FbBreakLabelValue or Zig.FbBreakValue
               or Zig.FbContinue or Zig.FbContinueLabel or Zig.FbContinueLabelValue:
-                return LowerExitArm(stmt);
+                return LowerFallbackArm(stmt);
             case Zig.AssignArm a:                  return LowerAssignOpStmt(a.Arg0, a.Arg1, a.Arg2);
             // `while (c) [|x|] [: (cont)] body [else [|e|] body]` (zig's WhileStatement) and `for (objs) |caps| body [else body]`:
             // see LowerWhileStatement / LowerForStatement.
@@ -303,26 +304,9 @@ internal sealed partial class ZigLowering
     private CStmt CompoundAssign(Item targetItem, BinOp op, Item valueItem)
         => TryAssignComptimeVar(targetItem, op, valueItem)
            ?? RejectConstStore(targetItem)
-           ?? TryCompoundAssignValueControlFlow(targetItem, op, valueItem)
            // A hoist point, as a plain assignment is: `total += if (opt) |_| 100 else 2;` lowers its captured `if`
            // ahead of the statement.
            ?? Hoisted(() => new ExprStmt(CompoundAssignExpr(targetItem, op, valueItem)));
-    /// <summary><c>total += switch (u) { .n =&gt; |v| v, … };</c> (task #109): a value <c>switch</c> / <c>if</c> / labeled block
-    /// that needs statements (a capture or block prong) fills a temp at the target's type, as a plain assignment's
-    /// does, and the compound operator then applies it. Null for any other right-hand side.</summary>
-    private CStmt? TryCompoundAssignValueControlFlow(Item targetItem, BinOp op, Item valueItem)
-    {
-        var labeled = IsLabeledValue(valueItem);
-        if (!labeled && !IsValueControlFlowStmt(valueItem)) { return null; }
-        var target = LowerExpr(targetItem);
-        CStmt Apply(Symbol temp)
-        {
-            var value = new VarRef(temp) { Type = temp.Type };
-            if (op is BinOp.Div or BinOp.Mod) { CheckZigDivision(op, target, value, IntegerTypeOf(target.Type)); }
-            return new ExprStmt(new Assign(op, target, value) { Type = target.Type });
-        }
-        return labeled ? LowerLabeledValue(valueItem, target.Type, Apply) : LowerValueControlFlowStmt(valueItem, target.Type, Apply);
-    }
     /// <summary>A statement that is just <c>unreachable</c> or <c>comptime unreachable</c>.</summary>
     private static bool IsComptimeUnreachableStmt(Item stmt)
     {
@@ -439,16 +423,18 @@ internal sealed partial class ZigLowering
         // `v[i] +%= x` on a SIMD vector lane (task #155) replaces the lane.
         if (TryVectorLaneStore(targetItem, op, valueItem) is { } laneStore) { return laneStore; }
         var target = LowerExpr(targetItem);
+        // `total += switch (u) { .n => |v| v, … };` (task #109): a value that needs statements fills a temp at the target's type.
         // A shift's count is not the target's type (std.math.gcd's `x >>= @intCast(xz)`, task #86): a cast builtin there takes
         // C#'s `int` shift count.
-        var value = op is BinOp.Shl or BinOp.Shr && valueItem.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var shiftCast }
+        var value = IsLabeledValue(valueItem) || IsValueControlFlowStmt(valueItem) ? HoistChoice(valueItem, target.Type)
+            : op is BinOp.Shl or BinOp.Shr && valueItem.Content is Zig.BuiltinCall { Arg2: not null, Arg0: var shiftCast }
                     && Tok(shiftCast) is "@intCast" or "@truncate"
             ? LowerExprSink(valueItem, CType.Int)
             : LowerExprSink(valueItem, target.Type.Unqualified is CType.Pointer ? CType.ULong : target.Type);   // `p += 1` moves by a `usize`
         RejectOperands(op, targetItem, target, valueItem, value);
         // `a /= 2` / `a %= 3` follow the same signed-integer rule as `/` and `%` (task #98).
         if (op is BinOp.Div or BinOp.Mod) { CheckZigDivision(op, target, value, IntegerTypeOf(target.Type)); }
-        return new Assign(op, target, value) { Type = target.Type };
+        return CompoundStore(op, target, value);
     }
     private CStmt LowerIfStmt(Item condItem, Item thenItem, Item? elseItem)
     {
@@ -479,13 +465,15 @@ internal sealed partial class ZigLowering
             var arm = always ? LowerStmt(thenItem) : elseItem is { } laterElse ? LowerStmt(laterElse) : new Seq(new List<CStmt>());
             return new Seq(new List<CStmt> { new ExprStmt(LowerExpr(condItem)), arm });
         }
-        var cond = LowerExpr(condItem);
-        if (_inGenericInstance && _ir.ConstEval(cond) is { } cv)
+        return AfterOperand(condItem, cond =>
         {
-            if (cv != 0) { return LowerStmt(thenItem); }
-            return elseItem is { } taken ? LowerStmt(taken) : new Seq(new List<CStmt>());
-        }
-        return new If(cond, LowerStmt(thenItem), elseItem is { } el ? LowerStmt(el) : null);
+            if (_inGenericInstance && _ir.ConstEval(cond) is { } cv)
+            {
+                if (cv != 0) { return LowerStmt(thenItem); }
+                return elseItem is { } taken ? LowerStmt(taken) : new Seq(new List<CStmt>());
+            }
+            return new If(cond, LowerStmt(thenItem), elseItem is { } el ? LowerStmt(el) : null);
+        });
     }
     /// <summary>Dispatch a <c>switch</c> statement: lower the subject once, then route a
     /// tagged-union subject (a value or pointer-to a registered <c>union(enum)</c>) to
@@ -594,7 +582,7 @@ internal sealed partial class ZigLowering
     {
         using var hoist = EnterFreshHoist();
         var value = lower();
-        return (value, _hoist ?? new List<CStmt>());
+        return (value, [.. _hoist ?? []]);
     }
 
     /// <summary>A static named <paramref name="name"/> holding the constant <paramref name="value"/>, as zig keeps a
@@ -1013,9 +1001,9 @@ internal sealed partial class ZigLowering
             if (lhsItem.Content is Zig.Deref { Arg0: var viewedItem } && IsSliceOperand(viewedItem))
             {
                 var copyDest = LowerMemSlice(viewedItem, wantConst: false, out var copyElem);
-                // An anonymous list (`… [0..2].* = .{ high, low };` in std.unicode) is the array the slice views, so it lowers
-                // at that array type when the view's length is known.
-                var copyValue = rhsItem.Content is Zig.AnonStructInit && copyDest is SliceNew { Len: var viewLen }
+                // An anonymous list (`… [0..2].* = .{ high, low };` in std.unicode), also as what a block or an `if` gives, is the
+                // array the slice views, so it lowers at that array type when the view's length is known.
+                var copyValue = (TakesTypeFromPlace(rhsItem) || IsLabeledValue(rhsItem) || IsValueControlFlowStmt(rhsItem)) && copyDest is SliceNew { Len: var viewLen }
                                 && _ir.ConstEval(viewLen) is { } viewCount and >= 0 and <= int.MaxValue
                     ? LowerExprSink(rhsItem, new CType.Array(copyElem, (int)viewCount))
                     : LowerExpr(rhsItem);
@@ -1064,30 +1052,38 @@ internal sealed partial class ZigLowering
             {
                 if (rhsItem.Content is Zig.UndefinedLit) { return new Seq(new List<CStmt>()); }
                 var assigned = LowerExprSink(rhsItem, assignArr);
-                return new ExprStmt(ArrayElementCopy(target, assigned, assignArr));
+                return StoreAt(target, assigned);
             }
-            // `x = blk: { … break :blk v; };` — a labeled value-block assignment (Milestone L,
-            // part 2): temp-fill against the lvalue's type, then assign the result temp into it.
-            if (IsLabeledValue(rhsItem))
-            {
-                return LowerLabeledValue(rhsItem, target.Type,
-                    temp => FillFromArm(target, new VarRef(temp) { Type = temp.Type }, target.Type));
-            }
+            // `x = blk: { … break :blk v; };` — a labeled value-block assignment (Milestone L, part 2), and
             // `x = switch (y) { … blk: {…} };` / `x = if (c) blk:{…} else …;` — a value-position
             // if/switch with a statement-producing branch (Milestone Y, part 1): temp-fill against
             // the lvalue's type, then assign the result temp into it.
-            if (IsValueControlFlowStmt(rhsItem))
+            if (IsLabeledValue(rhsItem) || IsValueControlFlowStmt(rhsItem))
             {
-                return LowerValueControlFlowStmt(rhsItem, target.Type,
-                    temp => FillFromArm(target, new VarRef(temp) { Type = temp.Type }, target.Type));
+                var chosen = HoistChoice(rhsItem, target.Type);
+                return FillFromArm(target, chosen, target.Type);
             }
             var value = LowerExprSink(rhsItem, target.Type);   // target type is the sink (`x = .member;`)
             if (holdsLiteral is not null && (StringArrayType(value) is { } text ? !text.Equals(holdsLiteral) : value.Type.Unqualified is CType.Slice))
             {
                 throw Mismatch(ZigTypeOf(target), ZigTypeOf(value));
             }
-            return StoreStatement(target, value);
+            return StoreAt(target, value);
         });
+
+    /// <summary>The statement that stores <paramref name="value"/>, lowered at the type of <paramref name="place"/>, there.</summary>
+    private CStmt StoreAt(CExpr place, CExpr value)
+    {
+        if (IsUnreachableCallExpr(value)) { return new ExprStmt(value); }
+        if (place is Call { Callee: "ZigVec.Get", Args: [var vector, var lane] })
+        {
+            var with = new Call("ZigVec.With", new List<CExpr> { vector, lane, new Cast(place.Type, value) { Type = place.Type } }) { Type = vector.Type };
+            return new ExprStmt(new Assign(null, vector, with) { Type = vector.Type });
+        }
+        if (value is ArrayValue elements) { value = new StackArray(elements.Element, elements.Elems) { Type = elements.Type }; }
+        return place.Type.Unqualified is CType.Array { Count: not null } array && StringArrayType(place) is null
+            ? new ExprStmt(ArrayElementCopy(place, value, array)) : StoreStatement(place, value);
+    }
 
     /// <summary>The statement that stores <paramref name="value"/>, lowered at the target's type, in
     /// <paramref name="target"/>. Storing a void value into void storage (<c>unit = {};</c>) moves no data; nor into

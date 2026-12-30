@@ -14,6 +14,16 @@ internal sealed partial class ZigLowering
     /// another <c>&amp;</c> first.</summary>
     private readonly HashSet<Item> _addressedElements = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>A slice with both bounds, <c>a[lo..hi]</c>.</summary>
+    private CExpr LowerClosedSlice(Item baseItem, Item loItem, Item hiItem)
+    {
+        var baseExpr = LowerConstPlace(baseItem) ?? LowerExpr(baseItem);
+        var lo = LowerUsizeOperand(loItem);
+        CExpr? hi = LowerUsizeOperand(hiItem);
+        baseExpr = ReadAfter(baseExpr, ref lo, ref hi);
+        return BuildSlice(baseExpr, lo, hi);
+    }
+
     /// <summary>Lowers a postfix access: dereference <c>p.*</c>, subscript, the four slicing forms and the optional unwrap <c>.?</c>.</summary>
     private CExpr LowerAccessExpr(Item expr)
     {
@@ -66,6 +76,8 @@ internal sealed partial class ZigLowering
                 // An index is a `usize` result location, so a cast builtin there infers it (std.base64's
                 // `encoder.alphabet_chars[@truncate(bits >> 18 & 0x3f)]`).
                 var idx = LowerUsizeOperand(ix.Arg2);
+                CExpr? none = null;
+                baseExpr = ReadAfter(baseExpr, ref idx, ref none);
                 // `v[i]` of a SIMD vector: a lane read (T5).
                 if (baseExpr.Type.Unqualified is CType.Vector laneVector) { return VectorLane(baseExpr, idx, laneVector); }
                 // `p[i]` through a single-item pointer to a vector (std.hash.XxHash3's `*align(1) const Block`, task #175) reads
@@ -119,7 +131,7 @@ internal sealed partial class ZigLowering
             // may be a slice (re-slice through `.Ptr`), a pointer, or an array (decays); the
             // element type + const-ness ride into the resulting `[]T` / `[]const T`.
             case Zig.SliceRange sr:
-                return BuildSlice(LowerConstPlace(sr.Arg0) ?? LowerExpr(sr.Arg0), LowerUsizeOperand(sr.Arg2), LowerUsizeOperand(sr.Arg4));
+                return LowerClosedSlice(sr.Arg0, sr.Arg2, sr.Arg4);
 
             // Open-ended slicing `a[lo..]` → the high bound is the source length, so the
             // result is `{ a.ptr + lo, sourceLen - lo }`. Only a known-length source (slice
@@ -130,7 +142,7 @@ internal sealed partial class ZigLowering
             // Sentinel-terminated slicing `a[lo .. hi :s]` / `a[lo .. :s]`: the same slice as a `[:s]T`. zig asserts
             // `a[hi] == s` only in a SAFE build mode, and dotcc reports `.ReleaseFast`, so the check is not emitted.
             case Zig.SliceRangeSentinel srs:
-                return Terminated(BuildSlice(LowerConstPlace(srs.Arg0) ?? LowerExpr(srs.Arg0), LowerUsizeOperand(srs.Arg2), LowerUsizeOperand(srs.Arg4)), srs.Arg6);
+                return Terminated(LowerClosedSlice(srs.Arg0, srs.Arg2, srs.Arg4), srs.Arg6);
             case Zig.SliceOpenSentinel sos:
                 return Terminated(LowerOpenSlice(sos.Arg0, sos.Arg2), sos.Arg5);
 

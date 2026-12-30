@@ -27,11 +27,8 @@ internal sealed partial class ZigLowering
         };
         if (left is null) { return null; }
         long? value;
-        using (EnterThrowawayHoist())
-        {
-            try { value = _ir.ConstEval(LowerExpr(left)); }
-            catch (IrUnsupportedException) { return null; }
-        }
+        try { value = LoweredAlone(left) is { } lowered ? _ir.ConstEval(lowered) : null; }
+        catch (IrUnsupportedException) { return null; }
         return value switch
         {
             0 when isAnd => false,
@@ -333,8 +330,7 @@ internal sealed partial class ZigLowering
     /// it does not evaluate.</summary>
     private bool? TryInterpretCondition(Item cond)
     {
-        CExpr lowered;
-        using (EnterThrowawayHoist()) { lowered = LowerExpr(cond); }
+        if (LoweredAlone(cond) is not { } lowered) { return null; }
         return _ir.ResolveComptimeFold(lowered) switch
         {
             LitBool b => b.Value,

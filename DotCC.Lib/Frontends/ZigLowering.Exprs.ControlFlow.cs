@@ -48,13 +48,12 @@ internal sealed partial class ZigLowering
                 // may not even lower (it may name a value only the taken arm's types admit).
                 if (TryFoldComptimeCondition(e.Arg2) is { } taken) { return LowerExpr(taken ? e.Arg5 : e.Arg8); }
                 // The condition first, as zig evaluates it; each arm under its own hoist buffer (task #203).
-                var ifImpure = _hoistImpureSeen;
                 var ifCond = LowerExpr(e.Arg2);
                 var (then, thenPre) = LowerArmIsolated(() => LowerExpr(e.Arg5));
                 var (otherwise, elsePre) = LowerArmIsolated(() => LowerExpr(e.Arg8));
                 var peer = PeerOfArms((e.Arg5, then), (e.Arg8, otherwise));
                 return thenPre.Count > 0 || elsePre.Count > 0
-                    ? HoistedValueIf(ifCond, ifImpure, then, thenPre, otherwise, elsePre, peer)
+                    ? HoistedValueIf(ifCond, then, thenPre, otherwise, elsePre, peer)
                     : new CondExpr(ifCond, AtPeerType(then, peer), AtPeerType(otherwise, peer)) { Type = peer };
             }
             // Value-position captured `if` — `if (opt) |x| thenE else elseE` (S4a). The payload binds
@@ -129,7 +128,6 @@ internal sealed partial class ZigLowering
     {
         CExpr Fallback() => place is null ? LowerExpr(o.Arg2) : LowerExprSink(o.Arg2, place);
         if (o.Arg0.Content is Zig.NullLit) { return Fallback(); }
-        var impureBeforeLeft = _hoistImpureSeen;
         var left = LowerExpr(o.Arg0);
         // A comptime-known optional (`comptime st.nextArg(null) orelse @compileError(…)`, std.fmt): its
         // payload, or the fallback when it is null; an untaken fallback is never lowered.
@@ -162,10 +160,7 @@ internal sealed partial class ZigLowering
         // is not a pure reread (`get(1) orelse &fallback`, a call) is bound to a temp first where the statement can hoist it
         // (task #193). The fallback is lowered after, so any hoist of its own is sequenced behind the temp.
         var readsOnce = optional is not null && payload.Unqualified is not CType.Array;
-        if (!readsOnce && !IsPureReread(left) && _hoist is not null && !impureBeforeLeft)
-        {
-            left = HoistLowered("orelse", new List<CStmt>(), left, impureBeforeLeft);
-        }
+        if (!readsOnce && !IsPureReread(left) && _hoist is not null) { left = HoistLowered("orelse", new List<CStmt>(), left); }
         // The fallback runs only when the left is null, so what it hoists stays with it (task #203).
         var (right, rightHoisted) = LowerArmIsolated(() => LowerFallback(o.Arg2, payload, place));
         var type = TypeOfFallback(payload, o.Arg2, right, place);
@@ -182,7 +177,7 @@ internal sealed partial class ZigLowering
             }
             if (UnionPlace(type) is null && ConvertsInOptional(payload, PayloadOf(type))) { return new NullCoalesce(left, AtPeerType(right, type)) { Type = type }; }
         }
-        return PresentOr(left, impureBeforeLeft, right, rightHoisted, type);
+        return PresentOr(left, right, rightHoisted, type);
     }
 
     /// <summary>Whether an optional's payload of type <paramref name="own"/> becomes one of type <paramref name="wanted"/>
@@ -194,11 +189,10 @@ internal sealed partial class ZigLowering
 
     /// <summary>The value of the optional <paramref name="left"/> when it has one, else <paramref name="right"/>, each at
     /// <paramref name="type"/>. The left operand is read twice, so it is bound to a temp unless it is a pure reread; the right
-    /// one, with the statements it hoisted, is evaluated only when it is taken. <paramref name="impureBeforeLeft"/> is the
-    /// watermark before the left operand was lowered.</summary>
-    private CExpr PresentOr(CExpr left, bool impureBeforeLeft, CExpr right, List<CStmt> rightHoisted, CType type)
+    /// one, with the statements it hoisted, is evaluated only when it is taken.</summary>
+    private CExpr PresentOr(CExpr left, CExpr right, List<CStmt> rightHoisted, CType type)
     {
-        if (!IsPureReread(left)) { left = HoistLowered("orelse", new List<CStmt>(), left, impureBeforeLeft); }
+        if (!IsPureReread(left)) { left = HoistLowered("orelse", new List<CStmt>(), left); }
         var optional = left.Type.Unqualified as CType.Optional;
         CExpr present = optional is null
             ? new Binary(BinOp.Ne, left, new NullPtr { Type = NullType }) { Type = CType.Int }
@@ -208,7 +202,7 @@ internal sealed partial class ZigLowering
             : type.Unqualified is CType.Optional { Inner: var payload } && SamePayload(optional.Inner, payload) ? left
             : UnwrappedAt(new Member(left, "Value", false) { Type = optional.Inner }, type);
         return rightHoisted.Count > 0
-            ? HoistedValueIf(present, impureBeforeLeft, some, new List<CStmt>(), right, rightHoisted, type)
+            ? HoistedValueIf(present, some, new List<CStmt>(), right, rightHoisted, type)
             : new CondExpr(present, some, AtPeerType(right, type)) { Type = type };
     }
 
@@ -225,9 +219,7 @@ internal sealed partial class ZigLowering
             Zig.CatchCapture c => (c.Arg0, Tok(c.Arg3), c.Arg5, "catch |e|"),
             _ => throw new IrUnsupportedException("internal: not a catch: " + (expr.Content?.GetType().Name ?? "null")),
         };
-        // The impurity watermark from before the operand, a call that sets it.
-        var savedImpure = _hoistImpureSeen;
         var (pre, value) = LowerCatchValue(caught, capture, fallback, place);
-        return pre.Count == 0 && capture is null ? value : HoistLowered(what, pre, value, savedImpure);
+        return pre.Count == 0 && capture is null ? value : HoistLowered(what, pre, value);
     }
 }

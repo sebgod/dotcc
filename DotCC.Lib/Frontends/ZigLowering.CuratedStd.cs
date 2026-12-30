@@ -134,14 +134,13 @@ internal sealed partial class ZigLowering
         // std.mem.sliceAsBytes(slice) — the same memory as a byte slice, `len * @sizeOf(T)` long (std.mem.indexOf /
         // eql's haystack and needle). Curated for the same reason as asBytes: its source return type is built
         // by `CopyPtrAttrs` through `@Pointer(size, attrs, child, null)`, which dotcc does not model.
-        var sbImpure = _hoistImpureSeen;
         var sbSlice = LowerExpr(argItems[0]);
         if (sbSlice.Type.Unqualified is not CType.Slice { Element: var sbElemType })
         {
             throw new IrUnsupportedException($"zig `std.mem.sliceAsBytes` expects a slice, got {sbSlice.Type.Describe()}");
         }
         var sbByte = sbElemType.IsConst ? CType.UChar.WithQuals(TypeQual.Const) : CType.UChar;
-        var (sbData, sbLen) = SliceParts(sbSlice, sbElemType, "std.mem.sliceAsBytes", sbImpure);
+        var (sbData, sbLen) = SliceParts(sbSlice, sbElemType, "std.mem.sliceAsBytes");
         var sbPtr = new Cast(new CType.Pointer(sbByte), sbData) { Type = new CType.Pointer(sbByte) };
         if (sbElemType.Unqualified.SizeOf != 1)
         {
@@ -186,13 +185,12 @@ internal sealed partial class ZigLowering
         // the bytes are (task #137). Curated for asBytes' reason: its return type is `CopyPtrAttrs(B, .slice, T)`. The
         // source divides with `@divExact`, which dotcc lowers unchecked everywhere; a zero-size T gives an empty slice.
         var bsType = LowerType(argItems[0]);
-        var bsImpure = _hoistImpureSeen;
         var bsBytes = LowerExpr(argItems[1]);
         CExpr bsData, bsLen;
         bool bsConst;
         if (bsBytes.Type.Unqualified is CType.Slice { Element: var bsElem })
         {
-            (bsData, bsLen) = SliceParts(bsBytes, bsElem, "std.mem.bytesAsSlice", bsImpure);
+            (bsData, bsLen) = SliceParts(bsBytes, bsElem, "std.mem.bytesAsSlice");
             bsConst = bsElem.IsConst;
         }
         else if (bsBytes.Type.Unqualified is CType.Pointer { Pointee: var bsPointee }
