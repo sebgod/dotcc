@@ -211,6 +211,11 @@ public static class ZigMem
     /// optional serves.</summary>
     public static unsafe T* OptionalPayload<T>(ZeroOptional<T>* optional) where T : struct => (T*)optional;
 
+    /// <summary>The payload of an error union, in place, for a store to a part of it (GH #621): C# lets nothing store to
+    /// <see cref="ErrUnion{T}.Value"/> itself.</summary>
+    public static unsafe T* ErrorPayload<T>(ErrUnion<T>* union) where T : unmanaged
+        => (T*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref System.Runtime.CompilerServices.Unsafe.AsRef(in union->Value));
+
     /// <summary>zig's <c>o.?</c> as a place, for a store to it (<c>o.? = v</c>) and for its address (<c>&amp;o.?</c>), since
     /// <c>Nullable.Value</c> can only be read (GH #560): <see cref="OptionalPayload{T}(T?*)"/>, after the panic that reading
     /// the payload of a null optional gives.</summary>

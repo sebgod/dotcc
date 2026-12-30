@@ -1240,6 +1240,7 @@ internal sealed partial class ZigLowering
     /// <c>.{}</c> zero-inits every field.</summary>
     private CExpr LowerStructInit(Item initItem, CType? sink)
     {
+        var into = _destinations.GetValueOrDefault(initItem);
         // The empty `.{}` (AnonStructInitEmpty) carries no field list — zero-init every field.
         IReadOnlyList<Item> fields = initItem.Content is Zig.AnonStructInit a ? Flatten(a.Arg2) : [];   // Primary -> '.' '{' FieldInits '}'
         // A `.{…}` is a TUPLE when its elements are positional (`.{a, b}`) and a STRUCT/UNION when
@@ -1264,7 +1265,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     "zig array literal `.{…}` must use positional elements, not `.field = …`");
             }
-            return BuildArrayInit(fields, arrSink);
+            return BuildArrayInit(fields, arrSink, into);
         }
         // Tuple literal: a positional list, or a (positional/empty) `.{…}` whose sink IS a tuple.
         // Element types come from the sink, or are inferred from the elements when there's none.
@@ -1275,7 +1276,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     "zig tuple `.{…}` at a tuple type must use positional elements, not `.field = …`");
             }
-            return BuildTupleInit(fields, tupleSink);
+            return BuildTupleInit(fields, tupleSink, into);
         }
         if (anyPositional)
         {
@@ -1300,8 +1301,8 @@ internal sealed partial class ZigLowering
                 "zig anonymous struct literal `.{…}` needs a known struct result type (a typed const/var, a return, or a field)");
         }
         // A tagged-union sink → a union literal (sets the tag + exactly one payload variant).
-        if (_unions.TryGetValue(named.Name, out var uinfo)) { return BuildUnionInit(fields, uinfo); }
-        return BuildStructInit(fields, named);
+        if (_unions.TryGetValue(named.Name, out var uinfo)) { return BuildUnionInit(fields, uinfo, into); }
+        return BuildStructInit(fields, named, into);
     }
 
     /// <summary>The anonymous struct type of an untyped <c>.{ .f = v, … }</c> (task #108): one field per initializer, typed
@@ -1339,7 +1340,7 @@ internal sealed partial class ZigLowering
     /// no sink the element types are inferred from the elements themselves
     /// (<c>const t = .{a, b};</c>). Arity 1..7 (empty and &gt; 7 deferred — see
     /// <see cref="LowerTupleType"/>).</summary>
-    private CExpr BuildTupleInit(IReadOnlyList<Item> posItems, CType.Tuple? sink)
+    private CExpr BuildTupleInit(IReadOnlyList<Item> posItems, CType.Tuple? sink, Destination? into = null)
     {
         if (sink is not null && posItems.Count != sink.Elements.Count)
         {
@@ -1348,13 +1349,14 @@ internal sealed partial class ZigLowering
         }
         var elems = new List<CExpr>();
         var types = new List<CType>();
+        var stored = sink is null ? null : new LiteralElements(this, into, sink);
         for (int i = 0; i < posItems.Count; i++)
         {
             var pos = (Zig.FieldInitPositional)posItems[i].Content!;   // FieldInit -> Expr
-            if (sink is not null)
+            if (sink is not null && stored is not null)
             {
-                var et = sink.Elements[i];
-                elems.Add(LowerExprSink(pos.Arg0, et));
+                var (et, at) = (sink.Elements[i], i);
+                elems.Add(stored.Lower(pos.Arg0, et, tuple => ElementOfTuple(tuple, sink, at)));
                 types.Add(et);
             }
             else
@@ -1365,6 +1367,7 @@ internal sealed partial class ZigLowering
                 types.Add(ZigTypeOf(e));
             }
         }
+        if (stored?.InPlace([]) is { } inPlace) { return inPlace; }
         var tt = sink ?? new CType.Tuple(types);
         return new TupleNew(elems, tt) { Type = tt };
     }
@@ -1375,10 +1378,13 @@ internal sealed partial class ZigLowering
     /// element lowers at the array's element type as its sink (so a nested `.{…}` / `.member`
     /// resolves). A fixed extent must match the element count; an inferred `[_]T` (Count null) takes
     /// the element count, which is zero for <c>[_]T{}</c>.</summary>
-    private CExpr BuildArrayInit(IReadOnlyList<Item> posItems, CType.Array arr)
+    private CExpr BuildArrayInit(IReadOnlyList<Item> posItems, CType.Array arr, Destination? into = null)
     {
         if (arr.Count is { } n && posItems.Count != n) { throw new CompileException($"zig: expected {n} array elements; found {posItems.Count}"); }
-        return ArrayOfElements(LowerArrayElems(posItems, arr.Element), arr.Count is null ? new CType.Array(arr.Element, posItems.Count) : arr);
+        var stored = new LiteralElements(this, into, arr);
+        var elems = LowerArrayElems(posItems, arr, stored);
+        return stored.InPlace(Terminated(arr, []).Select(end => (end, (System.Func<CExpr, CExpr>)(array => ElementOf(array, arr, posItems.Count)))).ToList())
+            ?? ArrayOfElements(elems, arr.Count is null ? new CType.Array(arr.Element, posItems.Count) : arr);
     }
 
     /// <summary>The array of type <paramref name="arr"/> with the elements <paramref name="elems"/>, in a literal's form. A
@@ -1411,10 +1417,10 @@ internal sealed partial class ZigLowering
         return elements;
     }
 
-    /// <summary>Lower the positional elements of an array literal, each at <paramref name="element"/>
-    /// as its sink (so a nested literal / bare `.member` resolves). A named `.field = …` element is
+    /// <summary>Lower the positional elements of a literal of type <paramref name="arr"/>, each at the element type
+    /// as its sink (so a nested literal / bare `.member` resolves), into <paramref name="stored"/>. A named `.field = …` element is
     /// rejected — an array literal is all-positional.</summary>
-    private List<CExpr> LowerArrayElems(IReadOnlyList<Item> fields, CType element)
+    private List<CExpr> LowerArrayElems(IReadOnlyList<Item> fields, CType.Array arr, LiteralElements stored)
     {
         var elems = new List<CExpr>(fields.Count);
         foreach (var f in fields)
@@ -1424,7 +1430,8 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     "zig array literal must use positional elements (`.{a, b}` / `[N]T{a, b}`), not `.field = …`");
             }
-            elems.Add(element.Unqualified is CType.Array ? LowerSpliced(pos.Arg0, element) : LowerExprSink(pos.Arg0, element));
+            var at = elems.Count;
+            elems.Add(stored.Lower(pos.Arg0, arr.Element, array => ElementOf(array, arr, at)));
         }
         return elems;
     }
@@ -1474,9 +1481,10 @@ internal sealed partial class ZigLowering
     /// the value's sink, so a nested `.{…}`/`.member` resolves; an unknown field errors
     /// precisely. An omitted field takes C#'s zero default (D1 doesn't enforce Zig's
     /// required-field rule).</summary>
-    private CExpr BuildStructInit(IReadOnlyList<Item> fieldInitItems, CType.Named named)
+    private CExpr BuildStructInit(IReadOnlyList<Item> fieldInitItems, CType.Named named, Destination? into = null)
     {
         var members = new List<FieldInit>();
+        var stored = new LiteralElements(this, into, named);
         var written = new HashSet<string>(System.StringComparer.Ordinal);
         foreach (var fiItem in fieldInitItems)
         {
@@ -1487,10 +1495,16 @@ internal sealed partial class ZigLowering
             written.Add(fname);   // set before the array check, so the defaults pass doesn't re-add it
             // A zero-length array field (`.data = .{}`, task #197) has no storage to fill.
             if (ftype.Unqualified is CType.Array { Slots: 0 }) { continue; }
+            CExpr Field(CExpr whole) => new Member(whole, fname, false) { Type = ftype, IsLValue = true };
             // C#'s zero-init is what an all-zero array field needs.
-            if (ftype.Unqualified is CType.Array place && IsZeroArrayValue(fi.Arg3, place)) { continue; }
-            members.Add(new FieldInit(fname, ftype, FieldValue(LowerExprSink(fi.Arg3, ftype), ftype)));
+            if (ftype.Unqualified is CType.Array place && IsZeroArrayValue(fi.Arg3, place))
+            {
+                if (fi.Arg3.Content is not Zig.UndefinedLit) { stored.LeaveOut(() => LowerExprSink(fi.Arg3, ftype), ftype, Field); }
+                continue;
+            }
+            members.Add(new FieldInit(fname, ftype, FieldValue(stored.Lower(fi.Arg3, ftype, Field), ftype)));
         }
+        var given = members.Count;
         // Materialize a declared default (`field: T = expr`, std S9) for any field OMITTED from the
         // literal — Zig fills it from the field's default. Fields with NO default that are omitted keep
         // C#'s zero-init (a documented leniency; Zig would require them to be set).
@@ -1513,6 +1527,11 @@ internal sealed partial class ZigLowering
                     members.Add(new FieldInit(f.Name, f.Type, reifiedDefault));
                 }
             }
+        }
+        if (stored.InPlace(members.Skip(given).Select(m => (m.Value, (System.Func<CExpr, CExpr>)(whole => new Member(whole, m.Name, false) { Type = m.FieldType, IsLValue = true }))).ToList())
+            is { } inPlace)
+        {
+            return inPlace;
         }
         var values = members.Select(m => m.Value).ToList();
         CopyBeforeLater("struct literal", values, _ => true);
@@ -1647,7 +1666,7 @@ internal sealed partial class ZigLowering
     /// be set. A void variant takes only a void value (<c>.{ .b = {} }</c>, <c>.{ .b = f() }</c>) and is then the
     /// tag-only literal of <see cref="BuildVoidVariant"/>; a value with a side effect runs first, hoisted as a
     /// statement, and is refused where nothing can be hoisted. It is never dropped.</summary>
-    private CExpr BuildUnionInit(IReadOnlyList<Item> fieldInitItems, ZigUnionInfo info)
+    private CExpr BuildUnionInit(IReadOnlyList<Item> fieldInitItems, ZigUnionInfo info, Destination? into = null)
     {
         if (fieldInitItems.Count != 1)
         {
@@ -1670,16 +1689,20 @@ internal sealed partial class ZigLowering
         var payloadNamed = info.PayloadTypeName is { } payloadName
             ? new CType.Named(payloadName)
             : throw new IrUnsupportedException($"internal: union '{info.Name}' has no payload union");
-        var payloadInit = new StructInit(new List<FieldInit>
-        {
-            new FieldInit(variant, payloadType, LowerExprSink(fi.Arg3, payloadType)),
-        }) { Type = payloadNamed };
+        // Where a union is assigned to, zig sets its tag, and then evaluates the payload.
+        var union = new CType.Named(info.Name);
+        var tag = ResolveEnumLit(variant, info.TagType);
+        var stored = new LiteralElements(this, into, union, place => new ExprStmt(
+            new Assign(null, new Member(place, info.TagFieldName, false) { Type = info.TagType, IsLValue = true }, tag) { Type = info.TagType }));
+        var payload = stored.Lower(fi.Arg3, payloadType, place => LowerFieldOfValue(place, fi.Arg3, variant));
+        if (stored.InPlace([]) is { } whole) { return whole; }
+        var payloadInit = new StructInit(new List<FieldInit> { new FieldInit(variant, payloadType, payload) }) { Type = payloadNamed };
         var members = new List<FieldInit>
         {
-            new FieldInit(info.TagFieldName, info.TagType, ResolveEnumLit(variant, info.TagType)),
+            new FieldInit(info.TagFieldName, info.TagType, tag),
             new FieldInit(info.PayloadFieldName, payloadNamed, payloadInit),
         };
-        return new StructInit(members) { Type = new CType.Named(info.Name) };
+        return new StructInit(members) { Type = union };
     }
 
     /// <summary>The value of <c>.{ .variant = value }</c> for a void variant: it has no storage, so all that is left of
@@ -1956,7 +1979,7 @@ internal sealed partial class ZigLowering
                 return LowerWrittenTry(LowerExprSink(tdl.Arg1, sink));
             // `.{ 1, 5, 9, 5 }` at a SIMD-vector sink: one lane per element (T5).
             case Zig.AnonStructInit vecInit when sink?.Unqualified is CType.Vector vecSink:
-                return LowerVectorLiteral(Flatten(vecInit.Arg2), vecSink);
+                return LowerVectorLiteral(Flatten(vecInit.Arg2), vecSink, _destinations.GetValueOrDefault(expr));
             // `.{ … }` at an OPTIONAL sink (std.StaticStringMap.getLongestPrefix's `return .{ .key = …, .value = … }` from a `?KV`
             // function, task #100; `.{ 1, 2, 3 }` at a `?[3]u16`, task #151, or at an optional vector): the literal is the
             // payload, as zig result-locates it through the optional.

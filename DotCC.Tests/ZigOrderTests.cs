@@ -12,8 +12,9 @@ namespace DotCC.Tests;
 /// <summary>
 /// The order of evaluation in zig: every operand is read at its turn, from left to right, and evaluated once (GH #628, #620).
 /// C# does the same, except that what takes statements runs ahead of the whole statement, so an operand that they could change,
-/// or that does something itself, is held in a temp ahead of them. That each value is the one zig has is the job of the programs
-/// <c>order_*</c> and <c>once_*</c>.
+/// or that does something itself, is held in a temp ahead of them. An anonymous literal that is assigned is stored element by
+/// element (GH #621). That each value is the one zig has is the job of the programs <c>order_*</c>, <c>once_*</c> and
+/// <c>element_by_element</c>.
 /// </summary>
 [Collection("ZigFrontend")]
 public sealed class ZigOrderTests
@@ -112,4 +113,21 @@ public sealed class ZigOrderTests
     [InlineData("const r = [2][2]u32{ made().m, .{ 1, k } }; return r[1][1];", @"S (\w+) = made\(\); uint\* \w+ = stackalloc uint\[\]\{ \1\.m\[0\], \1\.m\[1\], 1, k \};")]
     [InlineData("return @intCast(made().m.len);", @"\{ S \w+ = made\(\); return \(uint\)2UL; \}")]
     public void A_returned_array_is_made_once(string body, string expected) => EmitZig(body).ShouldMatch(expected);
+
+    /// <summary>An assigned literal without a type is stored element by element, in the order it is written, when that can be
+    /// told from storing the whole: an element reads what an earlier one has stored.</summary>
+    [Theory]
+    [InlineData("l = .{ l[2], l[0], l[1] }; return 0;", "{ l[0] = l[2]; l[1] = l[0]; l[2] = l[1]; return 0; }")]
+    [InlineData("s = .{ .b = s.a, .a = s.b }; return 0;", "{ s.b = s.a; s.a = s.b; ")]
+    [InlineData("u = .{ .n = switch (u) { .n => 1, .s => 2 } }; return 0;", "{ u.__tag = U_Tag.n; u.__payload.n = ")]
+    [InlineData("var o: ?S = null; o = .{ .a = if (o == null) 1 else 2 }; return o.?.a;", "if (!Cond.B(o.HasValue)) o = default(S); (*ZigMem.Unwrap(&o)).a = (o == null ? ")]
+    public void An_assigned_literal_is_stored_element_by_element(string body, string expected) => EmitZig(body).ShouldContain(expected);
+
+    /// <summary>One with a type is a value first, and one whose elements cannot tell is stored as a whole.</summary>
+    [Theory]
+    [InlineData("l = [3]u32{ l[2], l[0], l[1] }; return 0;", "stackalloc uint[]{ l[2], l[0], l[1] }; ZigMem.CopyForwards<uint>(new Slice<uint>(l, 3UL), ")]
+    [InlineData("l = .{ 1, 2, k }; return 0;", "stackalloc uint[]{ 1, 2, k }; ZigMem.CopyForwards<uint>(new Slice<uint>(l, 3UL), ")]
+    [InlineData("s = .{ .a = k, .b = k + 1 }; return 0;", "{ s = S.__dotcc_init(new S { a = k, b = k + (uint)(1) }, m: [3, 4]); return 0; }")]
+    [InlineData("u = .{ .n = k }; return 0;", "{ u = new U { __tag = U_Tag.n, __payload = new U_Payload { n = k } }; return 0; }")]
+    public void A_literal_that_makes_a_value_first_is_stored_as_a_whole(string body, string expected) => EmitZig(body).ShouldContain(expected);
 }

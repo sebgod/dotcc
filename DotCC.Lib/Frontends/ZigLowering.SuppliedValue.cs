@@ -174,6 +174,9 @@ internal sealed partial class ZigLowering
     {
         public required Symbol Temp { get; init; }
 
+        /// <summary>Where the value goes after the temp, for the literals among the suppliers.</summary>
+        public Destination? Into { get; init; }
+
         /// <summary>The statement of each supplier so far and the value that it is to store, when the type is known
         /// (<see cref="Settle"/>).</summary>
         public List<(ExprStmt Store, CExpr Value)> Stores { get; } = new();
@@ -189,7 +192,10 @@ internal sealed partial class ZigLowering
 
     /// <summary>The next supplier of <paramref name="target"/>, lowered at the type that the value is wanted at.</summary>
     private CExpr LowerSupplier(SuppliedValue target, Item item)
-        => target.Sink is { } sink ? LowerExprSink(item, sink) : LowerBeside(target.Hint, item);
+    {
+        using var stored = StoredIn(item, (target as FilledTemp)?.Into);
+        return target.Sink is { } sink ? LowerExprSink(item, sink) : LowerBeside(target.Hint, item);
+    }
 
     /// <summary>A value that no type is wanted of, but that meets others, which have the type <paramref name="hint"/> so far. It
     /// does not have to fit that type, so it is lowered on its own, unless it is of a form that has no type of its own

@@ -25,8 +25,8 @@ internal sealed partial class ZigLowering
     /// consumer outside can read it. The end label wraps an empty block (<c>__blkN_end: { }</c>) so a
     /// following declaration is legal — a C# label can't directly precede a declaration (CS1023).</summary>
     /// <param name="beside">The type of what the value meets (<see cref="SuppliedValue.Beside"/>).</param>
-    private CStmt LowerLabeledValueBlock(string label, Item blockItem, CType? sink, Func<Symbol, CStmt> consume, CType? beside)
-        => LowerLabeledValueBody(label, () => LowerBlock(blockItem), sink, consume, beside);
+    private CStmt LowerLabeledValueBlock(string label, Item blockItem, CType? sink, Func<Symbol, CStmt> consume, CType? beside, Destination? into)
+        => LowerLabeledValueBody(label, () => LowerBlock(blockItem), sink, consume, beside, into);
     /// <summary>True for a labeled value: a labeled block (<c>blk: { … }</c>) or a labeled switch
     /// (<c>sw: switch (x) { … break :sw v; … }</c>, std.math.shl).</summary>
     private static bool IsLabeledValue(Item item) => item.Content is Zig.LabeledBlock or Zig.LabeledSwitch;
@@ -34,8 +34,9 @@ internal sealed partial class ZigLowering
     /// labeled switch's body is the switch as a STATEMENT, each prong's <c>break :label v</c> filling the result temp.</summary>
     private CStmt LowerLabeledValue(Item labeled, CType? sink, Func<Symbol, CStmt> consume, CType? beside = null) => labeled.Content switch
     {
-        Zig.LabeledBlock lb => LowerLabeledValueBlock(Tok(lb.Arg0), lb.Arg2, sink, consume, beside),
-        Zig.LabeledSwitch { Arg2.Content: Zig.SwitchExpr sw } ls => LowerLabeledValueBody(Tok(ls.Arg0), () => LowerContinuableSwitchBody(Tok(ls.Arg0), sw.Arg2, sw.Arg5), sink, consume, beside),
+        Zig.LabeledBlock lb => LowerLabeledValueBlock(Tok(lb.Arg0), lb.Arg2, sink, consume, beside, _destinations.GetValueOrDefault(labeled)),
+        Zig.LabeledSwitch { Arg2.Content: Zig.SwitchExpr sw } ls => LowerLabeledValueBody(Tok(ls.Arg0), () => LowerContinuableSwitchBody(Tok(ls.Arg0), sw.Arg2, sw.Arg5), sink, consume, beside,
+            _destinations.GetValueOrDefault(labeled)),
         _ => throw new IrUnsupportedException("internal: not a labeled value: " + (labeled.Content?.GetType().Name ?? "null")),
     };
     /// <summary>A labeled switch's own body as a value (<see cref="LowerLabeledSwitchBody"/>), which a <c>continue
@@ -84,14 +85,14 @@ internal sealed partial class ZigLowering
     }
     /// <summary>The core of <see cref="LowerLabeledValueBlock"/>: <paramref name="lowerBody"/> lowers the body while the
     /// label's break target is pushed.</summary>
-    private CStmt LowerLabeledValueBody(string label, Func<CStmt> lowerBody, CType? sink, Func<Symbol, CStmt> consume, CType? beside)
+    private CStmt LowerLabeledValueBody(string label, Func<CStmt> lowerBody, CType? sink, Func<Symbol, CStmt> consume, CType? beside, Destination? into = null)
     {
         var n = _blockLabelCounter++;
         var endLabel = "__blk" + n + "_end";
         // Declared with a provisional type; retyped below once the result type is resolved. The
         // counter-unique name never collides, so declaring it up front is safe.
         var temp = _symbols.Declare(new Symbol { Name = "__blk" + n, Kind = SymKind.Var, Type = sink ?? CType.Int });
-        var target = new LabeledBlockTarget(this) { Label = label, Temp = temp, EndLabel = endLabel, Sink = sink, Beside = beside };
+        var target = new LabeledBlockTarget(this) { Label = label, Temp = temp, EndLabel = endLabel, Sink = sink, Beside = beside, Into = into };
         _labeledBlocks.Push(target);
         var body = lowerBody();   // each `break :label v` reads `target` via LowerLabeledBreak
         _labeledBlocks.Pop();
