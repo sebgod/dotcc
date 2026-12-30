@@ -952,8 +952,9 @@ internal sealed partial class CSharpBackend
         var elem = Cs(a.Element);
         string value;
         if (a.CountExpr is not { } countExpr) { throw new IrUnsupportedException($"the array '{a.Sym.Name}' has no size"); }
-        if (FoldConst(countExpr, out var count))
+        if (ConstantValue(countExpr) is { } known)
         {
+            var count = (long)known;
             value = a.Inits is { } inits ? FilledArray(storage, a.Element, count, inits).Text : CallArray(storage, a.Element, count);
         }
         else
@@ -1743,20 +1744,17 @@ internal sealed partial class CSharpBackend
     /// <summary>Whether <paramref name="b"/> is unsigned <c>+</c>, <c>-</c> or <c>*</c> over constants whose
     /// exact result leaves the type's range: C wraps it (C11 6.2.5p9), where C# rejects the
     /// constant's overflow in its checked folding (CS0220).</summary>
-    private static bool UnsignedConstantWraps(Binary b)
-    {
-        if (b.Op is not (BinOp.Add or BinOp.Sub or BinOp.Mul)
-            || b.Type.Unqualified is not CType.Prim { Integer: true, Signed: false, Bytes: var bytes }
-            || !FoldConst(b.Left, out var l) || !FoldConst(b.Right, out var r))
-        {
-            return false;
-        }
-        var mask = bytes >= 8 ? ulong.MaxValue : (1UL << (bytes * 8)) - 1;
-        var ul = (Int128)(unchecked((ulong)l) & mask);
-        var ur = (Int128)(unchecked((ulong)r) & mask);
-        var exact = b.Op switch { BinOp.Add => ul + ur, BinOp.Sub => ul - ur, _ => ul * ur };
-        return exact < 0 || exact > mask;
-    }
+    private bool UnsignedConstantWraps(Binary b) =>
+        b.Op is BinOp.Add or BinOp.Sub or BinOp.Mul
+        && b.Type.Unqualified is CType.Prim { Integer: true, Signed: false } type
+        && ConstantValue(b.Left) is { } left && ConstantValue(b.Right) is { } right
+        && type.WithOverflow(b.Op, type.Wrap(left), type.Wrap(right)) is { Overflowed: true };
+
+    /// <summary>The value of the C constant expression <paramref name="e"/> at its C type, from the shared evaluator
+    /// (<see cref="IrModule.ConstEval128"/>), or null. The <see cref="IsConstExpr"/> guard comes first: the evaluator
+    /// also reads zig's comptime variables (by now at their last value) and top-level constants, which are no constants
+    /// to C#.</summary>
+    private Int128? ConstantValue(CExpr e) => IsConstExpr(e) ? _module?.ConstEval128(e) : null;
 
     /// <summary>The text of a member access's base. A <c>.</c> member of a volatile struct or union
     /// is reached through the aggregate's own storage: the member itself is the volatile access (it
@@ -1810,7 +1808,8 @@ internal sealed partial class CSharpBackend
         if (from == to || Cs(common.Unqualified) == to || CsConvertsFreely(from, to)) { return true; }
         return common is CType.Prim { Integer: true, Signed: var signed }
             && (op is not (BinOp.Div or BinOp.Mod)
-                || FoldConst(a.Value, out var k) && k > 0 && ConstFitsTarget(k, to) && (signed || target is CType.Prim { Signed: false }));
+                || ConstantValue(a.Value) is { } k && k > 0 && k <= long.MaxValue && ConstFitsTarget((long)k, to)
+                    && (signed || target is CType.Prim { Signed: false }));
     }
 
     /// <summary>How many elements of the C# pointer one step of a pointer of type <paramref name="t"/> covers. A pointer to
@@ -2562,7 +2561,7 @@ internal sealed partial class CSharpBackend
     /// cast truncates to its width) and emit the literal instead.</summary>
     private string CaseValue(CExpr ce, CType subject)
     {
-        if (ContainsPointerCast(ce) && FoldConst(ce, out var v))
+        if (ContainsPointerCast(ce) && ConstantValue(ce) is { } v)
         {
             var st = subject.Unqualified is CType.Prim { Integer: true } sp ? Cs(sp) : "long";
             return $"unchecked(({st})({v.ToString(System.Globalization.CultureInfo.InvariantCulture)}))";
@@ -2578,50 +2577,6 @@ internal sealed partial class CSharpBackend
         Binary b => ContainsPointerCast(b.Left) || ContainsPointerCast(b.Right),
         _ => false,
     };
-
-    /// <summary>Full constant fold over the case-label grammar (literals, enum
-    /// constants, unary <c>+ - ~</c>, the binary integer operators, casts) —
-    /// wider than <see cref="TryConstInt"/>, which deliberately stays cast-opaque
-    /// for the range-check rules.</summary>
-    private static bool FoldConst(CExpr e, out long v)
-    {
-        switch (e)
-        {
-            case LitInt { Value: { } lv }: v = lv; return true;
-            case EnumConstRef ec: v = ec.Sym.ConstValue; return true;
-            case SizeOfExpr so when ConstantSizeOf(so.Of) is { } size: v = size; return true;
-            case Paren p: return FoldConst(p.Inner, out v);
-            case ComptimeFold { Resolved: { } r }: return FoldConst(r, out v);
-            case Cast c when FoldConst(c.Operand, out v):
-                if (c.Target.Unqualified is CType.Prim { Integer: true } tp) { v = unchecked((long)tp.Wrap(v)); }
-                return true; // pointer (and other reinterpret) casts preserve the value
-            case Unary u when FoldConst(u.Operand, out v):
-                switch (u.Op)
-                {
-                    case UnOp.Neg: v = -v; return true;
-                    case UnOp.Plus: return true;
-                    case UnOp.BitNot: v = ~v; return true;
-                }
-                break;
-            case Binary b when FoldConst(b.Left, out var l) && FoldConst(b.Right, out var r):
-                switch (b.Op)
-                {
-                    case BinOp.Add: v = l + r; return true;
-                    case BinOp.Sub: v = l - r; return true;
-                    case BinOp.Mul: v = l * r; return true;
-                    case BinOp.Div when r != 0: v = l / r; return true;
-                    case BinOp.Mod when r != 0: v = l % r; return true;
-                    case BinOp.Shl: v = l << (int)r; return true;
-                    case BinOp.Shr: v = l >> (int)r; return true;
-                    case BinOp.BitAnd: v = l & r; return true;
-                    case BinOp.BitOr: v = l | r; return true;
-                    case BinOp.BitXor: v = l ^ r; return true;
-                }
-                break;
-        }
-        v = 0;
-        return false;
-    }
 
     /// <summary>The size of a type whose C# <c>sizeof</c> is a C# CONSTANT (an arithmetic or enum type, or an array of
     /// them), or null: a pointer's or a struct's is computed at run time. The C# compiler folds arithmetic over a

@@ -143,6 +143,28 @@ public sealed class CoercionPinsTests
     }
 
     [Fact]
+    public void An_unsigned_wrap_is_found_at_the_constants_value_in_its_C_type()
+    {
+        // `~0u / 2 * 3` is 0 to a fold in signed 64 bits, a conditional has a value too, and a 64-bit
+        // literal can be above long.MaxValue (GH #391). Constants that fit stay bare.
+        var emitted = Emit("""
+            int main(void) {
+                unsigned int quotient = ~0u / 2 * 3;
+                unsigned int chosen = (1 ? ~0u : 0u) + 2u;
+                unsigned long wide = 18446744073709551615ul * 18446744073709551615ul;
+                unsigned int half = ~0u / 2 * 1;
+                unsigned int small = 3u * 4u;
+                return (int)(quotient + chosen + wide + half + small);
+            }
+            """);
+        emitted.ShouldContain("quotient = unchecked(");
+        emitted.ShouldContain("chosen = unchecked(");
+        emitted.ShouldContain("wide = unchecked(");
+        emitted.ShouldNotContain("half = unchecked(");
+        emitted.ShouldNotContain("small = unchecked(");
+    }
+
+    [Fact]
     public void An_unsigned_shift_count_in_a_compound_shift_is_an_int()
     {
         // longobject.c's `accum >>= remshift` with an unsigned count.
