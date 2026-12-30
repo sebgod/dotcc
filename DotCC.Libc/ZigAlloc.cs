@@ -386,7 +386,7 @@ public static unsafe class ZigAlloc
     /// size-derived value is an approximation — exact alignment is not modeled (documented in
     /// <see cref="Alignment"/>). It caps at 16, which is why the C heap (≥16-aligned) and the arena
     /// (16-aligned data start) satisfy every request dotcc can generate.</summary>
-    internal static Alignment AlignOf<T>()
+    public static Alignment AlignOf<T>()
     {
         // An array element asks for its ELEMENT's alignment, as zig does (`[4]u8` is 1), not its own size's (GH #481).
         if (default(T) is IZigArrayValue array) { return new Alignment(array.ZigAlignment); }
