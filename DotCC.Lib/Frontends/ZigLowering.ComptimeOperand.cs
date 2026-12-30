@@ -14,10 +14,22 @@ internal sealed partial class ZigLowering
     /// a function that the operand calls is not, nor is a const's initializer that is lowered for a use of its own.</summary>
     private bool WrittenComptime { get; set; }
 
+    /// <summary>The operand that <see cref="LowerComptimeOperand"/> computed last, with its value.</summary>
+    private (Item Operand, CExpr Value)? _computedOperand;
+
+    /// <summary>A value that a check of a declaration's initializer already computed, for the declaration to take, once.
+    /// Computing it again would run its comptime calls again (a <c>comptime st.take(null)</c> would take twice).</summary>
+    private (Item Operand, CExpr Value)? _operandToReuse;
+
     /// <summary>Lower the operand of a written <c>comptime</c>, at <paramref name="sink"/> when the place has a type. The
     /// value is folded at once where it can be, else after the last body is lowered.</summary>
     private CExpr LowerComptimeOperand(Item operand, CType? sink)
     {
+        if (_operandToReuse is { } computed && ReferenceEquals(computed.Operand, operand))
+        {
+            _operandToReuse = null;
+            return computed.Value;
+        }
         _symbols.EnterScope();
         var outer = WrittenComptime;
         WrittenComptime = true;
@@ -31,7 +43,7 @@ internal sealed partial class ZigLowering
                 inner = sink is null ? LowerExpr(operand) : LowerExprSink(operand, sink);
                 ahead = [.. _hoist ?? []];
             }
-            if (ahead.Count > 0) { return RunComptimeOperand(inner, ahead); }
+            if (ahead.Count > 0) { return Computed(operand, RunComptimeOperand(inner, ahead)); }
             // A string literal, or a name of known text, is a pointer to static bytes, which `comptime` leaves as it is. Its
             // value as an array would be a copy in the frame, which a pointer to it may outlive.
             var isLiteral = IsStringLiteralValue(inner);
@@ -46,9 +58,9 @@ internal sealed partial class ZigLowering
             {
                 if (isLiteral) { return inner; }
                 // A folded `a or b` is zig's `bool`, though the IR types the operator C's `int`.
-                if (now is LitBool) { return new ComptimeFold(inner) { Type = CType.Bool, Resolved = now }; }
+                if (now is LitBool) { return Computed(operand, new ComptimeFold(inner) { Type = CType.Bool, Resolved = now }); }
                 fold.Resolved = now;
-                return fold;
+                return Computed(operand, fold);
             }
             // At a typed place, an aggregate or a curated value (the runtime `Alignment` carrier) that does not fold is a
             // pure expression, which stays as it is.
@@ -61,6 +73,13 @@ internal sealed partial class ZigLowering
             WrittenComptime = outer;
             _symbols.ExitScope();
         }
+    }
+
+    /// <summary>Note that <paramref name="operand"/> has been computed to <paramref name="value"/>.</summary>
+    private CExpr Computed(Item operand, CExpr value)
+    {
+        _computedOperand = (operand, value);
+        return value;
     }
 
     /// <summary>The value of a <c>comptime</c> operand that needs the statements <paramref name="ahead"/> of itself (a

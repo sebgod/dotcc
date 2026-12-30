@@ -93,7 +93,7 @@ public sealed class ZigComptimeOperandTests
         ("const a = $; return a;", "byte a = (byte)$; return a;"),
         ("const a: u8 = $; return a;", "byte a = (byte)$; return a;"),
         ("return $;", "return (byte)$;"),
-        ("if ($ > 3) return 1; return 0;", "if ($ > 3) return 1; return 0;"),
+        ("if (($) > 3) return 1; return 0;", "if ($ > 3) return 1; return 0;"),
         ("var n: u8 = 0; while (n < $) n += 1; return n;", "byte n = 0; while (n < $) n += (byte)(1); return n;"),
         ("return switch ($) { 4 => 1, 5 => 2, else => 3 };", "return (((byte)$) switch { 4 => 1, 5 => 2, _ => 3 });"),
         ("return id($);", "return id((byte)$);"),
@@ -120,7 +120,7 @@ public sealed class ZigComptimeOperandTests
         ("const a = $; return if (a) 1 else 0;", "return 1;", "return 0;"),
         ("const a: bool = $; return @intFromBool(a);", "CBool a = true; return 1;", "CBool a = false; return 0;"),
         ("if ($) return 1; return 0;", "return 1;", "return 0;"),
-        ("var n: u8 = 0; while ($ and n < 3) n += 1; return n;",
+        ("var n: u8 = 0; while (($) and n < 3) n += 1; return n;",
             "byte n = 0; while (Cond.B(true) && n < 3) n += (byte)(1); return n;",
             "byte n = 0; while (false) n += (byte)(1); return n;"),
         ("return switch ($) { true => 1, false => 2 };", "return 1;", "return 2;"),
@@ -219,7 +219,7 @@ public sealed class ZigComptimeOperandTests
         "byte* a = Libc.L(\"abcd\\0\"u8); return (byte)(4UL + a[2]);")]
     [InlineData("const a: *const [4]u8 = comptime (s.slice() ++ \"cd\"); return @intCast(a.len + a[0]);",
         "byte* a = Libc.L(\"abcd\\0\"u8); return (byte)(4UL + a[0]);")]
-    [InlineData("if (comptime (s.slice() ++ \"cd\").len == 4) return 1; return 0;", "if (4UL == (ulong)(4)) return 1; return 0;")]
+    [InlineData("if ((comptime (s.slice() ++ \"cd\").len) == 4) return 1; return 0;", "if (4UL == (ulong)(4)) return 1; return 0;")]
     public void A_concatenation_reads_a_call(string body, string expected)
         => Run(body).ShouldBe(expected);
 }

@@ -34,9 +34,16 @@ internal sealed partial class ZigLowering
     {
         var declared = typeItem is { } ti ? LowerType(ti) : null;
         CExpr init;
+        _computedOperand = null;
         using (EnterThrowawayHoist()) { init = declared is { } dt ? LowerExprSink(initExpr, dt) : LowerExpr(initExpr); }
         if (init is not ComptimeFold { Resolved: StructInit or StackArray } || _ir.EvalComptimeValue(init) is not { } value)
         {
+            // No aggregate: the declaration takes what was computed here.
+            if (initExpr.Content is Zig.PreComptime written && _computedOperand is { } computed
+                && ReferenceEquals(computed.Operand, written.Arg1))
+            {
+                _operandToReuse = computed;
+            }
             return false;
         }
         var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = declared ?? init.Type });
@@ -124,7 +131,8 @@ internal sealed partial class ZigLowering
             _comptimeValues.Bind(Tok(nameTok), new LitInt(ctValue.ToString(CultureInfo.InvariantCulture), ctValue) { Type = CType.Long });
             return new Seq(new List<CStmt>());
         }
-        return DeclOf(nameTok, typeItem, initExpr, isConst: true);
+        try { return DeclOf(nameTok, typeItem, initExpr, isConst: true); }
+        finally { _operandToReuse = null; }
     }
     /// <summary>A local <c>const NAME = if (c) struct {…} else struct {…};</c> or its captured form over a comptime
     /// optional: the condition folds, and the chosen struct is declared as a local container (with methods and
