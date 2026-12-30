@@ -44,17 +44,17 @@ internal sealed partial class ZigLowering
     /// <c>else</c>), or null when the subject does not fold or the prong captures.</summary>
     private ZigProng? TrySelectConstProng(Item subjectItem, Item prongsItem)
     {
-        CExpr subject;
+        CExpr? subject;
         // A subject with no value lowering (`@typeInfo(T)`, a comptime tag) is the comptime-tag path's, not this one.
         try
         {
-            using (EnterThrowawayHoist()) { subject = LowerExpr(subjectItem); }
+            subject = LoweredAlone(subjectItem);
         }
         catch (IrUnsupportedException)
         {
             return null;
         }
-        if (_ir.ConstEval(subject) is not { } v) { return null; }
+        if (subject is null || _ir.ConstEval(subject) is not { } v) { return null; }
         ZigProng? elseProng = null;
         foreach (var prongItem in Flatten(prongsItem))
         {
@@ -106,7 +106,7 @@ internal sealed partial class ZigLowering
                 {
                     return takenThen ? LowerArmStmt(n.Arg5) : new Seq(new List<CStmt>());
                 }
-                return new If(LowerExpr(n.Arg2), LowerArmStmt(n.Arg5), null);
+                return AfterOperand(n.Arg2, test => new If(test, LowerArmStmt(n.Arg5), null));
             case Zig.IfThenExpr c:
             {
                 var (capture, byRef, _) = PayloadParts(c.Arg4);
@@ -117,7 +117,7 @@ internal sealed partial class ZigLowering
                 {
                     return LowerArmStmt(taken ? ie.Arg5 : ie.Arg8);
                 }
-                return new If(LowerExpr(ie.Arg2), LowerArmStmt(ie.Arg5), LowerArmStmt(ie.Arg8));
+                return AfterOperand(ie.Arg2, test => new If(test, LowerArmStmt(ie.Arg5), LowerArmStmt(ie.Arg8)));
             default:
                 throw new IrUnsupportedException("internal: statement if " + (e.Content?.GetType().Name ?? "null"));
         }
@@ -132,7 +132,7 @@ internal sealed partial class ZigLowering
         // A parenthesized arm (`for (xs) |x| (if (x <= 0) break false) else true`, std's compress/flate/Compress.zig): the
         // parentheses group, so the arm inside is the statement.
         Zig.Grouped g => LowerArmStmt(g.Arg1),
-        _ when IsNoreturnArm(arm) => LowerExitArm(arm),
+        _ when IsNoreturnArm(arm) => LowerFallbackArm(arm),
         _ when IsStatementIf(arm) => LowerStatementIf(arm),
         _ when IsVoidLoop(arm) => LowerStmt(arm),
         Zig.SwitchExpr s => LowerSwitchStmt(s.Arg2, s.Arg5),
@@ -269,17 +269,13 @@ internal sealed partial class ZigLowering
                 ExitComptimeProng();
             }
         }
-        var subject = LowerExpr(subjectItem);
-        RejectUnhandledErrors(subject.Type, prongsItem);
-        if (UnionSubject(subject) is { Info: var info })
+        return AfterOperand(subjectItem, subject =>
         {
-            return LowerUnionSwitch(subject, prongsItem, info);
-        }
-        if (continueLabel is not null)
-        {
-            return LowerRedispatchingSwitch(continueLabel, subject, s => LowerSwitch(s, prongsItem));
-        }
-        return LowerSwitch(subject, prongsItem);
+            RejectUnhandledErrors(subject.Type, prongsItem);
+            return UnionSubject(subject) is { Info: var info } ? LowerUnionSwitch(subject, prongsItem, info)
+                : continueLabel is not null ? LowerRedispatchingSwitch(continueLabel, subject, s => LowerSwitch(s, prongsItem))
+                : LowerSwitch(subject, prongsItem);
+        });
     }
     /// <summary>Lower a non-union <c>switch (subject) { prong, … }</c> to the C IR
     /// <see cref="Switch"/>. Each prong (<c>CaseVals =&gt; Block</c>) becomes a
@@ -746,7 +742,6 @@ internal sealed partial class ZigLowering
             finally { ExitComptimeProng(); }
         }
         if (TryFoldComptimeIntSwitch(subjectItem, prongsItem, sink) is { } folded) { return folded; }
-        var subjectImpure = _hoistImpureSeen;
         var subject = LowerExpr(subjectItem);
         RejectUnhandledErrors(subject.Type, prongsItem);
         // A tagged union is compared by its tag: the labels below are lowered at the tag enum.
@@ -821,7 +816,7 @@ internal sealed partial class ZigLowering
                 + "`const`/`var`/`return`/assignment RHS");
         }
         return isVoid || armHoists.Any(h => h.Count > 0)
-            ? HoistedValueSwitch(subject, subjectImpure, arms, armHoists, resultType)
+            ? HoistedValueSwitch(subject, arms, armHoists, resultType)
             : new SwitchExpr(subject, arms.Select(a => a with { Value = AtPeerType(a.Value, resultType) }).ToList()) { Type = resultType };
     }
     /// <summary>A switch EXPRESSION over a compile-time-known integer whose prongs a runtime C# switch
@@ -843,11 +838,8 @@ internal sealed partial class ZigLowering
         }
         IrModule.CtInt? Eval(Item item)
         {
-            using (EnterThrowawayHoist())
-            {
-                try { return Foresee(LowerExpr(item)) as IrModule.CtInt; }
-                catch (IrUnsupportedException) { return null; }
-            }
+            try { return LoweredAlone(item) is { } lowered ? Foresee(lowered) as IrModule.CtInt : null; }
+            catch (IrUnsupportedException) { return null; }
         }
         if (Eval(subjectItem) is not { } subject) { return null; }
         ZigProng? chosen = null;

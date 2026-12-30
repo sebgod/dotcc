@@ -81,8 +81,7 @@ internal sealed partial class ZigLowering
         // error-union function takes the path above — a follow-up; rare in practice.)
         if (_currentFnRet is CType.Array { Count: not null } retArr)
         {
-            var src = LowerExprSink(valueItem, retArr);
-            return new Return(new ArrayByValReturn(src, retArr.FlatElement, FlatElementCount(retArr)) { Type = retArr });
+            return ReturnArray(LowerExprSink(valueItem, retArr), retArr);
         }
         // The return type is the sink, so `return .member;` / `return .{…};` resolve against
         // a struct/enum-returning function.
@@ -93,8 +92,13 @@ internal sealed partial class ZigLowering
     private CStmt ReturnTemp(Symbol temp)
     {
         var value = new VarRef(temp) { Type = temp.Type };
-        return _currentFnRet is CType.ErrorUnion eu ? ReturnErrorUnion(value, eu) : new Return(value);
+        return _currentFnRet is CType.ErrorUnion eu ? ReturnErrorUnion(value, eu)
+            : _currentFnRet is CType.Array { Count: not null } array ? ReturnArray(value, array) : new Return(value);
     }
+
+    /// <summary>Return a copy of the array <paramref name="source"/> that outlives the function's frame.</summary>
+    private static Return ReturnArray(CExpr source, CType.Array type)
+        => new(new ArrayByValReturn(source, type.FlatElement, FlatElementCount(type)) { Type = type });
 
     /// <summary>Return <paramref name="value"/>, already of the union type, from an error-union function. An error must
     /// pass the function's <c>errdefer</c>s, which are C# catches of a thrown <c>ZigErrorReturn</c> and cannot see a
@@ -291,7 +295,6 @@ internal sealed partial class ZigLowering
     {
         IsControlFlowFallback(expr, out var cfLhs, out var cfIsCatch, out var cfCap, out var cfArm);
         var buf = RequireHoistable(cfIsCatch ? "catch (control-flow fallback)" : "orelse (control-flow fallback)");
-        var savedImpure = _hoistImpureSeen;
         Symbol? anfSym = null;
         var cfStmt = LowerControlFlowFallback(cfLhs, cfIsCatch, cfCap, cfArm, payload =>
         {
@@ -299,7 +302,6 @@ internal sealed partial class ZigLowering
             // A `void` payload (`.e = h() catch return`) has no temp: only the jump is left to emit.
             return ResultTempDecl(anfSym, payload.Type, payload);
         }, resultSink);
-        _hoistImpureSeen = savedImpure;   // the construct's internals are sequenced in the buffer
         if (anfSym is not { } payloadSym)
         {
             throw new IrUnsupportedException("internal: control-flow fallback did not bind a payload");
@@ -318,10 +320,6 @@ internal sealed partial class ZigLowering
     private static bool IsNoreturnArm(Item arm) => IsJumpArm(arm) || arm.Content is Zig.ReturnExpr or Zig.SwitchExprEmpty
         || arm.Content is Zig.IfElseExpr { Arg4: null, Arg7: null } ie && IsNoreturnArm(ie.Arg5) && IsNoreturnArm(ie.Arg8);
 
-    /// <summary>One arm of a noreturn <c>if</c> fallback: a <c>return</c> lowers under its own hoist buffer (its value
-    /// may hoist), a jump as the statement it spells.</summary>
-    private CStmt LowerExitArm(Item arm) => arm.Content is Zig.ReturnExpr ? Hoisted(() => LowerFallbackArm(arm)) : LowerFallbackArm(arm);
-
     /// <summary><c>catch |e| return if (c) a else b</c> (task #146): the condition first, then one of two returns, which is
     /// what the value <c>if</c> under a <c>return</c> means. A comptime-known condition keeps only its return.</summary>
     private CStmt LowerReturnIf(Item condItem, Item thenItem, Item elseItem)
@@ -330,19 +328,19 @@ internal sealed partial class ZigLowering
         {
             return Hoisted(() => LowerReturn(taken ? thenItem : elseItem));
         }
-        var cond = LowerExpr(condItem);
-        return new If(cond, Hoisted(() => LowerReturn(thenItem)), Hoisted(() => LowerReturn(elseItem)));
+        return AfterOperand(condItem, cond => new If(cond, Hoisted(() => LowerReturn(thenItem)), Hoisted(() => LowerReturn(elseItem))));
     }
     /// <summary>Lower a control-flow fallback's ARM (see <see cref="IsControlFlowFallback"/>) to the
     /// statement that runs on the error / none path. Every form reuses the ordinary statement lowering
     /// of the same construct — a <c>return</c>, a (labeled) <c>break</c> / <c>continue</c>, a block —
-    /// so a fallback arm means exactly what that statement means where it stands. The value-yielding
+    /// so a fallback arm means exactly what that statement means where it stands. What its value hoists runs with it, and
+    /// not when there is a value to go on with. The value-yielding
     /// <c>switch</c> arm is handled by the caller (it fills a result, it is not a jump).</summary>
     private CStmt LowerFallbackArm(Item arm) => arm.Content switch
     {
         Zig.ReturnExpr { Arg1: null } => LowerReturnVoid(),
         Zig.ReturnExpr { Arg1.Content: Zig.IfElseExpr { Arg4: null, Arg7: null } ri } when !HasTypeArm(ri) => LowerReturnIf(ri.Arg2, ri.Arg5, ri.Arg8),
-        Zig.ReturnExpr { Arg1: { } returned } => LowerReturn(returned),
+        Zig.ReturnExpr { Arg1: { } returned } => Hoisted(() => LowerReturn(returned)),
         Zig.FbBreak          => LowerUnlabeledBreak(),
         Zig.FbContinue       => new Continue(),
         Zig.FbBreakLabel b   => LowerLabeledLoopJump(Tok(b.Arg2), isContinue: false),
@@ -352,7 +350,7 @@ internal sealed partial class ZigLowering
         Zig.FbContinueLabelValue c => LowerSwitchContinue(Tok(c.Arg2), c.Arg3),
         Zig.FbBlock b        => LowerStmt(b.Arg0),
         Zig.SwitchExprEmpty empty => new ExprStmt(LowerEmptySwitch(empty)),   // `catch |err| switch (err) {}`: an empty error set
-        Zig.IfElseExpr { Arg4: null, Arg7: null } j when IsNoreturnArm(j.Arg5) && IsNoreturnArm(j.Arg8) => LowerIfExits(j.Arg2, () => LowerExitArm(j.Arg5), () => LowerExitArm(j.Arg8)),
+        Zig.IfElseExpr { Arg4: null, Arg7: null } j when IsNoreturnArm(j.Arg5) && IsNoreturnArm(j.Arg8) => LowerIfExits(j.Arg2, () => LowerFallbackArm(j.Arg5), () => LowerFallbackArm(j.Arg8)),
         _ => throw new IrUnsupportedException("internal: fallback arm " + (arm.Content?.GetType().Name ?? "null")),
     };
     /// <summary>Whether a fallback arm can finish NORMALLY — i.e. fall off its end into the code after
@@ -581,11 +579,9 @@ internal sealed partial class ZigLowering
         {
             return sink is null ? LowerExpr(valueItem) : LowerExprSink(valueItem, sink);
         }
-        var savedImpure = _hoistImpureSeen;
         var cond = LowerExpr(condItem);
         var test = exitOnTrue ? cond : new Unary(UnOp.LogNot, cond) { Type = CType.Int };
         var early = exit();
-        _hoistImpureSeen = savedImpure;
         RequireHoistable(what).Add(new If(test, early, null));
         return sink is null ? LowerExpr(valueItem) : LowerExprSink(valueItem, sink);
     }
@@ -596,7 +592,6 @@ internal sealed partial class ZigLowering
     private CStmt LowerIfExits(Item condItem, System.Func<CStmt> thenExit, System.Func<CStmt> elseExit)
     {
         if (TryFoldComptimeCondition(condItem) is { } taken) { return taken ? thenExit() : elseExit(); }
-        var cond = LowerExpr(condItem);
-        return new If(cond, thenExit(), elseExit());
+        return AfterOperand(condItem, cond => new If(cond, thenExit(), elseExit()));
     }
 }

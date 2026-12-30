@@ -2,13 +2,14 @@
 
 using System.Collections.Generic;
 using DotCC.Ir;
+using LALR.CC.LexicalGrammar;
 
 namespace DotCC.Frontends;
 
 /// <summary>Scope guards for the lowering context that is saved, replaced and restored around a nested
 /// lowering — the current container (<see cref="_currentContainer"/>), the container whose consts are being
-/// read (<see cref="_currentConstContainer"/>), the ANF hoist buffer (<see cref="_hoist"/> +
-/// <see cref="_hoistImpureSeen"/>), a symbol scope, and the comptime depth (<see cref="_comptimeDepth"/>).
+/// read (<see cref="_currentConstContainer"/>), the ANF hoist buffer (<see cref="_hoist"/>), a symbol scope, and the
+/// comptime depth (<see cref="_comptimeDepth"/>).
 /// A symbol scope matters most: several <c>Try…</c> helpers catch <see cref="IrUnsupportedException"/> and
 /// carry on, so a scope opened by a lowering that threw would otherwise stay open and bind every later name
 /// in the wrong place. Each used to be a hand-written
@@ -199,47 +200,47 @@ internal sealed partial class ZigLowering
         return false;
     }
 
-    /// <summary>Restores the ANF hoist buffer and its impurity watermark on dispose. See
-    /// <see cref="EnterThrowawayHoist"/> / <see cref="EnterFreshHoist"/>.</summary>
+    /// <summary>Restores the ANF hoist buffer on dispose. See <see cref="EnterThrowawayHoist"/> / <see cref="EnterFreshHoist"/> /
+    /// <see cref="EnterNoHoist"/>.</summary>
     private readonly ref struct HoistScope
     {
         private readonly ZigLowering _owner;
-        private readonly List<CStmt>? _savedBuffer;
-        private readonly bool _savedImpure;
+        private readonly HoistBuffer? _savedBuffer;
 
-        internal HoistScope(ZigLowering owner, List<CStmt>? savedBuffer, bool savedImpure)
+        internal HoistScope(ZigLowering owner, HoistBuffer? buffer)
         {
             _owner = owner;
-            _savedBuffer = savedBuffer;
-            _savedImpure = savedImpure;
+            _savedBuffer = owner._hoist;
+            owner._hoist = buffer;
         }
 
-        public void Dispose()
-        {
-            _owner._hoist = _savedBuffer;
-            _owner._hoistImpureSeen = _savedImpure;
-        }
+        public void Dispose() => _owner._hoist = _savedBuffer;
     }
 
     /// <summary>Lower into a THROWAWAY hoist buffer until the guard is disposed — for a lowering whose
     /// statements must never reach an emitted body: an operand read only for its TYPE (<c>@TypeOf</c>,
-    /// <c>anytype</c> inference) or only for its comptime VALUE (a type body's condition or const). The
-    /// impurity watermark is left as it is, and restored with the buffer.</summary>
-    private HoistScope EnterThrowawayHoist()
+    /// <c>anytype</c> inference) or only for its comptime VALUE (a type body's condition or const).</summary>
+    private HoistScope EnterThrowawayHoist() => EnterFreshHoist();
+
+    /// <summary>What <paramref name="expr"/> lowers to, for a question about its value that is asked instead of evaluating it. Null
+    /// when it needs statements ahead of itself: those are to run, whatever value is left behind them
+    /// (<c>if (c) 4 else return</c> is a 4).</summary>
+    private CExpr? LoweredAlone(Item expr)
     {
-        var scope = new HoistScope(this, _hoist, _hoistImpureSeen);
-        _hoist = new List<CStmt>();
-        return scope;
+        using var hoist = EnterThrowawayHoist();
+        var value = LowerExpr(expr);
+        return _hoist is { Count: > 0 } ? null : value;
     }
 
-    /// <summary>Install a FRESH hoist buffer at an eval-safe statement point until the guard is disposed —
-    /// a new, empty buffer and a cleared impurity watermark (nothing has been evaluated yet in this
-    /// statement). The caller reads <see cref="_hoist"/> before disposing to prepend what was hoisted.</summary>
-    private HoistScope EnterFreshHoist()
-    {
-        var scope = new HoistScope(this, _hoist, _hoistImpureSeen);
-        _hoist = new List<CStmt>();
-        _hoistImpureSeen = false;
-        return scope;
-    }
+    /// <summary>Install a FRESH hoist buffer at an eval-safe statement point until the guard is disposed: nothing has been
+    /// evaluated yet in this statement. The caller reads <see cref="_hoist"/> before disposing to prepend what was
+    /// hoisted.</summary>
+    private HoistScope EnterFreshHoist() => EnterHoist(new HoistBuffer());
+
+    /// <summary><see cref="EnterFreshHoist"/> for a caller that adds to <paramref name="buffer"/> itself.</summary>
+    private HoistScope EnterHoist(HoistBuffer buffer) => new(this, buffer);
+
+    /// <summary>Nothing hoists until the guard is disposed: a statement inside a block that is a value starts for itself, and
+    /// what it needs first is not to run ahead of the statement that the block is in.</summary>
+    private HoistScope EnterNoHoist() => new(this, null);
 }

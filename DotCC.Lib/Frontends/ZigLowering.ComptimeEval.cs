@@ -119,7 +119,7 @@ internal sealed partial class ZigLowering
     private long? ComptimeFoldedLong(Item item)
     {
         if (AsLong(TryEvalComptime(item)) is { } read) { return read; }
-        using (EnterThrowawayHoist()) { return ComptimeLong(LowerExpr(item)); }
+        return LoweredAlone(item) is { } lowered ? ComptimeLong(lowered) : null;
     }
 
     /// <summary>A name bound in one of the comptime maps, as a comptime value.</summary>
@@ -201,22 +201,18 @@ internal sealed partial class ZigLowering
         {
             lo = ComptimeLong(LowerUsizeOperand(loItem));
             hi = hiItem is { } h ? ComptimeLong(LowerUsizeOperand(h)) : bytes.Length;
+            if (_hoist is { Count: > 0 }) { return null; }
         }
         if (lo is not { } l || hi is not { } e || l < 0 || e > bytes.Length || l > e) { return null; }
         return StringValue(bytes.Skip((int)l).Take((int)(e - l)));
     }
 
-    /// <summary>The lowering tier's fallback: lower <paramref name="item"/> (throwaway, so no hoisted statement
-    /// escapes) and run the IR interpreter over it. Null when it does not lower or is not a comptime value.</summary>
+    /// <summary>The lowering tier's fallback: lower <paramref name="item"/> (<see cref="LoweredAlone"/>) and run the IR interpreter
+    /// over it. Null when it does not lower or is not a comptime value.</summary>
     private IrModule.ComptimeValue? EvalByLowering(Item item)
     {
-        CExpr lowered;
-        using (EnterThrowawayHoist())
-        {
-            try { lowered = LowerExpr(item); }
-            catch (IrUnsupportedException) { return null; }
-        }
-        return FromExpr(lowered);
+        try { return LoweredAlone(item) is { } lowered ? FromExpr(lowered) : null; }
+        catch (IrUnsupportedException) { return null; }
     }
 
     /// <summary>A lowered expression as a comptime value: a string literal as its bytes, an integer or bool literal

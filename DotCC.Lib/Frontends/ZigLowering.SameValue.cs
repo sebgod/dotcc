@@ -17,14 +17,13 @@ internal sealed partial class ZigLowering
     private CExpr SameValues(Item l, Item r)
     {
         if (TryFoldTypeEquality(l, r) is { } sameType) { return new LitBool(sameType) { Type = CType.Bool }; }
-        var impureBefore = _hoistImpureSeen;
         var (left, right) = (LowerExpr(l), LowerExpr(r));
         var type = PeerOfArms((l, left), (r, right));
         if (!IsVoid(type)) { return Same(AtPeerType(left, type), AtPeerType(right, type), type); }
         // There is one value of type `void`, so all that is left of two is what they do.
         foreach (var value in new[] { left, right }.Where(value => !IsErasableVoid(value)))
         {
-            HoistLowered("comparison of `void` values", new List<CStmt>(), value, impureBefore);
+            HoistLowered("comparison of `void` values", new List<CStmt>(), value);
         }
         return new LitBool(true) { Type = CType.Bool };
     }

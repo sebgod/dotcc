@@ -241,9 +241,13 @@ internal sealed partial class ZigLowering
     /// <summary>A tuple as the array of type <paramref name="sink"/> that zig converts it into, element by element.</summary>
     private CExpr ArrayOfTuple(CExpr value, CType.Tuple tuple, CType.Array sink)
     {
-        IEnumerable<CExpr> elements = Unparen(value) is TupleNew literal ? literal.Elements
-            : IsPureReread(value) ? tuple.Elements.Select((_, i) => ElementOfTuple(value, tuple, i))
-            : throw new IrUnsupportedException("zig: a tuple that a call returns, at the place of an array, is not converted yet; bind it to a `const` first");
+        IEnumerable<CExpr> elements;
+        if (Unparen(value) is TupleNew literal) { elements = literal.Elements; }
+        else
+        {
+            var held = Rereadable("tuple at the place of an array", value);
+            elements = tuple.Elements.Select((_, i) => ElementOfTuple(held, tuple, i));
+        }
         return ArrayOfElements(elements.Select(element => AtPeerType(element, sink.Element)).ToList(), sink);
     }
 

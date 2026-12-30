@@ -35,7 +35,7 @@ internal sealed partial class ZigLowering
     private CStmt BindPayload(Symbol capture, CExpr payload, IReadOnlyList<CStmt> body)
     {
         var into = new List<CStmt>();
-        var value = payload.Type.Unqualified is CType.Array array && MayStoreTo(payload, new Seq(body)) ? ArrayValueCopy(payload, array, into) : payload;
+        var value = payload.Type.Unqualified is CType.Array array && MayStoreTo(payload, body) ? ArrayValueCopy(payload, array, into) : payload;
         into.Add(new DeclStmt(new List<LocalDecl> { new(capture, value) }));
         return into.Count == 1 ? into[0] : new Seq(into);
     }
@@ -65,11 +65,13 @@ internal sealed partial class ZigLowering
     private bool IsUnwritable(CExpr lvalue) => OwnVariable(lvalue) is { } variable && IsConstBinding(variable);
 
     /// <summary>The variable whose own storage <paramref name="lvalue"/> names, or null for one reached through a pointer or a
-    /// slice, whose storage may be any.</summary>
+    /// slice, whose storage may be any. A temp that an array was put into names the storage it came from, unless it was
+    /// copied.</summary>
     private Symbol? OwnVariable(CExpr lvalue) => lvalue switch
     {
         Paren p => OwnVariable(p.Inner),
         _ when PointedArrayPointee(lvalue) is not null => null,
+        VarRef { Sym: var s, Type.Unqualified: CType.Array } when !IsVariable(s) && !IsConstBinding(s) && !_arrayCopySources.ContainsKey(s) => null,
         VarRef v => v.Sym,
         Member { Arrow: false } m => OwnVariable(m.Base),
         TupleIndex t => OwnVariable(t.Tuple),
@@ -77,47 +79,85 @@ internal sealed partial class ZigLowering
         _ => null,
     };
 
-    /// <summary>Could running <paramref name="body"/> change the array value <paramref name="array"/>? No for a fresh value (a
-    /// literal, a call's result) and for one nothing can store to. Otherwise yes, unless every effect in the body is a store
-    /// to a variable of its own: a different one than the array's or, for an array reached through a pointer, a scalar
-    /// whose address nothing took. A call may store anywhere, and so may whatever this does not know.</summary>
-    private bool MayStoreTo(CExpr array, CStmt body)
+    /// <summary>Whether two places are in different fields of a struct, or of a tuple: a store to one then leaves the other alone,
+    /// whichever two structs they are in, since none lies inside another of its own type.</summary>
+    private bool InDifferentFields(CExpr a, CExpr b)
     {
-        if (!IsArrayLvalue(array) || IsUnwritable(array)) { return false; }
-        var own = OwnVariable(array);
-        return !Spares(body);
+        foreach (var (owner, field) in FieldsLeadingTo(a))
+        {
+            foreach (var (other, name) in FieldsLeadingTo(b)) { if (owner.Equals(other)) { return field != name; } }
+        }
+        return false;
+    }
 
-        bool SparesTarget(CExpr target) => SparesAll(target) && OwnVariable(target) is { } stored
+    /// <summary>The fields that <paramref name="place"/> is in, from the innermost out to the pointer or the variable that holds them
+    /// all, each with the type it is a field of. (Those of a union overlap, so they tell nothing.)</summary>
+    private IEnumerable<(CType Owner, string Field)> FieldsLeadingTo(CExpr place)
+    {
+        for (CExpr? at = place; at is not null;)
+        {
+            switch (at)
+            {
+                case Paren p: at = p.Inner; break;
+                case DotCC.Ir.Index { Base: { Type.Unqualified: CType.Array } array } when PointerHeldBy(array) is null: at = array; break;
+                case TupleIndex t:
+                    yield return (t.Tuple.Type.Unqualified, t.Index.ToString(CultureInfo.InvariantCulture));
+                    at = t.Tuple;
+                    break;
+                case Member m when PointerHeldBy(m) is null:
+                    if ((m.Arrow && m.Base.Type.Unqualified is CType.Pointer { Pointee: var held } ? held : m.Base.Type).Unqualified is CType.Named { Name: var owner } named
+                        && _ir.StructFieldsOf(owner) is not null && !_ir.StructIsUnion.GetValueOrDefault(owner))
+                    {
+                        yield return (named, m.Field);
+                    }
+                    at = m.Arrow ? null : m.Base;
+                    break;
+                default: yield break;
+            }
+        }
+    }
+
+    /// <summary>Could running <paramref name="body"/> change what <paramref name="place"/> holds? No for a fresh value (a
+    /// literal, a call's result) and for one nothing can store to. Otherwise yes, unless every effect in the body is a store
+    /// to a variable of its own: a different one than the place's or, for a place reached through a pointer, one that the
+    /// compiler declared. For an array there, which a loop would have to copy, a scalar whose address nothing took will do.
+    /// A call may store anywhere that it can reach (<see cref="IsOutOfReach"/>), and so may whatever this does not
+    /// know.</summary>
+    private bool MayStoreTo(CExpr place, IReadOnlyList<CStmt> body)
+    {
+        if (!ExprOperands.IsPlace(place) && !IsArrayLvalue(place) || IsSettled(place)) { return false; }
+        var own = OwnVariable(place);
+        var isArray = place.Type.Unqualified is CType.Array;
+        var outOfReach = own is not null && IsOutOfReach(own);
+        return !body.All(Spares);
+
+        bool SparesTarget(CExpr target) => SparesAll(target) && (InDifferentFields(place, target) || SparesVariable(target));
+
+        bool SparesVariable(CExpr target) => outOfReach ? !ReferenceEquals(OwnVariable(target), own) : OwnVariable(target) is { } stored
             && (own is not null
                 ? !ReferenceEquals(stored, own)
-                : !stored.AddressTaken && stored.Type.Unqualified is (CType.Prim or CType.Enum or CType.Pointer or CType.Slice));
+                : !IsVariable(stored)
+                  || isArray && !stored.AddressTaken && stored.Type.Unqualified is (CType.Prim or CType.Enum or CType.Pointer or CType.Slice));
 
         bool SparesAll(params CExpr?[] parts) => parts.All(part => part switch
         {
-            null or LitInt or LitBool or LitFloat or LitStr or NullPtr or DefaultLit or VarRef or EnumConstRef or SizeOfExpr or OffsetOf
-                or ComptimeFold => true,
+            null => true,
             Assign a => SparesTarget(a.Target) && SparesAll(a.Value),
             Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } step => SparesTarget(step.Operand),
-            Unary u => SparesAll(u.Operand),
-            Paren p => SparesAll(p.Inner),
-            Cast c => SparesAll(c.Operand),
-            BitCast c => SparesAll(c.Operand),
-            Binary b => SparesAll(b.Left, b.Right),
-            CondExpr c => SparesAll(c.Cond, c.Then, c.Else),
-            DotCC.Ir.Index ix => SparesAll(ix.Base, ix.Idx),
-            Member m => SparesAll(m.Base),
-            NullCoalesce n => SparesAll(n.Left, n.Right),
-            SliceNew s => SparesAll(s.Ptr, s.Len),
-            StructInit s => s.Members.All(m => SparesAll(m.Value)),
-            TupleNew t => t.Elements.All(e => SparesAll(e)),
-            TupleIndex t => SparesAll(t.Tuple),
-            ErrUnionOk o => SparesAll(o.Payload),
-            ErrUnionErr e => SparesAll(e.Code),
-            ZigTry t => SparesAll(t.Inner),
-            ZigCatch c => SparesAll(c.Union, c.Fallback),
-            SwitchExpr s => SparesAll(s.Subject) && s.Arms.All(arm => SparesAll(arm.Value)),
-            _ => false,
+            ZigMemCall { Method: "CopyForwards", Args: [SliceNew { Ptr: var into }, var from] } => SparesTarget(into) && SparesAll(from),
+            _ => (outOfReach || !MayStore(part)) && SparesParts(part),
         });
+
+        bool SparesParts(CExpr whole)
+        {
+            var spared = true;
+            ExprOperands.Map(whole, OperandUse.Value, (part, _) =>
+            {
+                spared = spared && SparesAll(part);
+                return part;
+            });
+            return spared;
+        }
 
         bool Spares(CStmt? s) => s switch
         {

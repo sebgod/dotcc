@@ -285,8 +285,7 @@ internal sealed partial class ZigLowering
                     $"zig: '{baseContainer}' has no `const`, `var`, enum member or function '{fieldName}'");
             }
         }
-        var impureBeforeBase = _hoistImpureSeen;
-        return LowerFieldOfValue(LowerExpr(fld.Arg0), fld.Arg0, fieldName, impureBeforeBase);
+        return LowerFieldOfValue(LowerExpr(fld.Arg0), fld.Arg0, fieldName);
     }
 
     /// <summary>The tuple that a value is, or that it points at, which zig dereferences by itself. Null for any other
@@ -303,11 +302,17 @@ internal sealed partial class ZigLowering
     private static TupleIndex ElementOfTuple(CExpr tuple, CType.Tuple type, int position)
         => new(tuple, position, type.Elements[position]) { Type = type.Elements[position], IsLValue = tuple.IsLValue };
 
+    /// <summary>The <c>.len</c> of <paramref name="value"/>, which its type alone tells. What evaluating the value does is done all
+    /// the same.</summary>
+    private CExpr LengthOfType(CExpr value, int length)
+    {
+        if (_comptimeDepth == 0 && HasEffect(value)) { _ = ExprOperands.IsPlace(value) ? Renameable(".len", value) : Rereadable(".len", value); }
+        return ZigLen(length);
+    }
+
     /// <summary>The field <paramref name="fieldName"/> of the value <paramref name="structExpr"/>, lowered from
-    /// <paramref name="baseItem"/>: a struct's, a slice's or an array's, read through a pointer when the value is one.
-    /// <paramref name="impureBeforeBase"/> is <see cref="_hoistImpureSeen"/> as it was before the value was lowered; a
-    /// caller that lowered it with no effect of its own leaves it null.</summary>
-    private CExpr LowerFieldOfValue(CExpr structExpr, Item baseItem, string fieldName, bool? impureBeforeBase = null)
+    /// <paramref name="baseItem"/>: a struct's, a slice's or an array's, read through a pointer when the value is one.</summary>
+    private CExpr LowerFieldOfValue(CExpr structExpr, Item baseItem, string fieldName)
     {
         var arrow = structExpr.Type.Unqualified is CType.Pointer;   // Zig `p.x` auto-derefs
         // Slice `.len` / `.ptr` — the runtime Slice<T> exposes `Len` (ulong) and
@@ -351,10 +356,10 @@ internal sealed partial class ZigLowering
             // A string literal is `*const [N:0]u8` — its `.len` is N, while the lowered array
             // type counts the NUL too (C's `char[N+1]`), as CoerceToSlice already accounts for.
             if (IsStringLiteralValue(structExpr)) { arrLen--; }
-            return new LitInt(arrLen.ToString(System.Globalization.CultureInfo.InvariantCulture), arrLen) { Type = CType.ULong };
+            return LengthOfType(structExpr, arrLen);
         }
         // A TUPLE's `.len` is its element count (std.StaticStringMap.initComptime's `kvs_list.len` over `.{ .{ "one", 1 }, … }`).
-        if (fieldName == "len" && TupleOf(structExpr) is { Type.Unqualified: CType.Tuple lenTuple }) { return ZigLen(lenTuple.Elements.Count); }
+        if (fieldName == "len" && TupleOf(structExpr) is { Type.Unqualified: CType.Tuple lenTuple }) { return LengthOfType(structExpr, lenTuple.Elements.Count); }
         // A TUPLE's `@"0"` field (std.StaticStringMap's `kv.@"0"`, task #100): its element by position, as `t[0]`. The
         // name arrives legalized (`_0`); a tuple has no named fields, so a numeric one is always a position.
         if (TupleOf(structExpr) is { Type.Unqualified: CType.Tuple fieldTuple } tuple
@@ -372,7 +377,7 @@ internal sealed partial class ZigLowering
         if (fieldName == "len" && structExpr.Type.Unqualified is CType.Pointer { Pointee: var lenPointee }
             && lenPointee.Unqualified is CType.Array { Count: int ptrArrLen })
         {
-            return new LitInt(ptrArrLen.ToString(System.Globalization.CultureInfo.InvariantCulture), ptrArrLen) { Type = CType.ULong };
+            return LengthOfType(structExpr, ptrArrLen);
         }
         // `.ptr` through a pointer to an array (`slice.ptr` with `slice = &arr`, std.mem.reverseIterator, task #147): the
         // many-item pointer to its first element, the same address.
@@ -394,8 +399,7 @@ internal sealed partial class ZigLowering
             {
                 if (!IsPureReread(structExpr))
                 {
-                    structExpr = HoistLowered($"read of the void variant .{fieldName} through a side-effecting operand", new List<CStmt>(),
-                        structExpr, impureBeforeBase ?? _hoistImpureSeen);
+                    structExpr = HoistLowered($"read of the void variant .{fieldName} through a side-effecting operand", new List<CStmt>(), structExpr);
                 }
                 return new Member(structExpr, fieldName, arrow) { Type = CType.Void, IsLValue = true };
             }

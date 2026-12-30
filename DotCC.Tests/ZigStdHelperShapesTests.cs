@@ -189,9 +189,10 @@ public sealed class ZigStdHelperShapesTests
     }
 
     [Fact]
-    public void A_compound_assignment_with_a_side_effecting_target_does_not_reorder_its_value()
+    public void A_compound_assignment_reaches_and_reads_its_target_before_its_value()
     {
-        Should.Throw<Exception>(() => EmitZig("""
+        // The index is evaluated and the old value read, then the value runs (GH #628). zig returns 120.
+        string.Join(' ', EmitZig("""
             fn firstOrNull(s: []const u8) ?u8 {
                 if (s.len == 0) return null;
                 return s[0];
@@ -206,7 +207,8 @@ public sealed class ZigStdHelperShapesTests
                 buf[bump() - 1] += if (firstOrNull("x")) |c| c else 0;
                 return buf[0];
             }
-            """)).Message.ShouldContain("can't be hoisted past an earlier side-effecting operand");
+            """).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .ShouldMatch(@"byte (\w+) = \(byte\)\(bump\(\) - 1\); byte (\w+) = buf\[\1\]; byte\? \w+ = firstOrNull\(.*?\} buf\[\1\] = \(byte\)\(\2 \+ \w+\);");
     }
 
     private const string BiasedProgram = """
@@ -4701,9 +4703,9 @@ public sealed class ZigStdHelperShapesTests
     }
 
     [Fact]
-    public void A_multi_dimensional_literal_row_from_a_call_is_not_supported_yet()
+    public void A_multi_dimensional_literal_row_from_a_call_is_made_once()
     {
-        var ex = Should.Throw<CompileException>(() => EmitZig("""
+        var cs = EmitZig("""
             fn mk() [3]u8 {
                 return .{ 1, 2, 3 };
             }
@@ -4711,9 +4713,9 @@ public sealed class ZigStdHelperShapesTests
                 const g = [2][3]u8{ mk(), .{ 4, 5, 6 } };
                 return g[0][1] + g[1][2];
             }
-            """));
-        // Task #152: a row that is neither a literal nor a named array is not spliced in yet. zig returns 8.
-        ex.Message.ShouldContain("a row must be a literal `.{ … }` or name an array");
+            """);
+        // Its elements are read out of one call's array (GH #620). zig returns 8.
+        cs.ShouldMatch(@"byte\* (\w+) = mk\(\);\s+byte\* \w+ = stackalloc byte\[\]\{ \1\[0\], \1\[1\], \1\[2\], 4, 5, 6 \};");
     }
 
     [Fact]
@@ -6132,7 +6134,7 @@ public sealed class ZigStdHelperShapesTests
                 while (i < (get(i) orelse &fb).key) : (i += 1) {}
                 return i;
             }
-            """).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ShouldMatch(@"for \(; ; i \+= \(byte\)\(1\)\) \{ Node\* (\w+) = get\(i\); if \(!\(i < \(\1 != null \? \1 : &fb\)->key\)\) break;");
+            """).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ShouldMatch(@"for \(; ; i \+= \(byte\)\(1\)\) \{ byte (\w+) = i; Node\* (\w+) = get\(i\); if \(!\(\1 < \(\2 != null \? \2 : &fb\)->key\)\) break;");
 
     [Fact]
     public void A_comptime_anytype_function_argument_keys_a_type_returning_generic()
@@ -6215,14 +6217,13 @@ public sealed class ZigStdHelperShapesTests
         // Task #195 (std.SemanticVersion.parse's `.minor = try parseNum(it.next() orelse return error.InvalidVersion)` after
         // `.major = try parseNum(it.first())`): zig evaluates the fields in order, so the earlier field's call is bound to a
         // temp ahead of the later field's hoisted `orelse return`, rather than refused. zig returns 103.
-        cs.ShouldContain("byte __anf0 = ErrUnion.Try(num((It_next(&it) ?? 0)));");
-        cs.ShouldContain("V v = new V { a = __anf0, b = __anf2, c = ErrUnion.Try(num(__anf3)) };");
+        cs.ShouldMatch(@"(?s)byte (\w+) = ErrUnion\.Try\(num\(\(It_next\(&it\) \?\? 0\)\)\);\s+byte\? \w+ = It_next\(&it\);.*?byte (\w+) = ErrUnion\.Try\(num\(\w+\)\);.*?V v = new V \{ a = \1, b = \2, c = ErrUnion\.Try\(num\(\w+\)\) \};");
     }
 
     [Fact]
-    public void A_struct_literal_after_an_impure_operand_still_cannot_hoist_a_field()
+    public void The_fields_of_a_struct_literal_stay_behind_the_operand_to_its_left()
     {
-        var ex = Should.Throw<CompileException>(() => EmitZig("""
+        var cs = EmitZig("""
             const S = struct { a: u8, b: u8 };
             var n: u8 = 0;
             fn side() u8 {
@@ -6235,10 +6236,9 @@ public sealed class ZigStdHelperShapesTests
             pub fn main() u8 {
                 return side() + (S{ .a = side(), .b = opt(side()) orelse return 0 }).b;
             }
-            """));
-        // Task #195: `side()` runs before the literal, so binding the literal's fields ahead of the statement would reorder
-        // them before it; that stays a loud cut. zig returns 4.
-        ex.Message.ShouldContain("can't be hoisted past an earlier side-effecting operand");
+            """);
+        // `side()` runs before the literal, so it is held ahead of the literal's fields (GH #628). zig returns 4.
+        cs.ShouldMatch(@"(?s)byte (\w+) = side\(\);\s+byte (\w+) = side\(\);\s+byte\? (\w+) = opt\(side\(\)\);.*?return \(byte\)\(\1 \+ new S \{ a = \2, b = \w+ \}\.b\);");
     }
 
     [Fact]

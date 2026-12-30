@@ -2951,7 +2951,7 @@ internal sealed partial class CSharpBackend
                 if (ti.Element.Unqualified is CType.Array)
                 {
                     if (Placed(ti) is var place && !ReferenceEquals(place, ti)) { return RenderNode(place); }
-                    if (!NamesObject(ti.Tuple) && ObjectOf(ti.Tuple) is { } held) { return ($"({Cs(ti.Type)})&{TupleField(ti, held)}", PUnary); }
+                    if (!ExprOperands.NamesObject(ti.Tuple) && ObjectOf(ti.Tuple) is { } held) { return ($"({Cs(ti.Type)})&{TupleField(ti, held)}", PUnary); }
                     return RootsAtGlobal(ti)
                         ? ($"({Cs(ti.Type)})System.Runtime.CompilerServices.Unsafe.AsPointer(ref {TupleField(ti)})", PUnary)
                         : ($"({Cs(ti.Type)})&{TupleField(ti)}", PUnary);
@@ -3091,7 +3091,7 @@ internal sealed partial class CSharpBackend
                 // An ARRAY member of an rvalue struct (`(struct S){…}.arr[i]`, `f().arr`) is
                 // inline storage with no address: a fixed buffer or [InlineArray] of an
                 // rvalue can't be indexed or decayed (CS1666/CS1612).
-                if (!m.Arrow && m.Type.Unqualified is CType.Array tempArr && !NamesObject(m.Base) && ObjectOf(m.Base) is { } temp)
+                if (!m.Arrow && m.Type.Unqualified is CType.Array tempArr && !ExprOperands.NamesObject(m.Base) && ObjectOf(m.Base) is { } temp)
                 {
                     var tdot = $"{temp}.{DotCC.EmitHelpers.Id(m.Field)}";
                     return IsFixedBufferType(Cs(tempArr.FlatElement))
@@ -3468,7 +3468,7 @@ internal sealed partial class CSharpBackend
                 return ($"({Cs(u.Type)})System.Runtime.CompilerServices.Unsafe.AsPointer(ref {BareLValue(u.Operand)})", PUnary);
             // &<rvalue>: a C compound literal `&(T){…}` or a Zig typed struct literal `&T{…}`
             // (both lower to a StructInit rvalue). C# forbids `&new T{…}` (CS0211).
-            case UnOp.AddrOf when !NamesObject(u.Operand) && ObjectOf(u.Operand) is { } unnamed: return ($"&{unnamed}", PUnary);
+            case UnOp.AddrOf when !ExprOperands.NamesObject(u.Operand) && ObjectOf(u.Operand) is { } unnamed: return ($"&{unnamed}", PUnary);
             // The slot of a pointer that a tuple holds is an `nint`.
             case UnOp.AddrOf when StoredAsNint(u.Operand): return ($"({Cs(u.Type)})&{BareLValue(u.Operand)}", PUnary);
             // BareLValue so `&` of a volatile lvalue takes the address, not the
@@ -4205,7 +4205,7 @@ internal sealed partial class CSharpBackend
         // A list the call changes in place goes by its address.
         CExpr PassReceiver(CExpr receiver)
         {
-            if (receiver.Type.Unqualified is CType.Pointer || !NamesObject(receiver)) { return PassOwn(receiver); }
+            if (receiver.Type.Unqualified is CType.Pointer || !ExprOperands.NamesObject(receiver)) { return PassOwn(receiver); }
             var pointer = new CType.Pointer(receiver.Type);
             return new Unary(UnOp.Deref, Pass(new Unary(UnOp.AddrOf, receiver) { Type = pointer }, pointer)) { Type = receiver.Type, IsLValue = true };
         }
@@ -4511,17 +4511,6 @@ internal sealed partial class CSharpBackend
         _pending.RemoveRange(start, _pending.Count - start);
         return $"{{ {hoisted}{last}; }}";
     }
-
-    /// <summary>Whether <paramref name="e"/> names an object, not only a value: an lvalue, or a variable, what a pointer
-    /// points at, or a part of either. A part of a value is none, whatever the front end says of it.</summary>
-    private static bool NamesObject(CExpr e) => e switch
-    {
-        VarRef or Index or Unary { Op: UnOp.Deref } => true,
-        Paren p => NamesObject(p.Inner),
-        Member m => m.Arrow || NamesObject(m.Base),
-        TupleIndex t => NamesObject(t.Tuple),
-        _ => e.IsLValue,
-    };
 
     /// <summary>An object that holds the value of <paramref name="e"/>, as the text that names it: C gives one to a compound
     /// literal (C11 6.5.2.5p5) and to a returned struct whose array member is used (6.2.4p8), where C# has only the value.

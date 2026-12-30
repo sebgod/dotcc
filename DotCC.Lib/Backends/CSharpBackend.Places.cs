@@ -23,7 +23,7 @@ internal sealed partial class CSharpBackend
             case Paren p when Placed(p.Inner) is var inner && !ReferenceEquals(inner, p.Inner):
                 return inner;
             // An optional array gives the pointer to its elements, which are in the optional.
-            case Member { Arrow: false, Type.Unqualified: not CType.Array } payload when IsOptionalValue(payload) && NamesObject(payload.Base):
+            case Member { Arrow: false, Type.Unqualified: not CType.Array } payload when IsOptionalValue(payload) && ExprOperands.NamesObject(payload.Base):
             {
                 var optional = new Unary(UnOp.AddrOf, payload.Base) { Type = new CType.Pointer(payload.Base.Type), Pos = payload.Pos };
                 var pointer = new CType.Pointer(payload.Type);

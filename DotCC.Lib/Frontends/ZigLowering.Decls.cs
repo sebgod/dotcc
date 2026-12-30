@@ -1369,21 +1369,6 @@ internal sealed partial class ZigLowering
         return new TupleNew(elems, tt) { Type = tt };
     }
 
-    /// <summary>Is <paramref name="e"/> a pointer expression with no effects (names, fields, casts, and arithmetic over them), so a
-    /// multi-dimensional literal may read one row through it once per element (task #176)?</summary>
-    private static bool IsPureRowPointer(CExpr e) => e switch
-    {
-        VarRef or LitInt => true,
-        Paren p => IsPureRowPointer(p.Inner),
-        Member m => IsPureRowPointer(m.Base),
-        TupleIndex t => IsPureReread(t.Tuple),
-        Cast c => IsPureRowPointer(c.Operand),
-        Binary b => IsPureRowPointer(b.Left) && IsPureRowPointer(b.Right),
-        // A chained slice (`input[input.len - 4 ..][0..4]`, std.hash.XxHash3's hash8): the inner slice is built from pure parts.
-        SliceNew sn => IsPureRowPointer(sn.Ptr) && IsPureRowPointer(sn.Len),
-        _ => false,
-    };
-
     /// <summary>Build an array literal (Milestone K) — a positional `.{e0, e1, …}` at a `[N]T` sink,
     /// or a typed `[N]T{…}` / `[_]T{…}` — as a <see cref="StackArray"/> (a stackalloc'd array value;
     /// the backend hoists it to a block-local pointer temp when used outside an initializer). Each
@@ -1399,30 +1384,31 @@ internal sealed partial class ZigLowering
     /// <summary>The array of type <paramref name="arr"/> with the elements <paramref name="elems"/>, in a literal's form. A
     /// multi-dimensional one (<c>.{ .{ 1, 2, 3 }, .{ 4, 5, 6 } }</c> at a <c>[2][3]u8</c>, task #152) is one flat run of the
     /// innermost element, as the array is laid out and indexed (<c>g[1][0]</c> is <c>(g + 1 * 3)[0]</c>): each row literal,
-    /// itself already flat, is spliced in, and a row that names an array (<c>.{ row, .{ 4, 5, 6 } }</c>) as reads of its flat
-    /// elements, a copy by value.</summary>
-    private static StackArray ArrayOfElements(IReadOnlyList<CExpr> elems, CType.Array arr)
+    /// itself already flat, is spliced in, and any other row (<c>.{ row, .{ 4, 5, 6 } }</c>) as reads of its flat elements, a copy
+    /// by value.</summary>
+    private StackArray ArrayOfElements(IReadOnlyList<CExpr> elems, CType.Array arr) => new(arr.FlatElement,
+        Terminated(arr, arr.Element.Unqualified is CType.Array row ? ElementsOf("array literal", elems, FlatElementCount(row)) : elems)) { Type = arr };
+
+    /// <summary>The first <paramref name="count"/> innermost elements of each of <paramref name="arrays"/>, one array after the other:
+    /// those of a literal as they are, those of any other array as reads of it. So an array that has an effect, or that what is
+    /// evaluated after it may change, is held from its turn on (GH #620).</summary>
+    private List<CExpr> ElementsOf(string what, IReadOnlyList<CExpr> arrays, params ReadOnlySpan<int> count)
     {
-        if (arr.Element.Unqualified is not CType.Array rowType) { return new StackArray(arr.Element, Terminated(arr, elems)) { Type = arr }; }
-        var flat = new List<CExpr>();
-        var rowCount = FlatElementCount(rowType);
-        foreach (var row in elems)
+        var held = arrays.ToArray();
+        // The last one first: what it holds runs between the earlier ones and their reads.
+        for (var i = held.Length - 1; i >= 0; i--)
         {
-            if (row is StackArray literalRow) { flat.AddRange(literalRow.Elems); continue; }
-            // Its elements are read one by one, so a row cut out of an array (`input[0..16].*`, std.hash.XxHash3's mix16, task
-            // #176) has to start at a pointer without effects.
-            if (row is not (VarRef or Member or DotCC.Ir.Index or Unary { Op: UnOp.Deref, Operand: VarRef or LitStr }) && !IsPureRowPointer(row))
-            {
-                throw new IrUnsupportedException(
-                    "zig multi-dimensional array literal: a row must be a literal `.{ … }` or name an array (a local, field or element); "
-                    + $"this row is a {row.GetType().Name}");
-            }
-            for (var k = 0; k < rowCount; k++)
-            {
-                flat.Add(new DotCC.Ir.Index(row, new LitInt(k.ToString(CultureInfo.InvariantCulture), k) { Type = CType.Int }) { Type = arr.FlatElement });
-            }
+            if (held[i] is not StackArray) { held[i] = Rereadable(what, ReadHere(held[i])); }
         }
-        return new StackArray(arr.FlatElement, Terminated(arr, flat)) { Type = arr };
+        var elements = new List<CExpr>();
+        for (var i = 0; i < held.Length; i++)
+        {
+            var (array, own) = (held[i], count[System.Math.Min(i, count.Length - 1)]);
+            var element = ((CType.Array)array.Type.Unqualified).FlatElement;
+            elements.AddRange(array is StackArray literal ? literal.Elems.Take(own)
+                : Enumerable.Range(0, own).Select(k => (CExpr)new DotCC.Ir.Index(array, IntLit(k)) { Type = element }));
+        }
+        return elements;
     }
 
     /// <summary>Lower the positional elements of an array literal, each at <paramref name="element"/>
@@ -1438,7 +1424,7 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     "zig array literal must use positional elements (`.{a, b}` / `[N]T{a, b}`), not `.field = …`");
             }
-            elems.Add(LowerExprSink(pos.Arg0, element));
+            elems.Add(element.Unqualified is CType.Array ? LowerSpliced(pos.Arg0, element) : LowerExprSink(pos.Arg0, element));
         }
         return elems;
     }
@@ -1492,36 +1478,19 @@ internal sealed partial class ZigLowering
     {
         var members = new List<FieldInit>();
         var written = new HashSet<string>(System.StringComparer.Ordinal);
-        // A later field that hoists spills the earlier impure ones ahead of itself (task #195). Only when nothing impure
-        // precedes the literal in its statement: then spilling reorders nothing.
-        var outerSpill = _siblingSpill;
-        var spill = _hoist is { } spillBuffer && !_hoistImpureSeen ? new SiblingSpillFrame(outerSpill, spillBuffer, members) : null;
-        if (spill is not null) { _siblingSpill = spill; }
-        try
+        foreach (var fiItem in fieldInitItems)
         {
-            foreach (var fiItem in fieldInitItems)
-            {
-                var fi = (Zig.FieldInit)fiItem.Content!;   // FieldInit -> '.' IDENT '=' Expr
-                var fname = Tok(fi.Arg1);
-                var ftype = _ir.StructFieldType(named, fname)
-                    ?? throw new IrUnsupportedException($"struct '{named.Name}' has no field '{fname}'");
-                written.Add(fname);   // set before the array check, so the defaults pass doesn't re-add it
-                // A zero-length array field (`.data = .{}`, task #197) has no storage to fill.
-                if (ftype.Unqualified is CType.Array { Slots: 0 }) { continue; }
-                // C#'s zero-init is what an all-zero array field needs.
-                if (ftype.Unqualified is CType.Array place && IsZeroArrayValue(fi.Arg3, place)) { continue; }
-                // Within the frame the watermark counts this field alone; an earlier field's impurity is held in the frame.
-                if (spill is not null) { _hoistImpureSeen = false; }
-                members.Add(new FieldInit(fname, ftype, FieldValue(LowerExprSink(fi.Arg3, ftype), ftype)));
-                if (spill is not null && _hoistImpureSeen) { spill.ImpureUnspilled.Add(members.Count - 1); }
-            }
+            var fi = (Zig.FieldInit)fiItem.Content!;   // FieldInit -> '.' IDENT '=' Expr
+            var fname = Tok(fi.Arg1);
+            var ftype = _ir.StructFieldType(named, fname)
+                ?? throw new IrUnsupportedException($"struct '{named.Name}' has no field '{fname}'");
+            written.Add(fname);   // set before the array check, so the defaults pass doesn't re-add it
+            // A zero-length array field (`.data = .{}`, task #197) has no storage to fill.
+            if (ftype.Unqualified is CType.Array { Slots: 0 }) { continue; }
+            // C#'s zero-init is what an all-zero array field needs.
+            if (ftype.Unqualified is CType.Array place && IsZeroArrayValue(fi.Arg3, place)) { continue; }
+            members.Add(new FieldInit(fname, ftype, FieldValue(LowerExprSink(fi.Arg3, ftype), ftype)));
         }
-        finally
-        {
-            _siblingSpill = outerSpill;
-        }
-        // What is still held back is still unsequenced: the watermark says so again for the rest of the statement.
-        if (spill is not null) { _hoistImpureSeen = spill.ImpureUnspilled.Count > 0; }
         // Materialize a declared default (`field: T = expr`, std S9) for any field OMITTED from the
         // literal — Zig fills it from the field's default. Fields with NO default that are omitted keep
         // C#'s zero-init (a documented leniency; Zig would require them to be set).
@@ -1545,7 +1514,9 @@ internal sealed partial class ZigLowering
                 }
             }
         }
-        return new StructInit(members) { Type = named };
+        var values = members.Select(m => m.Value).ToList();
+        CopyBeforeLater("struct literal", values, _ => true);
+        return new StructInit(members.Select((m, i) => m with { Value = values[i] }).ToList()) { Type = named };
     }
 
     /// <summary>A lowered value as the one a struct literal gives a field of type <paramref name="fieldType"/>. An array
@@ -1716,12 +1687,11 @@ internal sealed partial class ZigLowering
     /// buffer (<see cref="HoistLowered"/>), which refuses where that would reorder or repeat it.</summary>
     private void RunVoidVariantValue(string variant, Item valueItem)
     {
-        var savedImpure = _hoistImpureSeen;
         var value = LowerExprSink(valueItem, CType.Void);
         if (IsUnreachableCallExpr(value)) { value = value with { Type = CType.Void }; }
         if (!IsErasableVoid(value))
         {
-            HoistLowered($"side-effecting value of the void variant .{variant}", new List<CStmt>(), value, savedImpure);
+            HoistLowered($"side-effecting value of the void variant .{variant}", new List<CStmt>(), value);
         }
     }
 
@@ -1872,6 +1842,13 @@ internal sealed partial class ZigLowering
     /// zig does not convert to the sink is refused here (<see cref="RejectOtherType"/>).</summary>
     private CExpr LowerExprSink(Item expr, CType? sink)
     {
+        var (buffer, before) = (_hoist, _hoist?.Size ?? default);
+        return AtItsTurn(buffer, before, LowerAtSink(expr, sink));
+    }
+
+    /// <summary>See <see cref="LowerExprSink"/>.</summary>
+    private CExpr LowerAtSink(Item expr, CType? sink)
+    {
         // A labeled block or a loop in a hoistable sub-expression, result-located at the sink (task #178, see HoistChoice).
         if (_hoist is not null && IsStatementValue(expr)) { return HoistChoice(expr, sink); }
         var lowered = LowerExprSinkCore(expr, sink);
@@ -2013,12 +1990,11 @@ internal sealed partial class ZigLowering
             {
                 if (TryFoldComptimeCondition(ie.Arg2) is { } taken) { return LowerExprSink(taken ? ie.Arg5 : ie.Arg8, sink); }
                 // The condition first, as zig evaluates it; each arm under its own hoist buffer (task #203).
-                var ifImpure = _hoistImpureSeen;
                 var ifCond = LowerExpr(ie.Arg2);
                 var (then, thenPre) = LowerArmIsolated(() => LowerExprSink(ie.Arg5, sink));
                 var (otherwise, elsePre) = LowerArmIsolated(() => LowerExprSink(ie.Arg8, sink));
                 return thenPre.Count > 0 || elsePre.Count > 0
-                    ? HoistedValueIf(ifCond, ifImpure, then, thenPre, otherwise, elsePre, sink)
+                    ? HoistedValueIf(ifCond, then, thenPre, otherwise, elsePre, sink)
                     : new CondExpr(ifCond, AtPeerType(then, sink), AtPeerType(otherwise, sink)) { Type = sink };
             }
             case Zig.SwitchExpr s:         return LowerSwitchExpr(s.Arg2, s.Arg5, sink);
@@ -2396,12 +2372,11 @@ internal sealed partial class ZigLowering
 
     /// <summary>The data pointer and length of a slice value, each read once: a slice built in place (<c>raw[0..]</c>) gives
     /// its own parts, a variable or field path is read twice harmlessly, and anything else (a call) is hoisted to a temp so
-    /// its side effects run once. <paramref name="what"/> names the construct in the error when it cannot hoist, and
-    /// <paramref name="impureBefore"/> is the side-effect watermark from before the slice was lowered.</summary>
-    private (CExpr Ptr, CExpr Len) SliceParts(CExpr slice, CType element, string what, bool impureBefore)
+    /// its side effects run once. <paramref name="what"/> names the construct in the error when it cannot hoist.</summary>
+    private (CExpr Ptr, CExpr Len) SliceParts(CExpr slice, CType element, string what)
     {
         if (slice is SliceNew built) { return (built.Ptr, built.Len); }
-        if (!IsPurePath(slice)) { slice = HoistLowered($"zig `{what}` over a side-effecting slice", new List<CStmt>(), slice, impureBefore); }
+        if (!IsPurePath(slice)) { slice = HoistLowered($"zig `{what}` over a side-effecting slice", new List<CStmt>(), slice); }
         return (new Member(slice, "Ptr", false) { Type = new CType.Pointer(element) }, new Member(slice, "Len", false) { Type = CType.ULong });
     }
 
@@ -2487,6 +2462,8 @@ internal sealed partial class ZigLowering
 
     private CExpr BuildSlice(CExpr baseExpr, CExpr lo, CExpr? hi)
     {
+        // Both the pointer and the length are counted from `lo`.
+        lo = Rereadable("slice", lo, hi);
         // A bound on the 128-bit comptime carrier (std.crypto.hmac's `scratch[Hash.digest_length..]`, a `comptime_int` const,
         // task #168) is a usize index, as zig coerces it: an `Int128` neither adds to a pointer nor subtracts from a length.
         lo = AsUsizeBound(lo);
@@ -2503,6 +2480,7 @@ internal sealed partial class ZigLowering
         switch (baseExpr.Type.Unqualified)
         {
             case CType.Slice s:
+                if (hi is null) { baseExpr = Rereadable("slice", baseExpr); }
                 basePtr = new Member(baseExpr, "Ptr", false) { Type = new CType.Pointer(s.Element) };
                 element = s.Element;
                 sourceLen = new Member(baseExpr, "Len", false) { Type = CType.ULong };
@@ -2652,21 +2630,22 @@ internal sealed partial class ZigLowering
                 {
                     throw new IrUnsupportedException($"zig `@splat` into a [{splatCount}]T array is not supported yet (at most 4096 elements)");
                 }
-                var savedSplatImpure = _hoistImpureSeen;
                 var splatValue = LowerExprSink(bargs[0], splatArray.Element);
                 // A nested splat (`.fast_char_to_index = @splat(@splat(x))` at a `[4][256]u32`) repeats the inner row: one
                 // flat run of the innermost element, as a multi-dimensional array is laid out.
-                if (splatValue is StackArray row)
+                if (splatArray.Element.Unqualified is CType.Array splatRow)
                 {
-                    var rows = Enumerable.Range(0, splatCount).SelectMany(_ => row.Elems).ToList();
-                    return new StackArray(row.Element, Terminated(splatArray, rows)) { Type = splatArray };
+                    if (HasEffect(splatValue)) { splatValue = HoistLowered("@splat", new List<CStmt>(), splatValue); }
+                    var row = ElementsOf("@splat", [splatValue], FlatElementCount(splatRow));
+                    var rows = Enumerable.Range(0, splatCount).SelectMany(_ => row).ToList();
+                    return new StackArray(splatArray.FlatElement, Terminated(splatArray, rows)) { Type = splatArray };
                 }
                 // 128-bit: `@splat(~@as(u64, 0))` (std.bit_set's `full`) is beyond `long`.
                 // A RUNTIME element (`St.init(@splat(b))`, task #166) is read once: a re-readable one (a parameter, a local) is
                 // repeated as is, anything else evaluated once into a hoisted temp, so its side effects run once, as in zig.
                 if (_ir.ConstEval128(splatValue) is null && splatValue is not (LitBool or LitFloat) && !IsSimpleReeval(splatValue))
                 {
-                    splatValue = HoistLowered("@splat", new List<CStmt>(), splatValue, savedSplatImpure);
+                    splatValue = HoistLowered("@splat", new List<CStmt>(), splatValue);
                 }
                 var copies = Enumerable.Repeat(splatValue, splatCount).ToList();
                 return new StackArray(splatArray.Element, Terminated(splatArray, copies)) { Type = splatArray };
@@ -2684,7 +2663,7 @@ internal sealed partial class ZigLowering
                 if (bargs.Count != 2) { throw new IrUnsupportedException($"zig `@prefetch` expects (ptr, options); got {bargs.Count} argument(s)"); }
                 CExpr prefetched;
                 using (EnterThrowawayHoist()) { prefetched = LowerExpr(bargs[0]); }
-                if (!IsPureRowPointer(prefetched))
+                if (HasEffect(prefetched))
                 {
                     throw new IrUnsupportedException("zig `@prefetch` of a pointer with side effects is not supported yet (bind it to a `const` first)");
                 }

@@ -12642,7 +12642,7 @@ public sealed class ZigOracleTests
         .Concat(ZigPeerOptionalPrograms.Programs.Select(p => new object[] { p.Name, p.Source, 200, "" }))
         .Concat(ZigPlacePrograms.Programs.Concat(ZigLoopStepPrograms.Programs).Concat(ZigExpectEqualPrograms.Programs)
             .Concat(ZigPayloadPrograms.Programs).Concat(ZigComptimeRunPrograms.Programs)
-            .Concat(ZigTuplePrograms.Programs)
+            .Concat(ZigTuplePrograms.Programs).Concat(ZigOrderPrograms.Programs)
             .Select(p => new object[] { p.Name, p.Source, 200, "" }))
         .Concat(ZigStringElementPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }))
         .Concat(ZigZeroSizePrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, p.Output }))

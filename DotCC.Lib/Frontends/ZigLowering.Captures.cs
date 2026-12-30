@@ -38,7 +38,13 @@ internal sealed partial class ZigLowering
             return folded;
         }
 
-        var cond = LowerExpr(condItem);
+        return AfterOperand(condItem, cond => LowerIfCaptureOf(cond, condItem, capName, thenItem, elseItem, errCapName, byRef, thenCaptured));
+    }
+
+    /// <summary><see cref="LowerIfCapture"/> over its condition, lowered to <paramref name="cond"/>.</summary>
+    private CStmt LowerIfCaptureOf(CExpr cond, Item condItem, string capName, Item thenItem, Item? elseItem, string? errCapName, bool byRef,
+        bool thenCaptured)
+    {
         if (!thenCaptured) { RejectIgnoredErrorPayload(cond.Type); }
         var ct = cond.Type.Unqualified;
 
@@ -322,17 +328,15 @@ internal sealed partial class ZigLowering
         // `null` yields the else; a comptime-known payload yields the then with `x` bound to the literal.
         if (TryComptimeOptionalCond(condItem, out var copt))
         {
-            if (!copt.HasValue) { return LowerCaptureBranch(elseItem, sink, _hoist); }
+            if (!copt.HasValue) { return LowerFoldedBranch(elseItem, sink); }
             using var foldedScope = EnterSymbolScope();
             BindFoldedCapture(capName, copt.Value, copt.Inner);
-            var folded = LowerCaptureBranch(thenItem, sink, _hoist);
+            var folded = LowerFoldedBranch(thenItem, sink);
             foldedScope.Dispose();
             return folded;
         }
 
         var buf = RequireHoistable("value `if (opt) |x| … else …`");
-        var savedImpure = _hoistImpureSeen;
-
         var cond = LowerExpr(condItem);
         if (!thenCaptured) { RejectIgnoredErrorPayload(cond.Type); }
         var ct = cond.Type.Unqualified;
@@ -405,7 +409,6 @@ internal sealed partial class ZigLowering
 
         // A result temp (declared before the statement), assigned by each branch of a real `if`.
         var resSym = _symbols.Declare(new Symbol { Name = "__ifcap" + _anfTempCounter++, Kind = SymKind.Var, Type = resultType });
-        _hoistImpureSeen = savedImpure;   // the construct's internals are sequenced into the buffer
         if (sink is null && AreStringLiterals(thenVal, elseVal)) { _stringLiteralSyms.Add(resSym); }
         buf.Add(ResultTempDecl(resSym, resultType, new DefaultLit { Type = resultType }));
         var resRef = new VarRef(resSym) { Type = resultType, IsLValue = true };
@@ -414,22 +417,24 @@ internal sealed partial class ZigLowering
         buf.Add(new If(test, new Block(thenStmts), new Block(elseStmts)));
         return new VarRef(resSym) { Type = resultType };
     }
-    /// <summary>One arm's value of a value-position capture <c>if</c>, at the result type when there is one.
-    /// A labeled value block (<c>if (p.peek(0)) |b| init: { …; break :init .left; } else null</c>, std.fmt's
-    /// Placeholder.parse) needs statements: they go to <paramref name="into"/>, ahead of the arm's
-    /// assignment, and the value is the block's result temp.</summary>
-    private CExpr LowerCaptureBranch(Item item, CType? sink, List<CStmt>? into)
+    /// <summary>The one arm that is left of a value-position capture <c>if</c> whose condition the compiler knows. It is the
+    /// whole value, so what it hoists goes ahead of the statement.</summary>
+    private CExpr LowerFoldedBranch(Item item, CType? sink) => IsLabeledValue(item) && _hoist is null
+        ? throw new IrUnsupportedException("a labeled value block as a folded `if` arm needs a statement position")
+        : IsLabeledValue(item) ? HoistChoice(item, sink)
+        : sink is { } s ? LowerExprSink(item, s) : LowerExpr(item);
+
+    /// <summary>One arm's value of a value-position capture <c>if</c>, at the result type when there is one. The statements that
+    /// it needs (task #203; a labeled value block, <c>if (p.peek(0)) |b| init: { …; break :init .left; } else null</c>,
+    /// std.fmt's Placeholder.parse) go to <paramref name="into"/>, ahead of the arm's assignment.</summary>
+    private CExpr LowerCaptureBranch(Item item, CType? sink, List<CStmt> into)
     {
         if (!IsLabeledValue(item))
         {
-            // A branch of the hoisted capture `if` keeps what it hoists inside itself (task #203); a folded one (`into` is
-            // the enclosing buffer) is the whole value, so its hoists belong there.
-            if (into is null || ReferenceEquals(into, _hoist)) { return sink is { } s ? LowerExprSink(item, s) : LowerExpr(item); }
             var (branchValue, branchHoisted) = LowerArmIsolated(() => sink is { } bs ? LowerExprSink(item, bs) : LowerExpr(item));
             into.AddRange(branchHoisted);
             return branchValue;
         }
-        if (into is null) { throw new IrUnsupportedException("a labeled value block as a folded `if` arm needs a statement position"); }
         Symbol? result = null;
         into.Add(LowerLabeledValue(item, sink, temp =>
         {

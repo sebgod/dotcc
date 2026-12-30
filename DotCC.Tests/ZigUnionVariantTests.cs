@@ -107,11 +107,10 @@ public sealed class ZigUnionVariantTests
     }
 
     [Fact]
-    public void A_void_value_with_an_effect_is_refused_where_nothing_can_be_hoisted()
-        => Should.Throw<IrUnsupportedException>(() => EmitZig(
-                "fn f() void {}\nfn g(x: u8, u: U) u8 { _ = u; return x; }\nfn one() u8 { return 1; }\n"
-                + "pub fn main() u8 { return g(one(), .{ .b = f() }); }\n", VoidPrelude))
-            .Message.ShouldContain("can't be hoisted past an earlier side-effecting operand");
+    public void A_void_value_with_an_effect_runs_after_the_operand_to_its_left()
+        => EmitZig("fn f() void {}\nfn g(x: u8, u: U) u8 { _ = u; return x; }\nfn one() u8 { return 1; }\n"
+                + "pub fn main() u8 { return g(one(), .{ .b = f() }); }\n", VoidPrelude)
+            .ShouldMatch(@"byte (\w+) = one\(\);\s+f\(\);\s+return g\(\1, new U \{ __tag = U_Tag\.b \}\);");
 
     [Theory]
     [InlineData("_ = mk().b; return 0;")]
@@ -125,11 +124,10 @@ public sealed class ZigUnionVariantTests
     }
 
     [Fact]
-    public void A_void_variant_read_through_a_call_is_refused_where_nothing_can_be_hoisted()
-        => Should.Throw<IrUnsupportedException>(() => EmitZig(
-                "fn mk() U { return .b; }\nfn g(x: u8, v: void) u8 { _ = v; return x; }\nfn one() u8 { return 1; }\n"
-                + "pub fn main() u8 { return g(one(), mk().b); }\n", VoidPrelude))
-            .Message.ShouldContain("can't be hoisted past an earlier side-effecting operand");
+    public void A_void_variant_read_through_a_call_runs_after_the_operand_to_its_left()
+        => EmitZig("fn mk() U { return .b; }\nfn g(x: u8, v: void) u8 { _ = v; return x; }\nfn one() u8 { return 1; }\n"
+                + "pub fn main() u8 { return g(one(), mk().b); }\n", VoidPrelude)
+            .ShouldMatch(@"byte (\w+) = one\(\);\s+U \w+ = mk\(\);\s+return g\(\1\);");
 
     [Theory]
     [InlineData("l[i].b")]

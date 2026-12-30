@@ -262,19 +262,13 @@ internal sealed partial class ZigLowering
 
     /// <summary>Lower a Zig SATURATING compound assignment (<c>x op|= y</c>). There is no native C#
     /// saturating compound operator, so it desugars to <c>target = ZigMath.Sat…(target, y)</c> at the
-    /// LHS width. The lvalue is read on both sides; that is sound only when re-evaluating it has no
-    /// side effects, so a non-repeatable target (an index/deref reached through a call) is a clear
-    /// deferred error rather than a silent double-eval.</summary>
+    /// LHS width. The lvalue is named on both sides, so what has an effect on the way to it is evaluated ahead, once
+    /// (<see cref="Renameable"/>).</summary>
     private CStmt SatCompoundAssign(Item targetItem, BinOp op, Item valueItem)
         => TryAssignComptimeVar(targetItem, op, valueItem, saturates: true) ?? RejectConstStore(targetItem) ?? Hoisted(() =>
         {
-            var target = LowerExpr(targetItem);
-            if (!IsPureReread(target))
-            {
-                throw new IrUnsupportedException(
-                    "a saturating compound assignment (`x op|= y`) to a target with side effects is not " +
-                    "supported yet — assign in two steps (`x = x op| y;`) with a simpler target");
-            }
+            if (TryVectorLaneStore(targetItem, op, valueItem, saturates: true) is { } laneStore) { return new ExprStmt(laneStore); }
+            var target = Renameable("saturating assignment", LowerExpr(targetItem));
             GuardNo128Saturation(target.Type);
             // A shift's count is not the target's type, and may be any number.
             var value = op == BinOp.Shl ? LowerExpr(valueItem) : LowerExprSink(valueItem, target.Type);
@@ -283,9 +277,11 @@ internal sealed partial class ZigLowering
                 RejectOperands(op, targetItem, target, valueItem, value);
                 value = CoerceToPeer(value, target.Type.Unqualified);
             }
-            var call = new Call($"ZigMath.Sat{op}", WithWidth(target.Type.Unqualified, target, value)) { Type = target.Type };
-            return new ExprStmt(new Assign(null, target, call) { Type = target.Type });
+            return new ExprStmt(new Assign(null, target, Saturated(op, target, value, target.Type)) { Type = target.Type });
         });
+
+    /// <summary><c>a op| b</c> at the integer type <paramref name="type"/>.</summary>
+    private static Call Saturated(BinOp op, CExpr a, CExpr b, CType type) => new($"ZigMath.Sat{op}", WithWidth(type.Unqualified, a, b)) { Type = type };
 
     /// <summary>A comparison of two integers. zig compares the values, whatever their types: an <c>i32</c> of -1 is less than
     /// a <c>u32</c> of 1, where C would convert it to 4294967295. Two types that do not meet at one of them are compared in a

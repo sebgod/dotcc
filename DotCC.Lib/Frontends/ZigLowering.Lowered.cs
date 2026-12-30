@@ -43,8 +43,7 @@ internal sealed partial class ZigLowering
     /// <param name="Failure">Why it did not.</param>
     /// <param name="Hoisted">It put statements ahead of the one at hand. They went into a throwaway hoist, so the call has
     /// to lower it again, in its place.</param>
-    /// <param name="Impure">It holds a call, which a later operand's hoisted statements must not pass.</param>
-    internal sealed record ReadArgument(CExpr? Value, ExceptionDispatchInfo? Failure, bool Hoisted, bool Impure);
+    internal sealed record ReadArgument(CExpr? Value, ExceptionDispatchInfo? Failure, bool Hoisted);
 
     /// <summary>A generic call resolved: the instance it selects, the runtime arguments that are left for the call, and
     /// the <c>anytype</c> ones as they were read to select it.</summary>
@@ -59,11 +58,11 @@ internal sealed partial class ZigLowering
         try
         {
             var value = LowerExpr(arg);
-            return new ReadArgument(value, null, Hoisted: _hoist is { Count: > 0 }, Impure: _hoistImpureSeen);
+            return new ReadArgument(value, null, Hoisted: _hoist is { Count: > 0 });
         }
         catch (IrUnsupportedException ex)
         {
-            return new ReadArgument(null, ExceptionDispatchInfo.Capture(ex), Hoisted: false, Impure: false);
+            return new ReadArgument(null, ExceptionDispatchInfo.Capture(ex), Hoisted: false);
         }
     }
 
@@ -86,7 +85,6 @@ internal sealed partial class ZigLowering
     {
         if (_readArgument is not var (item, read) || !ReferenceEquals(item, expr)) { return null; }
         _readArgument = null;
-        if (_hoist is not null && read.Impure) { _hoistImpureSeen = true; }
         return read.Value;
     }
 
