@@ -188,7 +188,7 @@ internal sealed partial class ZigLowering
             // `if (opt) |p| if (n > 0) { … };` (std's Io/Writer.zig): an `if` expression standing as a statement (P3a).
             case Zig.StmtExpr e when IsStatementIf(e.Arg0): return LowerStatementIf(e.Arg0);
             case Zig.EmptyStmt:         return new Seq(new List<CStmt>());   // the `;` after a block-armed `if` expression statement
-            case Zig.StmtExpr e:        return Hoisted(() => new ExprStmt(LowerExpr(e.Arg0)));
+            case Zig.StmtExpr e:        return Hoisted(() => new ExprStmt(RejectIgnoredValue(LowerExpr(e.Arg0))));
 
             // `x = value;`  → an assignment used as a statement. `_ = value;` is Zig's
             // explicit DISCARD (it forbids ignoring a non-void result) — lower it to a
@@ -961,6 +961,19 @@ internal sealed partial class ZigLowering
         _ when CompoundOpOf(opItem) is { } op => CompoundAssign(lhs, op, rhs),
         _ => throw new IrUnsupportedException("zig: assignment operator " + (opItem.Content?.GetType().Name ?? "null")),
     };
+    /// <summary>Refuse a call that stands as a statement and gives a value, which zig does not let go unused
+    /// (<c>_ = f();</c> discards one). Asked of a call of a zig function and of a call through a function pointer;
+    /// an error union is left to the rules for errors, and a call into the runtime may give what zig's does not.</summary>
+    private CExpr RejectIgnoredValue(CExpr statement)
+    {
+        if (Unparen(statement) is IndirectCall or Call { CalleeSym: not null }
+            && statement.Type.Unqualified is not (CType.VoidType or CType.ErrorUnion)
+            && !IsUnreachableCallExpr(statement))
+        {
+            throw new CompileException($"zig: value of type '{ZigName(statement.Type)}' ignored");
+        }
+        return statement;
+    }
     /// <summary>The locals declared with a type annotation (<c>var a: i32 = 0;</c>): an <c>int</c> is an <c>i32</c> there and
     /// not a <c>comptime_int</c> that is carried in one (<see cref="SpellsItsType"/>).</summary>
     private readonly HashSet<Symbol> _annotatedLocals = new();
@@ -1040,6 +1053,8 @@ internal sealed partial class ZigLowering
             // `v[i] = x` on a SIMD vector lane (std.crypto.blake3's counterLow vector, task #155) replaces the lane.
             if (TryVectorLaneStore(lhsItem, null, rhsItem) is { } laneStore) { return new ExprStmt(laneStore); }
             var target = LowerExpr(lhsItem);
+            // A function is no place: `f = g;`, and `p.* = &g;` where `p` points at the function, not at a variable.
+            if (IsFunctionItself(target)) { throw new CompileException("zig: cannot assign to constant"); }
             var into = DestinationAt(target);
             using var stored = StoredIn(rhsItem, into);
             // `d = a;` between arrays: an element copy (the C# rep is the element pointer, so a plain assignment

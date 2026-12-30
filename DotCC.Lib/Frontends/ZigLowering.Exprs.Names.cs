@@ -15,7 +15,43 @@ internal sealed partial class ZigLowering
     private CExpr FunctionValue(Symbol fn)
     {
         _functionValues.Add(fn);
+        if (_shared.CCallFunctions.Contains(fn)) { fn = CdeclThunk(fn); }
         return new VarRef(fn) { Type = fn.Type };
+    }
+
+    /// <summary>The thunk the address of <paramref name="fn"/> is, a function with the C calling convention: dotcc's own
+    /// functions are managed methods, and a <c>callconv(.c)</c> pointer type is <c>delegate* unmanaged[Cdecl]</c>, so the
+    /// address is that of an <c>[UnmanagedCallersOnly]</c> function that calls <paramref name="fn"/> (GH #488). A call of
+    /// <paramref name="fn"/> by name goes to it directly. The first use makes the thunk.</summary>
+    private Symbol CdeclThunk(Symbol fn)
+    {
+        if (_shared.CdeclThunks.TryGetValue(fn, out var thunk)) { return thunk; }
+        var signature = (CType.Func)fn.Type.Unqualified;
+        var name = fn.TargetName + "__cdecl";
+        thunk = new Symbol
+        {
+            Name = name, TargetName = name, Kind = SymKind.Func, IsGlobal = true, IsTuLocal = fn.IsTuLocal,
+            Type = signature with { IsNativeCallConv = true },
+        };
+        var parameters = signature.Params
+            .Select((type, i) => new Symbol { Name = "a" + i, TargetName = "a" + i, Kind = SymKind.Param, Type = type }).ToList();
+        var call = new Call(fn.Name, parameters.Select(p => (CExpr)new VarRef(p) { Type = p.Type, IsLValue = true }).ToList(),
+            signature.Params, fn) { Type = signature.Return };
+        CStmt body = signature.Return.Unqualified is CType.VoidType ? new ExprStmt(call) : new Return(call);
+        _ir.Functions.Add(new FuncDef(thunk, parameters, new Block([body]), false) { IsUnmanagedCdecl = true });
+        _ir.NoteReference(null, fn);
+        _shared.CdeclThunks[fn] = thunk;
+        return thunk;
+    }
+
+    /// <summary>An argument of an <c>extern fn</c> as it is passed: a thunk's address (<see cref="CdeclThunk"/>) is the
+    /// function's own again, since what the call binds to, a C unit's function or the runtime's, takes a managed one.</summary>
+    private CExpr WithoutCdeclThunk(CExpr arg)
+    {
+        var named = arg is Unary { Op: UnOp.AddrOf } address ? address.Operand : arg;
+        if (named is not VarRef { Sym: var thunk }) { return arg; }
+        var fn = _shared.CdeclThunks.FirstOrDefault(pair => pair.Value == thunk).Key;
+        return fn is null ? arg : new VarRef(fn) { Type = fn.Type };
     }
 
     /// <summary>Lowers a bare identifier to the value, type or declaration it names.</summary>

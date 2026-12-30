@@ -253,7 +253,7 @@ internal sealed partial class ZigLowering
         if (!_moduleFnDecls.TryGetValue(name, out var d)) { return null; }
         var e = d.Content switch
         {
-            Zig.FnDef f          => DeclareFn(f.Arg1, f.Arg3, f.Arg7, f.Arg8, errUnion: f.Arg6 is not null),
+            Zig.FnDef f          => DeclareFn(f.Arg1, f.Arg3, f.Arg7, f.Arg8, errUnion: f.Arg6 is not null, callConv: f.Arg5),
             _ => throw new IrUnsupportedException("zig root decl is not a function: " + (d.Content?.GetType().Name ?? "null")),
         };
         _rootEarlyFns[name] = e;
@@ -314,7 +314,7 @@ internal sealed partial class ZigLowering
         if (!_moduleFnDecls.TryGetValue(name, out var d)) { return null; }
         var e = d.Content switch
         {
-            Zig.FnDef f          => DeclareFn(f.Arg1, f.Arg3, f.Arg7, f.Arg8, errUnion: f.Arg6 is not null),
+            Zig.FnDef f          => DeclareFn(f.Arg1, f.Arg3, f.Arg7, f.Arg8, errUnion: f.Arg6 is not null, callConv: f.Arg5),
             _ => throw new IrUnsupportedException("lazy module decl is not a function: " + (d.Content?.GetType().Name ?? "null")),
         };
         // Memoized only once declared, so a signature that failed to lower fails the same way at the next
@@ -1772,7 +1772,7 @@ internal sealed partial class ZigLowering
                 case Zig.ExternConst c:   _externVars.Add(Tok(c.Arg4)); break;            // pub? extern STRING? const IDENT : Type ;            // pub? extern STRING? threadlocal? var IDENT : Type ;
                 // The optional CallConv (Milestone R, part 5) sits between `)` and the return, so the
                 // return type + body are one slot further right than the pre-CallConv layout.
-                case Zig.FnDef f:          AddFnEntry(Export(f.Arg1, DeclaredEarlyOr(f.Arg1, () => DeclareFn(f.Arg1, f.Arg3, f.Arg7, f.Arg8, errUnion: f.Arg6 is not null)))); break;   // `!T` return → ErrorUnion(T)
+                case Zig.FnDef f:          AddFnEntry(Export(f.Arg1, DeclaredEarlyOr(f.Arg1, () => DeclareFn(f.Arg1, f.Arg3, f.Arg7, f.Arg8, errUnion: f.Arg6 is not null, callConv: f.Arg5)))); break;   // `!T` return → ErrorUnion(T)
                 // Container decls were handled in pass 0 — skip here.
                 case Zig.StructDecl or Zig.ExternStructDecl or Zig.PackedStructDecl or Zig.PackedStructDeclBacked or Zig.EnumDecl or Zig.EnumDeclTyped or Zig.UnionDecl: break;
                 // A top-level `const`/`var` is either a comptime binding (an `@import`/allocator
@@ -2045,6 +2045,7 @@ internal sealed partial class ZigLowering
         }
         // `const g = !f;` is a zig `bool`, as a local is, though the IR types it C's `int`.
         var type = declared ?? (IsZigBoolValue(init) ? CType.Bool : init.Type) ?? CType.Int;
+        if (declared is null && isConst) { type = AsFunctionAlias(type, init); }
         // `"hello".*` is an array value. A `var` gets storage of its own, NUL included; a `const` reads the literal's bytes,
         // which nothing can write.
         var isLiteralArray = IsStringLiteralArray(init);
@@ -2593,12 +2594,26 @@ internal sealed partial class ZigLowering
     /// <summary>True when the declaration named by <paramref name="nameTok"/> was an <c>inline fn</c>.</summary>
     private static bool IsInlineFnName(Item nameTok) => InlineFnNameToks.TryGetValue(nameTok, out _);
 
+    /// <summary>The name tokens of the <c>export fn</c>s, marked as <see cref="InlineFnNameToks"/> are.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Item, object> ExportFnNameToks = new();
+
+    /// <summary>Record <paramref name="fnDef"/> as an <c>export fn</c>, whose calling convention is C's, and return it.
+    /// An exported <c>const</c> or <c>var</c> is returned unrecorded.</summary>
+    private static Item MarkExport(Item fnDef)
+    {
+        if (fnDef.Content is Zig.FnDef f) { ExportFnNameToks.AddOrUpdate(f.Arg1, InlineMark); }
+        return fnDef;
+    }
+
+    /// <summary>True when the declaration named by <paramref name="nameTok"/> was an <c>export fn</c>.</summary>
+    private static bool IsExportFnName(Item nameTok) => ExportFnNameToks.TryGetValue(nameTok, out _);
+
     private static Item Unwrap(Item decl) => decl.Content switch
     {
         Zig.PubFn p         => p.Arg1,   // `pub FnDef`
         Zig.InlineFn i      => MarkInline(i.Arg2),   // `pub? inline FnDef` (an optimizer hint; lowers as a plain fn)
         Zig.NoinlineFn n    => n.Arg2,   // `pub? noinline FnDef` (an optimizer hint; lowers as a plain fn, task #177)
-        Zig.ExportFn e      => e.Arg2,   // `pub? export FnDef` (Milestone R)
+        Zig.ExportFn e      => MarkExport(e.Arg2),   // `pub? export FnDef` (Milestone R)
         Zig.PubVar p        => p.Arg1,   // `pub VarDecl` (exported/public data)
         Zig.ExportVar e     => e.Arg2,   // `pub? export VarDecl`
         Zig.PubContainer p  => p.Arg1,   // `pub const P = struct/enum/union {…}` (public container)

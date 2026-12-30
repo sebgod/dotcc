@@ -20,10 +20,11 @@ internal sealed partial class ZigLowering
     /// the global scope and bundle its body for pass 2. Declaring all signatures up
     /// front is what lets a call forward-reference a function defined later.</summary>
     private (Symbol sym, List<(string name, CType type)> ps, Item body) DeclareFn(
-        Item nameTok, Item? paramsItem, Item retType, Item body, bool errUnion = false, string? mangledName = null)
+        Item nameTok, Item? paramsItem, Item retType, Item body, bool errUnion = false, string? mangledName = null, Item? callConv = null)
     {
         var declared = DeclareFnCore(nameTok, paramsItem, retType, body, errUnion, mangledName);
         if (IsInlineFnName(nameTok)) { _zigInlineFns.Add(declared.sym); }
+        if (callConv is not null && IsCCallConv(callConv) || IsExportFnName(nameTok)) { _shared.CCallFunctions.Add(declared.sym); }
         // The raw parameter ASTs, so the body can give each pointer parameter the size class its type spelled.
         _fnParamInfos[declared.sym] = CollectParamInfos(paramsItem, out _);
         return declared;
@@ -251,11 +252,11 @@ internal sealed partial class ZigLowering
     private (Symbol sym, List<(string name, CType type)> ps, Item body, string? container) DeclareMethod(
         string container, Item fnDef)
     {
-        Item nameTok; Item? paramsItem; Item retType; Item body; bool errUnion;
+        Item nameTok; Item? paramsItem; Item retType; Item body; bool errUnion; Item? callConv;
         switch (fnDef.Content)
         {
             // The optional CallConv (Milestone R, part 5) shifts the return type + body one slot right.
-            case Zig.FnDef f:          nameTok = f.Arg1; paramsItem = f.Arg3; retType = f.Arg7; body = f.Arg8; errUnion = f.Arg6 is not null; break;
+            case Zig.FnDef f:          nameTok = f.Arg1; paramsItem = f.Arg3; callConv = f.Arg5; retType = f.Arg7; body = f.Arg8; errUnion = f.Arg6 is not null; break;
             default: throw new IrUnsupportedException("zig method: " + (fnDef.Content?.GetType().Name ?? "null"));
         }
         var methodName = Tok(nameTok);
@@ -266,7 +267,7 @@ internal sealed partial class ZigLowering
         (Symbol sym, List<(string name, CType type)> ps, Item body) e;
         using (EnterContainer(container))
         {
-            e = DeclareFn(nameTok, paramsItem, retType, body, errUnion: errUnion, mangledName: container + "_" + methodName);
+            e = DeclareFn(nameTok, paramsItem, retType, body, errUnion: errUnion, mangledName: container + "_" + methodName, callConv: callConv);
         }
 
         if (!_methods.TryGetValue(container, out var methods))

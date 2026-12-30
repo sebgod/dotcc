@@ -106,12 +106,17 @@ internal sealed partial class ZigLowering
                 }
                 // `&s.len` leads into the variable that holds the slice.
                 else if (Unparen(operand) is Member { Arrow: false, Base: VarRef { Sym: var view, Type.Unqualified: CType.Slice } }) { view.AddressTaken = true; }
-                // `&fn` (address of a function) is a fn-POINTER VALUE — collapse pointer-to-function to
+                // `&fn` (address of a function) is a fn-POINTER VALUE: collapse pointer-to-function to
                 // the bare `CType.Func` (matching the `*const fn (…)` type collapse), so an INFERRED
                 // `const f = &fn;` global/local is itself callable (a `Pointer(Func)` would not be).
-                if (operand.Type.Unqualified is CType.Func)
+                // `&g` of a place HOLDING a function pointer is a pointer to that place, as for any other (GH #488).
+                if (IsFunctionItself(operand) && operand.Type.Unqualified is CType.Func function)
                 {
-                    return new Unary(UnOp.AddrOf, operand) { Type = operand.Type };
+                    var pointer = function with { IsFunctionType = false };
+                    // A const naming a function holds that pointer already.
+                    return Unparen(operand) is VarRef { Sym.Kind: SymKind.Func } name
+                        ? new Unary(UnOp.AddrOf, name) { Type = pointer }
+                        : operand with { Type = pointer };
                 }
                 // `&arr` of a LOCAL array is its `*[N]T`, and in C# an array already renders as its element pointer, the
                 // same address: so the pointer-to-array is the array expression itself, retyped (`const p = &arr;` is

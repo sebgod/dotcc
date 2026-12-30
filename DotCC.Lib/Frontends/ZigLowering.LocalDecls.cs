@@ -511,6 +511,7 @@ internal sealed partial class ZigLowering
         // `const t = x > 2;` is a zig `bool`, though the IR types a comparison as C's `int` (task #81): `{}` prints it
         // `true`, and `@TypeOf(t)` is `bool`.
         var type = declared ?? (IsZigBoolValue(init) ? CType.Bool : init.Type) ?? CType.Int;
+        if (declared is null && isConst) { type = AsFunctionAlias(type, init); }
         // `var result = 10;` in a comptime-only function (std.math.log10's `pow10`, task #171) is zig's comptime_int, which
         // only such a body may hold in a `var`: an `int` carrier wrapped `result *= result` at 32 bits (10^16 read back as
         // 1874919424), a silent miscompile of every power the interpreter built past 2^31.

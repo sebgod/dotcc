@@ -135,6 +135,14 @@ internal sealed class ZigImportScope
     /// (<c>ZigLowering.CallComparison</c>).</summary>
     public Dictionary<string, Symbol> Comparisons { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The functions of the whole program whose address has the C calling convention: declared
+    /// <c>callconv(.c)</c>, or <c>export</c>ed.</summary>
+    public HashSet<Symbol> CCallFunctions { get; } = new();
+
+    /// <summary>For each of <see cref="CCallFunctions"/> whose address the program takes, the thunk that address is
+    /// (<c>ZigLowering.CdeclThunk</c>).</summary>
+    public Dictionary<Symbol, Symbol> CdeclThunks { get; } = new();
+
     private readonly Dictionary<string, string> _modulePrefixes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _usedPrefixes = new(StringComparer.Ordinal);
 

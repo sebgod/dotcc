@@ -41,6 +41,15 @@ internal sealed partial class ZigLowering
                 // array VALUE (task #75), a `[N:0]u8` whose count leaves out the NUL. The node stays a dereference, since the
                 // value is copied where it is bound and the pointer `s` is not (GH #480).
                 if (StringArrayType(operand) is { } text) { return new Unary(UnOp.Deref, operand) { Type = text, IsLValue = true }; }
+                // What a function pointer points at is the function, so `fp.*` is the same value typed as the function:
+                // C# has no dereference of a function pointer, and `&fp.*` gives the pointer back (GH #488).
+                if (operand.Type.Unqualified is CType.Func pointed)
+                {
+                    if (IsFunctionItself(operand)) { throw new CompileException($"zig: cannot dereference non-pointer type '{ZigName(pointed)}'"); }
+                    return Unparen(operand) is Unary { Op: UnOp.AddrOf, Operand: VarRef { Sym.Kind: SymKind.Func } named }
+                        ? named
+                        : operand with { Type = pointed with { IsFunctionType = true } };
+                }
                 var pointee = operand.Type.Unqualified switch
                 {
                     CType.Pointer p => p.Pointee,

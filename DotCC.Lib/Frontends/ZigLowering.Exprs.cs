@@ -429,10 +429,11 @@ internal sealed partial class ZigLowering
         return false;
     }
 
-    /// <summary>Lower a call. Two callee shapes: a bare identifier bound to a named function
-    /// (free function or <c>extern</c>/libc) → <see cref="BuildCall"/>; a <c>base.name(args)</c>
-    /// field callee → <see cref="LowerMethodCall"/> (a UFCS instance method or a static/associated
-    /// function). An indirect / function-pointer callee is still deferred.</summary>
+    /// <summary>Lower a call. A bare identifier bound to a named function (free function or
+    /// <c>extern</c>/libc) → <see cref="BuildCall"/>; a <c>base.name(args)</c> field callee →
+    /// <see cref="LowerMethodCall"/> (a UFCS instance method, a static/associated function or a field
+    /// holding a function pointer). Any other callee is an expression, called through the function
+    /// pointer it gives (<see cref="CallThrough"/>).</summary>
     private CExpr LowerCall(Item calleeItem, Item? argListItem)
         => LowerCallItems(calleeItem, argListItem is null ? new List<Item>() : Flatten(argListItem));
 
@@ -493,6 +494,7 @@ internal sealed partial class ZigLowering
     private CExpr LowerCallItems(Item calleeItem, List<Item> argItems)
     {
 
+        calleeItem = CalleeItem(calleeItem);
         // `base.method(args)` — a method (UFCS) or associated-function call.
         if (calleeItem.Content is Zig.Field fld)
         {
@@ -517,8 +519,8 @@ internal sealed partial class ZigLowering
         }
         if (calleeItem.Content is not Zig.Ident id)
         {
-            throw new IrUnsupportedException("zig call: only a bare-identifier or `base.method` callee is lowered yet (got "
-                + (calleeItem.Content?.GetType().Name ?? "null") + ")");
+            // `a[1]()`, `get()()`, `pf.*()`, `(if (c) &f else &g)()`: zig evaluates the callee first, once.
+            return CallThrough(LowerExpr(calleeItem), argItems, "call through a fn-pointer expression");
         }
         var name = Tok(id.Arg0);
         var sym = _symbols.Resolve(name);
@@ -573,15 +575,29 @@ internal sealed partial class ZigLowering
             return BuildCall(sym, argItems, receiver: null);
         }
         // A fn-pointer VALUE — a `delegate*` local / parameter typed `CType.Func` (Milestone W,
-        // part 1a) → an INDIRECT call through the variable, each argument result-located against
-        // the fn-pointer's parameter type (Zig result-locates call arguments). Renders as
-        // `op(args)` over the (renamed-safe) VarRef.
-        if (sym.Type.Unqualified is CType.Func fnptr)
+        // part 1a) → an INDIRECT call through the variable. Renders as `op(args)` over the (renamed-safe) VarRef.
+        if (sym.Kind is SymKind.Var or SymKind.Param || sym.Type.Unqualified is CType.Func)
         {
-            return CallThrough(new VarRef(sym) { Type = sym.Type, IsLValue = sym.Kind is SymKind.Var or SymKind.Param }, fnptr, argItems,
+            return CallThrough(new VarRef(sym) { Type = sym.Type, IsLValue = sym.Kind is SymKind.Var or SymKind.Param }, argItems,
                 $"call through fn-pointer '{name}'");
         }
         throw new IrUnsupportedException($"'{name}' is not callable (expected a function or a fn-pointer value)");
+    }
+
+    /// <summary>The item a call names, without the parentheses around it, which change nothing: <c>(three)()</c> is
+    /// <c>three()</c> and <c>(s.g)()</c> is <c>s.g()</c>. <c>&amp;</c> before the name of a function itself changes
+    /// nothing either, so <c>(&amp;three)()</c> is the direct call too. <c>&amp;</c> before a variable stays: that is a
+    /// pointer to the place, which is no function.</summary>
+    private Item CalleeItem(Item item)
+    {
+        while (item.Content is Zig.Grouped grouped) { item = grouped.Arg1; }
+        if (item.Content is Zig.PreAddrOf address)
+        {
+            var named = address.Arg1;
+            while (named.Content is Zig.Grouped inner) { named = inner.Arg1; }
+            if (named.Content is Zig.Ident id && _symbols.Resolve(Tok(id.Arg0)) is null or { Kind: SymKind.Func }) { return named; }
+        }
+        return item;
     }
 
     /// <summary>Build an IR <see cref="Call"/> to a resolved function symbol, optionally with a
@@ -649,10 +665,18 @@ internal sealed partial class ZigLowering
         _ => false,
     };
 
-    /// <summary>A call through the function pointer that <paramref name="held"/> holds. zig reads it before it evaluates the
-    /// arguments, each of which takes the type of its parameter.</summary>
-    private CExpr CallThrough(CExpr held, CType.Func signature, IReadOnlyList<Item> argItems, string what)
+    /// <summary>A call through the function pointer that <paramref name="held"/> gives, whatever expression it was
+    /// lowered from (GH #487, #517). zig reads it before it evaluates the arguments, each of which takes the type of its
+    /// parameter.</summary>
+    /// <param name="held">The lowered callee. Its type has to be a function pointer.</param>
+    /// <param name="argItems">The arguments as written.</param>
+    /// <param name="what">How the message about a wrong number of arguments names the call.</param>
+    private CExpr CallThrough(CExpr held, IReadOnlyList<Item> argItems, string what)
     {
+        if (held.Type.Unqualified is not CType.Func signature)
+        {
+            throw new CompileException($"zig: type '{ZigName(held.Type)}' not a function");
+        }
         if (argItems.Count != signature.Params.Count)
         {
             throw new IrUnsupportedException($"{what}: expected {signature.Params.Count} argument(s), got {argItems.Count}");
@@ -740,6 +764,10 @@ internal sealed partial class ZigLowering
         // as a C program's libc call does. A user Zig function (or method) carries its symbol so
         // the (possibly legalized / mangled) target name is used.
         var calleeSym = sym.FromSystemHeader ? null : sym;
+        if (sym.FromSystemHeader)
+        {
+            for (var i = 0; i < args.Count; i++) { args[i] = WithoutCdeclThunk(args[i]); }
+        }
         return new Call(sym.Name, args, fn.Params, calleeSym) { Type = fn.Return };
     }
 
@@ -1041,6 +1069,11 @@ internal sealed partial class ZigLowering
                 throw ZigCuratedStd.UnmodeledMember(recvPath, methodName, argItems.Count);
             }
         }
+        // A tuple's element called by its name (`t.@"0"()`).
+        if (TupleOf(recv) is not null && methodName.StartsWith('_'))
+        {
+            return CallThrough(LowerFieldOfValue(recv, fld.Arg0, methodName), argItems, "call through a tuple element");
+        }
         if (!TryContainerName(recv.Type, out var container))
         {
             throw new IrUnsupportedException(
@@ -1071,11 +1104,12 @@ internal sealed partial class ZigLowering
                 return BuildCall(constFn, argItems, AdjustReceiver(recv, cfnType.Params[0], fld.Arg0));
             }
             // A FIELD holding a function pointer (`w.vtable.drain(w, data, n)`, std.Io.Writer's dispatch):
-            // zig calls the field's value, with no receiver, each argument result-located against the
-            // pointer's parameter type, like a call through a fn-pointer local.
-            if (_ir.StructFieldType(recv.Type, methodName)?.Unqualified is CType.Func fieldFn)
+            // zig calls the field's value, with no receiver.
+            // A union's variant is such a field too (`u.f()`).
+            if (_ir.StructFieldType(recv.Type, methodName) is not null
+                || _unions.TryGetValue(container, out var union) && union.Variants.ContainsKey(methodName))
             {
-                return CallThrough(new Member(recv, methodName, recv.Type.Unqualified is CType.Pointer) { Type = fieldFn, IsLValue = true }, fieldFn,
+                return CallThrough(LowerFieldOfValue(recv, fld.Arg0, methodName),
                     argItems, $"call through fn-pointer field '{container}.{methodName}'");
             }
             throw new IrUnsupportedException($"struct '{container}' has no method '{methodName}'");
