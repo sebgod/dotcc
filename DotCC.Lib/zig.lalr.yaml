@@ -228,7 +228,7 @@ symbols:
   - 'linksection'  # 150 linksection(".name") section-placement modifier on a typed const/var
   - CallConv       # 151 optional callconv(...) between `)` and the fn return type (epsilon | callconv(Expr))
   - DeclMods       # 152 align/linksection modifier(s) between a typed decl's Type and `=` (non-empty)
-  - 'comptime'     # 153 `comptime EXPR` value prefix — force compile-time evaluation (Milestone T)
+  - 'comptime'     # 153 `comptime EXPR`, an open primary over the whole expression — force compile-time evaluation (Milestone T)
   - 'inline'       # 154 `inline for/while` — comptime loop UNROLLING (Milestone T, part 3)
   - LoopExpr       # 155 a value-position `while`/`for … else …` loop (a RhsExpr; Milestone Y, part 2)
   - 'threadlocal'  # 156 `threadlocal var` — thread storage duration on a container-level var
@@ -514,7 +514,7 @@ productions:
       # forms, so it's a conflict-free additional Param alternative. Lowering treats a comptime
       # VALUE param (`comptime n: <int type>`) as a monomorphization key — a call instantiates a
       # specialized body per resolved value (W3a); a `comptime T: type` TYPE param is W3b (rejected
-      # for now). The `comptime EXPR` value-prefix (Prefix -> 'comptime' Prefix) lives elsewhere and
+      # for now). The `comptime EXPR` expression (OpenPrimary -> 'comptime' Expr) lives elsewhere and
       # can't reach here — a Param position never derives a bare Prefix.
       - { lhs: Param, rhs: ['comptime', IDENT, ':', AType], action: paramComptime }
       # The variadic marker `...` is a parameter alternative (Zig's PEG: `ParamDecl
@@ -585,8 +585,8 @@ productions:
       # `comptime if (c) stmt [else stmt]` — an `if` STATEMENT evaluated at compile time (std's
       # findScalarPos: `comptime if (block_x_len < 4) break;` inside an `inline for`). The condition must
       # fold; the untaken arm is never lowered. In this rightmost group so `else` binds as for a plain
-      # `if`. After `comptime`, `if` is disjoint from FIRST(VarDecl), FIRST(Block) and FIRST(Prefix) (an
-      # `if` EXPRESSION lives only in RhsExpr), so the existing `comptime` forms keep their lookahead.
+      # `if`. An `if` after `comptime` also starts the `comptime EXPR` expression (the last group); at statement
+      # start this earlier group's statement form wins.
       - { lhs: Stmt, rhs: ['comptime', 'if', '(', Expr, ')', Stmt, ";?"],                 action: stmtComptimeIf }
       - { lhs: Stmt, rhs: ['comptime', 'if', '(', Expr, ')', Stmt, 'else', Stmt, ";?"],   action: stmtComptimeIfElse }
       # zig parses `comptime if …` as an EXPRESSION statement, so a block-bodied one takes a closing `;`
@@ -748,14 +748,13 @@ productions:
       # `comptime var i = …;` / `comptime const i = …;` — a compile-time value declaration (Milestone
       # T, part 3, for `inline while`). The lowering tracks the value at lowering time and emits NO
       # runtime decl; references substitute the current value as a literal. After `comptime`, the
-      # lookahead `var`/`const` (FIRST(VarDecl), disjoint from FIRST(Prefix)) cleanly selects this over
-      # the `comptime EXPR` value-prefix expression-statement — conflict-free.
+      # lookahead `var`/`const` (FIRST(VarDecl), disjoint from FIRST(Expr)) cleanly selects this over
+      # the `comptime EXPR` expression statement.
       - { lhs: Stmt, rhs: ['comptime', VarDecl], action: comptimeVarDecl }
       # `comptime { … }` — a compile-time block STATEMENT (Milestone T, part 3). The block runs at
       # lowering time (folding comptime var decls / assignments / a comptime while), mutating any
       # enclosing `comptime var`s, and emits NO runtime code. After `comptime`, a `{` lookahead
-      # (FIRST(Block), disjoint from FIRST(VarDecl) = {var,const} and FIRST(Prefix)) selects this —
-      # conflict-free.
+      # (FIRST(Block), disjoint from FIRST(VarDecl) = {var,const} and FIRST(Expr)) selects this.
       - { lhs: Stmt, rhs: ['comptime', Block], action: comptimeBlock }
       # `comptime for (…) |…| { … };` (std's crypto/codecs/asn1/Oid.zig): zig's `comptime Expr;`, so the `;` is required. The
       # loop runs at compile time, as a comptime block's body would. After `comptime`, `for` / `while` selects this.
@@ -867,7 +866,7 @@ productions:
       # A value `switch` is a Primary since zig-grammar-peg P3 (an operand anywhere, `comptime switch` is preComptime),
       # so it needs no RhsExpr copy; its prongs YIELD a value (`v => e`).
       # A labeled block is a Primary too (below), so `comptime first: { …; break :first a ++ b; }` (std.unicode, task #82)
-      # is the ordinary `comptime` prefix over it.
+      # is the ordinary `comptime` expression over it (an open primary, at the end of this file).
 
   - derivation: none
     rules:
@@ -998,7 +997,6 @@ productions:
       - { lhs: Prefix, rhs: ['~', Prefix],  action: preBitNot }
       - { lhs: Prefix, rhs: ['&', Prefix],  action: preAddrOf }
       - { lhs: Prefix, rhs: ['try', Prefix], action: preTry }
-      - { lhs: Prefix, rhs: ['comptime', Prefix], action: preComptime }
       - { lhs: Prefix, rhs: [CurlySuffix] }
 
   # Curly-suffix level — Zig's `CurlySuffixExpr <- TypeExpr InitList?`. A value-position
@@ -1382,7 +1380,7 @@ productions:
       - { lhs: ProngBody, rhs: [RhsExpr] }
       # `0 => hits += 1,` / `.len => |*l| l.* -= n,` (std's http.zig): after the body's Expr an assignment operator shifts.
       - { lhs: ProngBody, rhs: [Expr, AssignOp, RhsExpr], action: prongAssign }
-      # std.math.sqrt's `.comptime_int => comptime { … }`: after `comptime`, a `{` starts no Prefix, a clean shift.
+      # std.math.sqrt's `.comptime_int => comptime { … }`: after `comptime`, a `{` starts no Expr, a clean shift.
       - { lhs: ProngBody, rhs: ['comptime', Block], action: prongComptimeBlock }
       # zig's PtrIndexPayload: `|x|`, `|*x|`, `|x, i|`, `|*x, i|`.
       - { lhs: Payload, rhs: ['|', "*?", IDENT, PayloadTag?, '|'], action: payload }
@@ -1677,7 +1675,6 @@ productions:
       - { lhs: PrefixO, rhs: ['~', PrefixO], action: preBitNot }
       - { lhs: PrefixO, rhs: ['&', PrefixO], action: preAddrOf }
       - { lhs: PrefixO, rhs: ['try', PrefixO], action: preTry }
-      - { lhs: PrefixO, rhs: ['comptime', PrefixO], action: preComptime }
       - { lhs: PrefixO, rhs: [OpenPrimary] }
       - { lhs: OpenPrimary, rhs: [IfExpr] }
       # A value loop (zig's ForExpr / WhileExpr are PrimaryExprs): open, since its `else` arm (or a brace-less body) is an
@@ -1700,6 +1697,11 @@ productions:
   - derivation: rightmost
     rules:
       - { lhs: OpenPrimary, rhs: [JumpExpr] }
+      # zig's `KEYWORD_comptime Expr` is a PrimaryExpr (GH #164): `comptime` takes everything to its right, so
+      # `comptime a or b` is `comptime (a or b)` and `x + comptime y + z` is `x + (comptime (y + z))`. In this LAST
+      # group, so at statement start `comptime {`, `comptime if`, `comptime var` and `comptime for …;` keep their
+      # statement forms.
+      - { lhs: OpenPrimary, rhs: ['comptime', Expr],           action: preComptime }
       - { lhs: JumpExpr, rhs: ['return', RhsExpr?],            action: returnExpr }
       - { lhs: JumpExpr, rhs: ['break', ':', IDENT, RhsExpr],  action: fbBreakLabelValue }
       - { lhs: JumpExpr, rhs: ['break', RhsExpr],              action: fbBreakValue }

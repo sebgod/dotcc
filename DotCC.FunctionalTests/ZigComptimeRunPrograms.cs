@@ -590,6 +590,66 @@ public static class ZigComptimeRunPrograms
                 return verdict();
             }
             """),
+        // `comptime` takes everything to its right, as in zig's grammar (GH #164): the ten programs of the issue, each in
+        // a container of its own, written without parentheses. Each gives another answer if `comptime` takes less.
+        ("comptime_takes_the_rest", ZigPlacePrograms.That + """
+            const A = struct {
+                fn t() bool { return false; }
+                fn w() bool { return @inComptime(); }
+                pub fn main() u8 { const x = comptime t() or w(); return if (x) 1 else 0; }
+            };
+            const B = struct {
+                fn w() u8 { return if (@inComptime()) 1 else 2; }
+                pub fn main() u8 { return comptime w() + w() * 10; }
+            };
+            const C = struct {
+                fn w() u8 { return if (@inComptime()) 1 else 2; }
+                pub fn main() u8 { const a = [_]u8{ comptime w() + w(), w() }; return a[0] * 10 + a[1]; }
+            };
+            const D = struct {
+                fn w() ?u8 { return if (@inComptime()) null else 2; }
+                fn k() u8 { return if (@inComptime()) 5 else 6; }
+                pub fn main() u8 { return comptime w() orelse k(); }
+            };
+            const E = struct {
+                fn w() u8 { return if (@inComptime()) 1 else 2; }
+                pub fn main() u8 { return if (comptime w() == 1 and w() == 1) 7 else 8; }
+            };
+            const F = struct {
+                fn w() u8 { return if (@inComptime()) 1 else 2; }
+                pub fn main() u8 { const x = !comptime (w() == 1) or w() == 2; return if (x) 3 else 4; }
+            };
+            const G = struct {
+                fn w() u8 { return if (@inComptime()) 1 else 2; }
+                fn f(a: u8, b: u8) u8 { return a * 10 + b; }
+                pub fn main() u8 { return f(comptime w() + 0, w()) + f(0, comptime w() * w()); }
+            };
+            const H = struct {
+                fn w() u8 { return if (@inComptime()) 1 else 2; }
+                pub fn main() u8 { var n: u8 = 0; while (n < comptime w() + w()) n += 1; return n; }
+            };
+            const I = struct {
+                fn w() u8 { return if (@inComptime()) 1 else 2; }
+                pub fn main() u8 { return switch (comptime w() + w()) { 2 => 5, 3 => 6, else => 7 }; }
+            };
+            const J = struct {
+                fn w() u8 { return if (@inComptime()) 1 else 2; }
+                pub fn main() u8 { return w() + comptime w() + w(); }
+            };
+            pub fn main() u8 {
+                that(A.main() == 1);
+                that(B.main() == 11);
+                that(C.main() == 22);
+                that(D.main() == 5);
+                that(E.main() == 7);
+                that(F.main() == 4);
+                that(G.main() == 13);
+                that(H.main() == 2);
+                that(I.main() == 5);
+                that(J.main() == 4);
+                return verdict();
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>

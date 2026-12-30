@@ -1873,7 +1873,7 @@ public sealed class ZigOracleTests
             "}\n", 42, "all=7 write=2" },
 
         // Milestone T (part 2): `comptime EXPR` forces compile-time evaluation and splices the
-        // result as a literal — arithmetic (`comptime (2 + 3) * 4` → 20), `@sizeOf` (8), and a
+        // result as a literal — arithmetic (all of `comptime (2 + 3) * 4`, GH #164 → 20), `@sizeOf` (8), and a
         // relational used as a comptime-known condition (`comptime (7 > 3)` → true). Real zig 0.17
         // computes the same; a=20, sz=8, r=28, exit 28.
         new object[] { "comptime-expr",

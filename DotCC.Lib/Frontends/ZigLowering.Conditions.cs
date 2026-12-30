@@ -147,9 +147,11 @@ internal sealed partial class ZigLowering
         {
             return called;
         }
-        // What an operator makes under a written `comptime` is compile-time whatever it is made of (GH #164). A lone call is
-        // left to the fold of its value, so that a condition it does not settle above stays in the program.
-        if (cur.Content is Zig.PreComptime written && UnwrapGrouped(written.Arg1).Content is not Zig.CallArgs)
+        // What a comparison or a boolean operator makes under a written `comptime` is compile-time whatever it is made of
+        // (GH #164). Any other operand is left to the fold of its value: lowering it here runs its comptime calls, and it is
+        // lowered again when it is no bool, so a `comptime st.take(null) orelse 9` would take twice.
+        if (cur.Content is Zig.PreComptime written && UnwrapGrouped(written.Arg1).Content
+                is Zig.CmpEq or Zig.CmpNe or Zig.CmpLt or Zig.CmpGt or Zig.CmpLe or Zig.CmpGe or Zig.BoolAnd or Zig.BoolOr or Zig.PreNot)
         {
             CExpr operandValue;
             using (EnterThrowawayHoist()) { operandValue = LowerExpr(cur); }

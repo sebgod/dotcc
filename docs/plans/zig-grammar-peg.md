@@ -282,3 +282,8 @@ dotcc's grammar reads it the same way and now rejects it the same way. Probe 525
 (macho.zig, c/darwin.zig; on a layout union the argument is the backing integer) and an inline `union(enum(u2))`
 (testing/Smith.zig). Lowering reads the head through one helper (`UnionKindOf` / `RegisterUnionHead`). Probe 528 to 536.
 An inline `union(Tag) {…}` type is a loud cut. The struct / enum / opaque heads are the same factoring, still open.
+
+**As landed: `comptime` (#164).** zig's `PrimaryExpr <- KEYWORD_comptime Expr` is one open primary,
+`OpenPrimary -> 'comptime' Expr`, in place of the two prefix rules `Prefix -> 'comptime' Prefix` and
+`PrefixO -> 'comptime' PrefixO`. It takes the whole expression to its right; the statement forms (`comptime { }`,
+`comptime if`, `comptime var`) stay their own rules.

@@ -516,4 +516,47 @@ public sealed class ZigGrammarTests
         FirstNode<Zig.IfElseExpr>("fn h(a: bool, b: bool) u8 { return if (a) 1 else if (b) 2 else 3; }").Arg8.Content.ShouldBeOfType<Zig.IfElseExpr>();
         FirstNode<Zig.Concat>("const s = \"ab\" ++ if (true) \"c\" else \"d\";").Arg2.Content.ShouldBeOfType<Zig.IfElseExpr>();
     }
+
+    /// <summary>zig's <c>KEYWORD_comptime Expr</c> is a PrimaryExpr (GH #164), so <c>comptime</c> takes everything to
+    /// its right. The shape of each case is what says where the operand ends.</summary>
+    [Fact]
+    public void Comptime_takes_the_whole_expression_to_its_right()
+    {
+        static object? Operand(string src) => FirstNode<Zig.PreComptime>(src).Arg1.Content;
+
+        Operand("fn f(a: bool, b: bool) bool { const x = comptime a or b; return x; }").ShouldBeOfType<Zig.BoolOr>();
+        // `x + comptime y + z` is `x + (comptime (y + z))`.
+        var add = FirstNode<Zig.Add>("fn f(x: u8, y: u8, z: u8) u8 { return x + comptime y + z; }");
+        add.Arg0.Content.ShouldBeOfType<Zig.Ident>();
+        add.Arg2.Content.ShouldBeOfType<Zig.PreComptime>().Arg1.Content.ShouldBeOfType<Zig.Add>();
+        // A prefix operator before it is outside.
+        FirstNode<Zig.PreNot>("fn f(a: bool, b: bool) bool { return !comptime a or b; }")
+            .Arg1.Content.ShouldBeOfType<Zig.PreComptime>().Arg1.Content.ShouldBeOfType<Zig.BoolOr>();
+        Operand("fn f(a: ?u8, b: u8) u8 { return comptime a orelse b; }").ShouldBeOfType<Zig.OrElse>();
+        Operand("fn f() u8 { return comptime g() catch |e| h(e); }").ShouldBeOfType<Zig.CatchCapture>();
+        Operand("fn f(a: u8, b: u8, c: bool) bool { return comptime a == b and c; }").ShouldBeOfType<Zig.BoolAnd>();
+        Operand("const s = comptime a ++ b;").ShouldBeOfType<Zig.Concat>();
+        FirstNode<Zig.IfElseExpr>("fn f(c: bool, a: u8, b: u8, d: u8) u8 { return if (c) comptime a + b else d; }")
+            .Arg5.Content.ShouldBeOfType<Zig.PreComptime>().Arg1.Content.ShouldBeOfType<Zig.Add>();
+        Operand("fn f(a: bool, b: bool) bool { return comptime a or b; }").ShouldBeOfType<Zig.BoolOr>();
+        // A `,`, a `]` and a `)` end the operand.
+        Operand("fn f(a: u8, b: u8, c: u8) void { g(comptime a + b, c); }").ShouldBeOfType<Zig.Add>();
+        Operand("fn f(x: []u8, n: usize) []u8 { return x[0..comptime n / 2]; }").ShouldBeOfType<Zig.DivOp>();
+        // An assignment operator ends it too: the target of the assignment is the `comptime` expression.
+        FirstNode<Zig.StmtAssign>("fn f() void { comptime x += 1; }").Arg0.Content.ShouldBeOfType<Zig.PreComptime>()
+            .Arg1.Content.ShouldBeOfType<Zig.Ident>();
+    }
+
+    /// <summary>At statement start the <c>comptime</c> statement forms keep their records (GH #164).</summary>
+    [Fact]
+    public void Comptime_statement_forms_are_not_the_comptime_expression()
+    {
+        FirstNode<Zig.StmtComptimeIfElse>("fn f(c: bool) void { comptime if (c) { g(); } else { h(); } }").ShouldNotBeNull();
+        FirstNode<Zig.StmtComptimeIf>("fn f(c: bool) void { comptime if (c) g(); }").ShouldNotBeNull();
+        FirstNode<Zig.ComptimeBlock>("fn f() void { comptime { g(); } }").ShouldNotBeNull();
+        FirstNode<Zig.ComptimeVarDecl>("fn f() void { comptime var i = 0; }").ShouldNotBeNull();
+        FirstNode<Zig.ComptimeLoop>("fn f() void { comptime for (xs) |x| { _ = x; }; }").ShouldNotBeNull();
+        FirstNode<Zig.ProngComptimeBlock>("fn f(k: u8) void { switch (k) { 0 => comptime { g(); }, else => {} } }")
+            .ShouldNotBeNull();
+    }
 }

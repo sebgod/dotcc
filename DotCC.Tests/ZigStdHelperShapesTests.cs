@@ -2734,10 +2734,10 @@ public sealed class ZigStdHelperShapesTests
             }
             """);
         // Task #117: std.Random.int's `const ceil_bytes = comptime std.math.divCeil(u16, bits, 8) catch unreachable;` sizes
-        // `@Int(.unsigned, ceil_bytes * 8)`. zig's `comptime` takes the whole expression; dotcc's binds tighter, but its fold
-        // already evaluated the call, so the `catch` of a success is the payload (at the payload's type), and a comptime
-        // position inlines such a const through arithmetic. zig returns 108.
-        cs.ShouldContain("ushort ceil_bytes = 2;");
+        // `@Int(.unsigned, ceil_bytes * 8)`. `comptime` takes the whole expression, `catch` and all (GH #164), so the
+        // constant is the payload at the payload's type, and a comptime position inlines such a const through arithmetic.
+        // zig returns 108.
+        cs.ShouldContain("ushort ceil_bytes = (ushort)2;");
         cs.ShouldContain("ushort w = x;");
     }
 

@@ -39,6 +39,17 @@ public sealed class ZigInComptimeTests
     public void The_value_is_that_of_the_call(string body, int at)
         => Both(body).ShouldContain($"at = {at}UL;");
 
+    /// <summary><c>comptime</c> takes everything to its right (GH #164), so each call there is told yes, and the calls
+    /// before it are told no.</summary>
+    [Theory]
+    [InlineData("return comptime w() + w() * 10;", "return (byte)11;")]
+    [InlineData("return w() + comptime w() + w();", "w() + 2")]
+    [InlineData("return f(comptime w() + 0, w()) + f(0, comptime w() * w());", "f((byte)1, w()) + f(0, (byte)1)")]
+    public void Comptime_takes_the_rest_of_the_expression(string body, string emitted)
+        => EmitZig("fn w() u8 { return if (@inComptime()) 1 else 2; }\nfn f(a: u8, b: u8) u8 { return a * 10 + b; }\n"
+                + $"pub fn main() u8 {{ {body} }}\n")
+            .ShouldContain(emitted);
+
     [Fact]
     public void The_arm_for_the_other_answer_is_not_in_the_program()
     {
