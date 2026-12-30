@@ -44,9 +44,9 @@ internal sealed partial class ZigLowering
     /// names and values in order, and whether it is non-exhaustive.</summary>
     private sealed record ReifiedEnum(CType Tag, IReadOnlyList<string> Names, IReadOnlyList<long> Values, bool NonExhaustive);
 
-    /// <summary>One field of a struct built by <c>@Struct</c>: its name, its type and its default (null when it has
-    /// none), all already evaluated at comptime.</summary>
-    private readonly record struct ReifiedField(string Name, CType Type, CExpr? Default);
+    /// <summary>One field of a struct built by <c>@Struct</c>: its name, its type, its default and its alignment (each null when
+    /// it has none), all already evaluated at comptime.</summary>
+    private readonly record struct ReifiedField(string Name, CType Type, CExpr? Default, long? Align);
 
     /// <summary>The type body's comptime POINTERS to a default value (std.enums.EnumFieldStruct's
     /// <c>const default_ptr: ?*const anyopaque = if (field_default) |d| @ptrCast(&amp;d) else null;</c>), by name: the

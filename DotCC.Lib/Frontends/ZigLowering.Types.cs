@@ -1486,15 +1486,21 @@ internal sealed partial class ZigLowering
             return (int)(DecodeZigInt(Tok(i.Arg0)).Value
                 ?? throw new IrUnsupportedException("a `[N]T` array size literal is too large"));
         }
-        // An extent is a comptime position, so a CALL in it runs at compile time (`[lenFor(u8)]u8`): the
-        // interpreter lowers the callee's body now if it is still pending (the comptime engine's E2).
-        CExpr size;
-        using (EnterComptime()) { size = LowerExpr(sizeExpr); }   // an extent is evaluated at compile time (task #92)
+        return (int)ConstEvalInteger(sizeExpr, "a `[N]T` array size");
+    }
+
+    /// <summary>The value of an integer in a position of the program that is evaluated while it compiles: an array's extent, a
+    /// field's alignment. <paramref name="what"/> names it in the error when it has none.</summary>
+    private long ConstEvalInteger(Item expr, string what)
+    {
+        // A CALL in it runs at compile time (`[lenFor(u8)]u8`): the interpreter lowers the callee's body now if it is still
+        // pending (the comptime engine's E2).
+        CExpr value;
+        using (EnterComptime()) { value = LowerExpr(expr); }   // task #92
         // A comptime_int local bound to a call (`var stack: [stack_size]Range` in std.sort.pdq) folds its initializer.
-        size = InlineUnfoldedConsts(size);
-        return (_ir.ConstEval(size) ?? (_ir.ResolveComptimeFold(size) is { } folded ? _ir.ConstEval(folded) : null)) is { } n
-            ? (int)n
-            : throw new IrUnsupportedException("a `[N]T` array size must be a constant integer expression"
+        value = InlineUnfoldedConsts(value);
+        return (_ir.ConstEval(value) ?? (_ir.ResolveComptimeFold(value) is { } folded ? _ir.ConstEval(folded) : null))
+            ?? throw new IrUnsupportedException(what + " must be a constant integer expression"
                 + (_ir.ComptimeMiss is { } why ? $" (the interpreter stopped at {why})" : ""));
     }
 

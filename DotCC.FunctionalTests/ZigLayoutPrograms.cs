@@ -7,7 +7,7 @@ namespace DotCC.FunctionalTests;
 /// <summary>
 /// Zig programs whose answers depend on the size zig gives a type (GH #484): an enum with no spelled tag type takes the
 /// fewest bits that hold its tags, and the generated tag of a <c>union(enum)</c> the same. A <c>packed struct</c> is laid
-/// out as its backing integer. Run by
+/// out as its backing integer. A field with an <c>align(N)</c> lies where N says (GH #630). Run by
 /// <see cref="ZigLayoutRunTests"/> (no zig needed) and by the zig oracle (<see cref="ZigOracleTests"/>).
 /// </summary>
 public static class ZigLayoutPrograms
@@ -371,5 +371,83 @@ public static class ZigLayoutPrograms
                 std.debug.print("{} {} {} {}\n", .{ many[0].n.y, many[0].w, many[1].n.x, many[1].w });
             }
             """, 0, "2 2\n2 1 2 3\n4 5 6 7\n2 3 4 5\n1 2 3\n5 200\n3 6 1 2 1 7\n1 8 2 9"),
+        ("layout_field_align", """
+            const std = @import("std");
+            /// `std.os.linux.epoll_event`, which the kernel fills in.
+            const Event = extern struct { events: u32, data: u64 align(4) };
+            const Less = extern struct { a: u8, b: u32 align(1), c: u16 };
+            const More = extern struct { a: u8, b: u8 align(8), c: u8 };
+            const word = 4;
+            const Named = extern struct { a: u16, b: u16 align(word * 2), c: [3]u8 align(@alignOf(u32)) };
+            const Holds = extern struct { a: u8, s: Less, m: More, e: Event };
+            const Plain = struct { a: u8 align(16) = 1, b: u8 = 2 };
+
+            fn Made(comptime n: usize) type {
+                return extern struct { a: u8, b: u64 align(n) };
+            }
+
+            /// The size of `T`, its alignment, how far apart two of them lie in an array, and where its field `last` lies: by what
+            /// the compiler says, and by the addresses.
+            fn row(comptime T: type, comptime last: []const u8, offset: usize) void {
+                var l: [2]T = undefined;
+                const apart = @intFromPtr(&l[1]) - @intFromPtr(&l[0]);
+                const lies = @intFromPtr(&@field(l[0], last)) - @intFromPtr(&l[0]);
+                std.debug.print("{d} {d} {d}: {d} {d}\n", .{ @sizeOf(T), @alignOf(T), apart, offset, lies });
+            }
+
+            pub fn main() void {
+                row(Event, "data", @offsetOf(Event, "data"));
+                row(Less, "b", @offsetOf(Less, "b"));
+                row(Less, "c", @offsetOf(Less, "c"));
+                row(More, "b", @offsetOf(More, "b"));
+                row(More, "c", @offsetOf(More, "c"));
+                row(Named, "b", @offsetOf(Named, "b"));
+                row(Named, "c", @offsetOf(Named, "c"));
+                row(Holds, "s", @offsetOf(Holds, "s"));
+                row(Holds, "m", @offsetOf(Holds, "m"));
+                row(Holds, "e", @offsetOf(Holds, "e"));
+                row(Made(1), "b", @offsetOf(Made(1), "b"));
+                row(Made(2), "b", @offsetOf(Made(2), "b"));
+                row(Made(16), "b", @offsetOf(Made(16), "b"));
+                std.debug.print("{d}\n", .{@alignOf(Plain)});
+
+                var bytes: [12]u8 = @splat(0);
+                const e: *align(4) Event = @ptrCast(@alignCast(&words));
+                e.* = .{ .events = 1, .data = 0x0102030405060708 };
+                @memcpy(&bytes, @as(*const [12]u8, @ptrCast(&words)));
+                std.debug.print("{d} {d} {d} {d}\n", .{ bytes[0], bytes[4], bytes[5], bytes[11] });
+
+                var h: Holds = .{ .a = 1, .s = .{ .a = 2, .b = 70000, .c = 3 }, .m = .{ .a = 4, .b = 5, .c = 6 }, .e = e.* };
+                h.s.b += 1;
+                h.m.b *= 2;
+                h.e.data += 1;
+                const c = h;
+                h.s.b = 0;
+                std.debug.print("{d} {d} {d} {d} {d} {d}\n", .{ c.s.a, c.s.b, c.s.c, c.m.b, c.m.c, c.e.data });
+
+                var p = [_]Plain{ .{}, .{ .a = 3 } };
+                p[1].b = 4;
+                std.debug.print("{d} {d} {d} {d}\n", .{ p[0].a, p[0].b, p[1].a, p[1].b });
+            }
+            var words: [3]u32 = @splat(0);
+            """, 0, """
+            12 4 12: 4 4
+            8 2 8: 1 1
+            8 2 8: 6 6
+            16 8 16: 8 8
+            16 8 16: 9 9
+            16 8 16: 8 8
+            16 8 16: 12 12
+            48 8 48: 2 2
+            48 8 48: 16 16
+            48 8 48: 32 32
+            9 1 9: 1 1
+            10 2 10: 2 2
+            32 16 32: 16 16
+            16
+            1 8 7 1
+            2 70001 3 10 6 72623859790382857
+            1 2 3 4
+            """),
     ];
 }

@@ -543,14 +543,24 @@ internal sealed partial class ZigLowering
                 throw new IrUnsupportedException(
                     $"zig: a `comptime` field ('{f.Name}' of '{name}') is not supported yet: its value is its default, known at compile time");
             }
-            // `s: [8]u32 align(16)` (std.crypto.sha2): the alignment only places the field in memory, which C#'s own
-            // layout decides; the field itself is as unaligned. (A leniency: `@alignOf` / `@sizeOf` may differ from zig.)
-            fields.Add(new StructField(f.Name, LowerType(f.Type)));
+            if (f.Align is not null && layout == AggregateLayout.Packed) { throw new CompileException("zig: unable to override alignment of packed struct fields"); }
+            fields.Add(FieldAt(f.Name, LowerType(f.Type), f.Align is { } align ? ConstEvalInteger(align, "an alignment") : null));
             // The raw default AST, lowered lazily when a literal omits the field.
             if (f.Default is { } fieldDefault) { _structFieldDefaults[(name, f.Name)] = fieldDefault; }
         }
         RegisterAggregate(name, fields, isUnion: false, layout);
     }
+
+    /// <summary>A struct field that <c>align(N)</c> puts on a multiple of <paramref name="align"/> bytes, which may be more or less
+    /// than what its type asks for (GH #630: <c>std.os.linux.epoll_event</c>'s <c>data: epoll_data align(4)</c>).</summary>
+    private StructField FieldAt(string name, CType type, long? align) => align switch
+    {
+        null => new StructField(name, type),
+        0 => throw new CompileException("zig: alignment must be >= 1"),
+        < 0 or >= 1 << 29 => throw new CompileException($"zig: type 'u29' cannot represent integer value '{align}'"),
+        { } bytes when (bytes & (bytes - 1)) != 0 => throw new CompileException($"zig: alignment value '{bytes}' is not a power of two"),
+        { } bytes => bytes == _ir.AlignOfConst(type) ? new StructField(name, type) : new StructField(name, type, Packed: true, Align: (int)bytes),
+    };
 
     /// <summary>A container field's parts (zig's ContainerField: <c>comptime? name : Type ByteAlign? (= Expr)?</c>).</summary>
     /// <param name="Name">The field's name.</param>
