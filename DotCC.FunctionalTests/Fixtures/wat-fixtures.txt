@@ -14,6 +14,7 @@ array-address
 array-as-pointer
 array-compound-literal
 array-compound-literal-expr
+array-literal-in-an-arm
 array-designators
 array-init
 array-member-cast-dim
