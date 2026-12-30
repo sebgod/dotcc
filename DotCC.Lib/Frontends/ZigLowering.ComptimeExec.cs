@@ -65,6 +65,7 @@ internal sealed partial class ZigLowering
             }
             var aggSym = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = ctype });
             _ir.ComptimeGlobals[aggSym] = agg;
+            _comptimeMemory.Add(aggSym);
             return;
         }
         if (_ir.ConstEval(initExpr) is not { } v)

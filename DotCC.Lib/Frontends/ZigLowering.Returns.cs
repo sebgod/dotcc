@@ -166,7 +166,6 @@ internal sealed partial class ZigLowering
         // A `comptime_int` has no runtime form, so a union carrying one (std.crypto.sha2's `pub const digest_length =
         // std.math.divCeil(comptime_int, digest_bits, 8) catch unreachable;`, task #160) is a compile-time value: evaluated
         // now, it takes the `comptime` path below, as `comptime f() catch unreachable` does.
-        SettleComptime();
         if (union is not ComptimeFold { Resolved: not null }
             && union.Type.Unqualified is CType.ErrorUnion { Payload.Unqualified: CType.Prim { IsComptimeInt: true } }
             && _ir.ResolveComptimeFold(union is ComptimeFold pending ? pending.Inner : union) is { } comptimeIntUnion)
@@ -384,23 +383,27 @@ internal sealed partial class ZigLowering
     /// so a fallback arm means exactly what that statement means where it stands. What its value hoists runs with it, and
     /// not when there is a value to go on with. The value-yielding
     /// <c>switch</c> arm is handled by the caller (it fills a result, it is not a jump).</summary>
-    private CStmt LowerFallbackArm(Item arm) => arm.Content switch
+    private CStmt LowerFallbackArm(Item arm)
     {
-        Zig.ReturnExpr { Arg1: null } => LowerReturnVoid(),
-        Zig.ReturnExpr { Arg1.Content: Zig.IfElseExpr { Arg4: null, Arg7: null } ri } when !HasTypeArm(ri) => LowerReturnIf(ri.Arg2, ri.Arg5, ri.Arg8),
-        Zig.ReturnExpr { Arg1: { } returned } => Hoisted(() => LowerReturn(returned)),
-        Zig.FbBreak          => LowerUnlabeledBreak(),
-        Zig.FbContinue       => new Continue(),
-        Zig.FbBreakLabel b   => LowerLabeledLoopJump(Tok(b.Arg2), isContinue: false),
-        Zig.FbBreakLabelValue b => Hoisted(() => LowerLabeledBreak(Tok(b.Arg2), b.Arg3)),
-        Zig.FbBreakValue b   => Hoisted(() => LowerBreakValue(b.Arg1)),
-        Zig.FbContinueLabel c => LowerLabeledLoopJump(Tok(c.Arg2), isContinue: true),
-        Zig.FbContinueLabelValue c => LowerSwitchContinue(Tok(c.Arg2), c.Arg3),
-        Zig.FbBlock b        => LowerStmt(b.Arg0),
-        Zig.SwitchExprEmpty empty => new ExprStmt(LowerEmptySwitch(empty)),   // `catch |err| switch (err) {}`: an empty error set
-        Zig.IfElseExpr { Arg4: null, Arg7: null } j when IsNoreturnArm(j.Arg5) && IsNoreturnArm(j.Arg8) => LowerIfExits(j.Arg2, () => LowerFallbackArm(j.Arg5), () => LowerFallbackArm(j.Arg8)),
-        _ => throw new IrUnsupportedException("internal: fallback arm " + (arm.Content?.GetType().Name ?? "null")),
-    };
+        LeaveToTheWhole();
+        return arm.Content switch
+        {
+            Zig.ReturnExpr { Arg1: null } => LowerReturnVoid(),
+            Zig.ReturnExpr { Arg1.Content: Zig.IfElseExpr { Arg4: null, Arg7: null } ri } when !HasTypeArm(ri) => LowerReturnIf(ri.Arg2, ri.Arg5, ri.Arg8),
+            Zig.ReturnExpr { Arg1: { } returned } => Hoisted(() => LowerReturn(returned)),
+            Zig.FbBreak          => LowerUnlabeledBreak(),
+            Zig.FbContinue       => new Continue(),
+            Zig.FbBreakLabel b   => LowerLabeledLoopJump(Tok(b.Arg2), isContinue: false),
+            Zig.FbBreakLabelValue b => Hoisted(() => LowerLabeledBreak(Tok(b.Arg2), b.Arg3)),
+            Zig.FbBreakValue b   => Hoisted(() => LowerBreakValue(b.Arg1)),
+            Zig.FbContinueLabel c => LowerLabeledLoopJump(Tok(c.Arg2), isContinue: true),
+            Zig.FbContinueLabelValue c => LowerSwitchContinue(Tok(c.Arg2), c.Arg3),
+            Zig.FbBlock b        => LowerStmt(b.Arg0),
+            Zig.SwitchExprEmpty empty => new ExprStmt(LowerEmptySwitch(empty)),   // `catch |err| switch (err) {}`: an empty error set
+            Zig.IfElseExpr { Arg4: null, Arg7: null } j when IsNoreturnArm(j.Arg5) && IsNoreturnArm(j.Arg8) => LowerIfExits(j.Arg2, () => LowerFallbackArm(j.Arg5), () => LowerFallbackArm(j.Arg8)),
+            _ => throw new IrUnsupportedException("internal: fallback arm " + (arm.Content?.GetType().Name ?? "null")),
+        };
+    }
     /// <summary>Whether a fallback arm can finish NORMALLY — i.e. fall off its end into the code after
     /// it. A jump never does; a block does unless its last statement is itself a jump (or
     /// <c>unreachable</c> / <c>@panic</c>). Where the fallback must produce the payload (a <c>const v = a

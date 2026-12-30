@@ -422,11 +422,18 @@ internal sealed partial class IrModule
         _comptimeFrame = null;
         _comptimeAllowCalls = allowCalls;
         _calledAtComptime = atComptime;
-        try { return EvalComptime(e); }
+        // A question about a part of a `comptime` operand does not run the part: what would write to memory has no answer.
+        var asked = OperandMemory is { Hidden: false, Running: false } memory ? SaveMemory(memory.Variables) : null;
+        try
+        {
+            var value = EvalComptime(e);
+            return asked is { IsChanged: true } ? null : value;
+        }
         catch (ComptimeAbort ex) { ComptimeMiss ??= ex.Message; return null; }
         catch (ComptimeGoto) { return null; }   // a backward or stray jump: not evaluated
         finally
         {
+            asked?.Restore();
             (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls, _calledAtComptime) = (steps, frame, calls, called);
             _topEvalDepth--;
             if (nested) { ComptimeMiss = outerMiss; }
@@ -553,20 +560,6 @@ internal sealed partial class IrModule
             return null;
         }
         finally { _asked = outer; }
-    }
-
-    /// <summary>The values that <see cref="SettleComptimeValue"/> computed, by the node (not by what it says: two calls that
-    /// read alike are two calls).</summary>
-    private readonly Dictionary<CExpr, ComptimeValue> _settled = new(ReferenceEqualityComparer.Instance);
-
-    /// <summary>Compute <paramref name="part"/> of a <c>comptime</c> operand now, ahead of the whole, which takes this value
-    /// when it gets there: the part runs once. A read of an aggregate is left alone, since it may be what a later part
-    /// writes to; so is a part that does not evaluate.</summary>
-    internal void SettleComptimeValue(CExpr part)
-    {
-        if (_settled.ContainsKey(part) || TryEvalTop(part, allowCalls: true) is not { } value) { return; }
-        if (part is not Call && value is CtStruct or CtArray) { return; }
-        _settled[part] = CloneComptime(value, part.Type);
     }
 
     /// <summary>Run <paramref name="body"/> at compile time and splice what it left in <paramref name="result"/> back as a
@@ -990,7 +983,7 @@ internal sealed partial class IrModule
     private ComptimeValue? EvalComptime(CExpr e)
     {
         StepComptime();
-        if (_settled.Count > 0 && _settled.TryGetValue(e, out var settled)) { return CloneComptime(settled, e.Type); }
+        if (_ran.Count > 0 && _ran.TryGetValue(e, out var ran)) { return MayRead(null, ran) ? CloneComptime(ran, e.Type) : null; }
         switch (e)
         {
             case LitInt i:
@@ -1136,7 +1129,7 @@ internal sealed partial class IrModule
                     return new CtInt(v.Sym.ConstValue, ct is CType.Prim or CType.Enum ? ct : CType.Int);
                 }
                 if (_comptimeFrame is { } fr && fr.TryGetValue(v.Sym, out var bound)) { return bound; }
-                if (_constantInits is null && ComptimeGlobals.TryGetValue(v.Sym, out var global)) { return global; }
+                if (_constantInits is null && ComptimeGlobals.TryGetValue(v.Sym, out var global)) { return MayRead(v.Sym, global) ? global : null; }
                 if (ConstGlobalInits.TryGetValue(v.Sym, out var constInit)) { return EvalConstGlobal(v.Sym, constInit); }
                 return _constantInits?.Invoke(v.Sym) is not { } constantInit ? null
                     : EvalComptime(constantInit) is var constant && constant is CtArray flatRows ? Shaped(flatRows, v.Sym.Type) : constant;
@@ -1859,7 +1852,8 @@ internal sealed partial class IrModule
                 ComptimeMiss ??= $"argument {i + 1} of a call to '{cs.Name}'";
                 return null;
             }
-            argVals[i] = av;
+            // Its value now: a later argument may write to where a struct or an array came from.
+            argVals[i] = StoreAs(av, fn.Params[i].Type);
         }
 
         // A runaway comptime recursion (`fn f(comptime y: comptime_int) … f(y - 2)` never reaching its base case) is zig's
@@ -1873,7 +1867,7 @@ internal sealed partial class IrModule
         var frame = new Dictionary<Symbol, ComptimeValue>();   // Symbol identity (reference) keys
         for (int i = 0; i < fn.Params.Count; i++)
         {
-            frame[fn.Params[i]] = StoreAs(argVals[i], fn.Params[i].Type);
+            frame[fn.Params[i]] = argVals[i];
         }
 
         var saved = _comptimeFrame;

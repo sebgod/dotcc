@@ -1866,8 +1866,8 @@ internal sealed partial class ZigLowering
     /// zig does not convert to the sink is refused here (<see cref="RejectOtherType"/>).</summary>
     private CExpr LowerExprSink(Item expr, CType? sink)
     {
-        var (buffer, before) = (_hoist, _hoist?.Size ?? default);
-        return AtItsTurn(buffer, before, LowerAtSink(expr, sink));
+        var (buffer, before, memory) = (_hoist, _hoist?.Size ?? default, OpenMemory());
+        return Run(memory, buffer, before, AtItsTurn(buffer, before, LowerAtSink(expr, sink)));
     }
 
     /// <summary>See <see cref="LowerExprSink"/>.</summary>
@@ -2015,6 +2015,7 @@ internal sealed partial class ZigLowering
                 if (TryFoldComptimeCondition(ie.Arg2) is { } taken) { return LowerExprSink(taken ? ie.Arg5 : ie.Arg8, sink); }
                 // The condition first, as zig evaluates it; each arm under its own hoist buffer (task #203).
                 var ifCond = LowerExpr(ie.Arg2);
+                if (KnownUnderComptime(ifCond) is LitBool { Value: var holds }) { return LowerExprSink(holds ? ie.Arg5 : ie.Arg8, sink); }
                 var (then, thenPre) = LowerArmIsolated(() => LowerExprSink(ie.Arg5, sink));
                 var (otherwise, elsePre) = LowerArmIsolated(() => LowerExprSink(ie.Arg8, sink));
                 return thenPre.Count > 0 || elsePre.Count > 0

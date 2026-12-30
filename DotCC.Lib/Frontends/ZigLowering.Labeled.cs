@@ -71,6 +71,7 @@ internal sealed partial class ZigLowering
     /// reads.</summary>
     private CExpr HoistChoice(Item item, CType? sink)
     {
+        if (TakenUnderComptime(item, sink) is { } taken) { return taken; }
         Symbol? result = null;
         CStmt Take(Symbol temp)
         {
@@ -87,6 +88,7 @@ internal sealed partial class ZigLowering
     /// label's break target is pushed.</summary>
     private CStmt LowerLabeledValueBody(string label, Func<CStmt> lowerBody, CType? sink, Func<Symbol, CStmt> consume, CType? beside, Destination? into = null)
     {
+        LeaveToTheWhole();
         var n = _blockLabelCounter++;
         var endLabel = "__blk" + n + "_end";
         // Declared with a provisional type; retyped below once the result type is resolved. The

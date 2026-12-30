@@ -49,6 +49,7 @@ internal sealed partial class ZigLowering
                 if (TryFoldComptimeCondition(e.Arg2) is { } taken) { return LowerExpr(taken ? e.Arg5 : e.Arg8); }
                 // The condition first, as zig evaluates it; each arm under its own hoist buffer (task #203).
                 var ifCond = LowerExpr(e.Arg2);
+                if (KnownUnderComptime(ifCond) is LitBool { Value: var holds }) { return LowerExpr(holds ? e.Arg5 : e.Arg8); }
                 var (then, thenPre) = LowerArmIsolated(() => LowerExpr(e.Arg5));
                 var (otherwise, elsePre) = LowerArmIsolated(() => LowerExpr(e.Arg8));
                 var peer = PeerOfArms((e.Arg5, then), (e.Arg8, otherwise));

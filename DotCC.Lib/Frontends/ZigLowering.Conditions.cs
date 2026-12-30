@@ -46,6 +46,16 @@ internal sealed partial class ZigLowering
     /// platform conditional is made of, and they had no runtime meaning to lose.</para></summary>
     private bool? TryFoldComptimeCondition(Item condItem)
     {
+        // Without an answer the condition is lowered and evaluated where it stands, so what the question ran is undone.
+        var before = _ir.OperandMemory is null && VisibleComptimeMemory() is { Count: > 0 } variables ? _ir.SaveMemory(variables) : null;
+        var answer = FoldComptimeCondition(condItem);
+        if (answer is null) { before?.Restore(); }
+        return answer;
+    }
+
+    /// <summary>See <see cref="TryFoldComptimeCondition"/>.</summary>
+    private bool? FoldComptimeCondition(Item condItem)
+    {
         var cur = condItem;
         while (cur.Content is Zig.Grouped g) { cur = g.Arg1; }
         if (cur.Content is Zig.CmpEq eq && TryFoldComptimeTagCompare(eq.Arg0, eq.Arg2, negate: false, out var eqVal))
@@ -341,7 +351,6 @@ internal sealed partial class ZigLowering
     private bool? TryInterpretCondition(Item cond)
     {
         if (LoweredAlone(cond) is not { } lowered) { return null; }
-        SettleComptime();
         return _ir.ResolveComptimeFold(lowered) switch
         {
             LitBool b => b.Value,
