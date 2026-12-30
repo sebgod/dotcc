@@ -1092,10 +1092,26 @@ internal sealed partial class CSharpBackend
     }
 
     /// <summary>True while rendering a conditional sub-expression (see <see cref="NoHoist"/>) of a statement that
-    /// could hoist: a SIDE-EFFECT-FREE temp (a <c>stackalloc</c> of constant elements) may still hoist, since
+    /// could hoist: a temp that does nothing and cannot fail (a <c>stackalloc</c> of constant elements) may still hoist, since
     /// evaluating it unconditionally changes nothing observable. Not set where no statement can take a temp at all
     /// (a loop condition).</summary>
     private bool _canHoistPure;
+
+    /// <summary>Whether <paramref name="e"/> can be evaluated where C does not evaluate it: it does nothing, and it does not
+    /// fail there either, as a division or a read through a pointer may (<c>p ? sum((int[]){ *p, 1 }) : 0</c>).</summary>
+    private static bool IsHarmless(CExpr e) => e switch
+    {
+        _ when e.Type.IsVolatile || e.Type.IsAtomic => false,
+        LitInt or LitFloat or LitStr or NullPtr or NameRef or DefaultLit or VarRef or SizeOfExpr or OffsetOf => true,
+        Paren p => IsHarmless(p.Inner),
+        Cast c => IsHarmless(c.Operand),
+        BitCast bc => IsHarmless(bc.Operand),
+        Member { Arrow: false } m => !IsOptionalValue(m) && IsHarmless(m.Base),
+        Unary { Op: UnOp.Plus or UnOp.Neg or UnOp.BitNot or UnOp.LogNot } u => IsHarmless(u.Operand),
+        Unary { Op: UnOp.AddrOf, Operand: VarRef } => true,
+        Binary { Op: not (BinOp.Div or BinOp.Mod) } b => IsHarmless(b.Left) && IsHarmless(b.Right),
+        _ => false,
+    };
 
     private void Stmt(StringBuilder sb, CStmt s, int ind)
     {
@@ -3129,7 +3145,7 @@ internal sealed partial class CSharpBackend
                 // can go before (a loop's condition, an arm with a side effect), fills
                 // storage the function takes once per call instead.
                 if (!_staticInit && _callStorage is { } callStorage
-                    && (_perCall || !(_canHoist || _canHoistPure && sa.Elems.All(IsPure))))
+                    && (_perCall || !(_canHoist || _canHoistPure && sa.Elems.All(IsHarmless))))
                 {
                     return FilledArray(callStorage, sa.Element, sa.Elems.Count, sa.Elems);
                 }
@@ -5080,7 +5096,7 @@ internal sealed partial class CSharpBackend
         if (Cs(wanted) != Cs(payload)) { left = $"({Cs(new CType.Optional(wanted.Unqualified))}){left}"; }
         if (IsNullPtr(right)) { return left; }
         // zig's `x orelse unreachable`: a throw expression is legal on the right of `??` whatever the payload.
-        return $"({left} ?? {(IsUnreachableCall(right) ? UnreachableThrow(right) : Coerced(right, type))})";
+        return $"({left} ?? {(IsUnreachableCall(right) ? UnreachableThrow(right) : NoHoist(() => Coerced(right, type)))})";
     }
 
     /// <summary><see cref="Coalesced"/> over a <paramref name="payload"/> of size zero, whose <c>ZeroOptional</c> C#'s <c>??</c>
@@ -5093,11 +5109,11 @@ internal sealed partial class CSharpBackend
         var some = whole == own ? $"default({own})" : $"({whole})default({own})";
         var none = IsNullPtr(right) ? "null"
             : IsUnreachableCall(right) ? UnreachableThrow(right)
-            // A `void` fallback runs only when the left side is null, so nothing of it goes ahead of the statement.
+            // The fallback runs only when the left side is null, so nothing of it goes ahead of the statement.
             : right.Type.Unqualified is CType.VoidType ? NoHoist(() => AsUnit(right))
             // C# takes the wider of the two arms' types, which is an `int` for a constant beside a `byte`.
-            : type.Unqualified is CType.Prim ? $"({whole})({Coerced(right, type)})"
-            : Coerced(right, type);
+            : type.Unqualified is CType.Prim ? $"({whole})({NoHoist(() => Coerced(right, type))})"
+            : NoHoist(() => Coerced(right, type));
         return $"({left}.HasValue ? {some} : {none})";
     }
 
