@@ -163,7 +163,9 @@ internal sealed partial class ZigLowering
     /// caller then tries the array-literal fold or the loud cut.</summary>
     private CExpr? TryFoldStringConcat(Item leftItem, Item rightItem)
     {
-        if (AsBytes(TryEvalComptime(leftItem)) is not { } left || AsBytes(TryEvalComptime(rightItem)) is not { } right
+        // Under a written `comptime` a call is an operand like any other (std's `comptime (a.slice() ++ name)`).
+        var tier = WrittenComptime ? ComptimeTier.Lowering : ComptimeTier.Syntactic;
+        if (AsBytes(TryEvalComptime(leftItem, tier)) is not { } left || AsBytes(TryEvalComptime(rightItem, tier)) is not { } right
             || AsLitStr(StringValue(left.Concat(right))) is not { } text)
         {
             return null;
@@ -266,6 +268,12 @@ internal sealed partial class ZigLowering
         if (TryFoldComptimeCondition(left) is { } settled && settled == (op == BinOp.LogOr))
         {
             return new LitBool(settled) { Type = CType.Bool };
+        }
+        // Under a written `comptime` the left side has a value whatever it is made of. Where it does not decide, the whole is
+        // the right side, so the left one is evaluated once.
+        if (KnownBoolUnderComptime(left) is { } known)
+        {
+            return known == (op == BinOp.LogOr) ? new LitBool(known) { Type = CType.Bool } : LowerExpr(right);
         }
         // A left side that is always false (`and`) or always true (`or`) though not wholly comptime-known, because a
         // conjunct of it settles the value while another is a runtime call (std.mem's `use_vectors and !inValgrind() and …

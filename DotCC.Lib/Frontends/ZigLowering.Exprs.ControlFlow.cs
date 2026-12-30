@@ -129,11 +129,22 @@ internal sealed partial class ZigLowering
         CExpr Fallback() => place is null ? LowerExpr(o.Arg2) : LowerExprSink(o.Arg2, place);
         if (o.Arg0.Content is Zig.NullLit) { return Fallback(); }
         var left = LowerExpr(o.Arg0);
+        if (left.Type.Unqualified is CType.Optional && KnownUnderComptime(left) is { } atComptime)
+        {
+            left = new ComptimeFold(atComptime) { Type = left.Type, Resolved = atComptime };
+        }
         // A comptime-known optional (`comptime st.nextArg(null) orelse @compileError(…)`, std.fmt): its
         // payload, or the fallback when it is null; an untaken fallback is never lowered.
         if (left is ComptimeFold { Resolved: { } known } && left.Type.Unqualified is CType.Optional)
         {
-            return known is DefaultLit ? Fallback() : known;
+            if (known is not DefaultLit) { return known; }
+            var taken = Fallback();
+            // A literal beside a `?u8` is a `u8`, as it is where the fallback is not settled here.
+            return place is null && taken is LitInt
+                   && left.Type.Unqualified is CType.Optional { Inner: var held }
+                   && held.Unqualified is CType.Prim { IsComptimeInt: false }
+                ? new Cast(held, taken) { Type = held }
+                : taken;
         }
         // A comptime-only `?comptime_int` call (`std.simd.suggestVectorLength(u8) orelse 0`) may already be its
         // folded value: a payload literal, or `null` as a default.
@@ -146,6 +157,8 @@ internal sealed partial class ZigLowering
             return foldedOptional is DefaultLit ? Fallback() : foldedOptional;
         }
         var optional = left.Type.Unqualified as CType.Optional;
+        // `a orelse b orelse c` under a written `comptime`: the first two already gave a payload, which is the value.
+        if (optional is null && WrittenComptime && UnwrapGrouped(o.Arg0).Content is Zig.OrElse) { return left; }
         if (optional is null && !IsNullablePointer(left.Type)) { throw new IrUnsupportedException("zig `orelse` requires an optional left operand"); }
         var payload = optional?.Inner ?? left.Type;
         // `opt orelse null` is `opt`, whose payload converts at a place that has one. C# converts one optional into another, but

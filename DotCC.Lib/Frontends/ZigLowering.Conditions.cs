@@ -147,6 +147,14 @@ internal sealed partial class ZigLowering
         {
             return called;
         }
+        // What an operator makes under a written `comptime` is compile-time whatever it is made of (GH #164). A lone call is
+        // left to the fold of its value, so that a condition it does not settle above stays in the program.
+        if (cur.Content is Zig.PreComptime written && UnwrapGrouped(written.Arg1).Content is not Zig.CallArgs)
+        {
+            CExpr operandValue;
+            using (EnterThrowawayHoist()) { operandValue = LowerExpr(cur); }
+            return operandValue is ComptimeFold { Resolved: LitBool { Value: var comptimeAnswer } } ? comptimeAnswer : null;
+        }
         // The same question asked without `comptime` (`if (std.meta.hasUniqueRepresentation(Key))` in autoHash):
         // a function of TYPES only, with a single `return`, is pure, so its answer is the same at comptime.
         if (cur.Content is Zig.CallArgs { Arg2: not null } && TryFoldComptimeBoolCall(cur) is { } plainCalled)

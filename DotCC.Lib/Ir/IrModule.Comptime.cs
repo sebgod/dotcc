@@ -450,6 +450,7 @@ internal sealed partial class IrModule
         _comptimeFrame = local;
         _comptimeAllowCalls = true;
         ComptimeMiss = null;
+        ComptimeReturned = false;
         try
         {
             EvalComptimeStmt(body);
@@ -459,7 +460,7 @@ internal sealed partial class IrModule
         catch (ComptimeGoto) { return null; }
         // A function's whole-body `comptime { … return x; }` (task #100): an early `return` IS the block's result.
         catch (ComptimeReturn r) when (returnIsResult) { return r.Value is { } rv ? CloneComptime(rv) : null; }
-        catch (ComptimeReturn) { ComptimeMiss ??= "a `return` inside a const's initializer block"; return null; }
+        catch (ComptimeReturn) { ComptimeReturned = true; ComptimeMiss ??= "a `return` inside a const's initializer block"; return null; }
         finally { (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls, _calledAtComptime) = (steps, frame, calls, called); }
     }
 
@@ -553,6 +554,21 @@ internal sealed partial class IrModule
         }
         finally { _asked = outer; }
     }
+
+    /// <summary>Run <paramref name="body"/> at compile time and splice what it left in <paramref name="result"/> back as a
+    /// literal (the statements that the operand of a <c>comptime</c> needs ahead of itself). Null when it does not evaluate
+    /// or the value has no literal; <paramref name="returned"/> says that a <c>return</c> was reached.</summary>
+    internal CExpr? ResolveComptimeBlock(CStmt body, Symbol result, out bool returned)
+    {
+        var value = EvalComptimeBlock(body, result);
+        returned = value is null && ComptimeReturned;
+        if (value is null) { return null; }
+        try { return result.Type.Unqualified is CType.Enum or CType.ErrorUnion ? SpliceAt(value, result.Type) : Splice(value); }
+        catch (UnspliceableComptime) { return null; }
+    }
+
+    /// <summary>Whether the last <see cref="EvalComptimeBlock"/> stopped at a <c>return</c>.</summary>
+    private bool ComptimeReturned { get; set; }
 
     /// <summary>A comptime value C# cannot write as a literal (see <see cref="ResolveComptimeFold"/>).</summary>
     private sealed class UnspliceableComptime : System.Exception { }

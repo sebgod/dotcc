@@ -2032,16 +2032,7 @@ internal sealed partial class ZigLowering
                 return LowerIfCaptureExprOf(ec, sink);
             // `comptime e` keeps its result location (hash_map's `const max_align: Alignment = comptime
             // .fromByteUnits(…);`, a decl literal that needs the sink to resolve), then folds as LowerExpr's does.
-            case Zig.PreComptime pc when sink is not null:
-            {
-                var inner = LowerExprSink(pc.Arg1, sink);
-                // Only a SCALAR folds through the interpreter; an aggregate or curated value (the runtime
-                // `Alignment` carrier) is a pure expression that stays as it is.
-                if (inner.Type.Unqualified is not CType.Prim) { return inner; }
-                var fold = new ComptimeFold(inner) { Type = inner.Type };
-                _pendingComptimeFolds.Add(fold);
-                return fold;
-            }
+            case Zig.PreComptime pc when sink is not null: return LowerComptimeOperand(pc.Arg1, sink);
             // The address of a literal is that of a constant: `&.{ 1, 2 }` is no `[]u8`, and `&.{ .x = 1 }` no `*S`.
             case Zig.PreAddrOf { Arg1: var literal } when PartsOfLiteral(literal) is { Count: var written } && AddressedLiteral(sink, written) is { } literalAddress
                                                           && !Coerces(literalAddress, sink!):
