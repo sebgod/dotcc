@@ -9,6 +9,7 @@ using System.Runtime.Loader;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Fixture = (string name, string dir, string[] sources, string expectedStdout, string std, bool posixPaths);
 
 namespace DotCC.FunctionalTests;
 
@@ -35,7 +36,12 @@ internal static class FixtureRunner
     /// <c>posix-paths.txt</c> sidecar (its text says why) builds the fixture with
     /// <c>-fposix-paths</c>, the runtime's POSIX view of Windows paths.
     /// </summary>
-    public static IEnumerable<(string name, string dir, string[] sources, string expectedStdout, string std, bool posixPaths)> Discover()
+    public static IReadOnlyList<Fixture> Discover() => _fixtures.Value;
+
+    // Every test of a fixture looks its own one up, and reading all their folders takes a tenth of a second.
+    private static readonly Lazy<IReadOnlyList<Fixture>> _fixtures = new(() => ReadFixtures().ToList());
+
+    private static IEnumerable<Fixture> ReadFixtures()
     {
         var root = Path.Combine(AppContext.BaseDirectory, "Fixtures");
         if (!Directory.Exists(root)) { yield break; }
