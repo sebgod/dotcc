@@ -230,7 +230,7 @@ internal sealed partial class ZigLowering
         }
         var names = ReifiedFieldNames(fnName, args[2]);
         var types = ReifiedList(fnName, args[3], names.Count, "field_types", LowerType);
-        var defaults = ReifiedList(fnName, args[4], names.Count, "field_attrs", attr => ReifiedFieldDefault(fnName, attr));
+        var attrs = ReifiedList(fnName, args[4], names.Count, "field_attrs", attr => ReifiedFieldAttrs(fnName, attr));
         var fields = new List<ReifiedField>(names.Count);
         var seen = new HashSet<string>(System.StringComparer.Ordinal);
         for (var i = 0; i < names.Count; i++)
@@ -239,7 +239,7 @@ internal sealed partial class ZigLowering
             {
                 throw new IrUnsupportedException($"zig `@Struct`: duplicate struct field name '{names[i]}'");
             }
-            fields.Add(new ReifiedField(names[i], types[i], defaults[i]));
+            fields.Add(new ReifiedField(names[i], types[i], attrs[i].Default, attrs[i].Align));
         }
         return new TypeBodyResult(true, null, null, layout, fields);
     }
@@ -365,7 +365,7 @@ internal sealed partial class ZigLowering
         {
             if (f.Default is { } d) { _reifiedFieldDefaults[(name, f.Name)] = d; }
         }
-        RegisterAggregate(name, fields.Select(f => new StructField(f.Name, f.Type)).ToList(), isUnion: false, layout);
+        RegisterAggregate(name, fields.Select(f => FieldAt(f.Name, f.Type, f.Align)).ToList(), isUnion: false, layout);
     }
 
     /// <summary>Each <c>@Struct</c>-built field's default, already a literal (the other field defaults are ASTs, see
@@ -488,20 +488,20 @@ internal sealed partial class ZigLowering
         return items;
     }
 
-    /// <summary>One field's attributes (<c>.{ .default_value_ptr = p, .@"comptime" = false, .@"align" = null }</c>) to its
-    /// default value: null for no default. A comptime field is not modeled; an alignment is the same leniency as
-    /// <c>x: T align(N)</c> (C#'s layout places the field).</summary>
-    private CExpr? ReifiedFieldDefault(string fnName, Item attr)
+    /// <summary>One field's attributes (<c>.{ .default_value_ptr = p, .@"comptime" = false, .@"align" = null }</c>): its default
+    /// value and its alignment, each null for none. A comptime field is not modeled.</summary>
+    private (CExpr? Default, long? Align) ReifiedFieldAttrs(string fnName, Item attr)
     {
         var cur = attr;
         while (cur.Content is Zig.Grouped g) { cur = g.Arg1; }
-        if (cur.Content is Zig.AnonStructInitEmpty) { return null; }
+        if (cur.Content is Zig.AnonStructInitEmpty) { return (null, null); }
         if (cur.Content is not Zig.AnonStructInit anon)
         {
             throw new IrUnsupportedException(
                 $"type-returning generic '{fnName}': a `@Struct` field attribute must be an anonymous literal `.{{ … }}`");
         }
         CExpr? def = null;
+        long? align = null;
         foreach (var init in Flatten(anon.Arg2))
         {
             if (init.Content is not Zig.FieldInit fi)
@@ -527,12 +527,13 @@ internal sealed partial class ZigLowering
                     }
                     break;
                 case "align":
+                    align = IsComptimeNull(fi.Arg3) ? null : ConstEvalInteger(fi.Arg3, "an alignment");
                     break;
                 case var other:
                     throw new IrUnsupportedException($"zig `@Struct`: `{other}` is not a field attribute");
             }
         }
-        return def;
+        return (def, align);
     }
 
     /// <summary>Bind a type-body const that is a comptime POINTER to a default value,
