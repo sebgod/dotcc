@@ -341,6 +341,7 @@ internal sealed partial class ZigLowering
     private bool? TryInterpretCondition(Item cond)
     {
         if (LoweredAlone(cond) is not { } lowered) { return null; }
+        SettleComptime();
         return _ir.ResolveComptimeFold(lowered) switch
         {
             LitBool b => b.Value,

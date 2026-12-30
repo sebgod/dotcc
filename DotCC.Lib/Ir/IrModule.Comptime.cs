@@ -555,6 +555,20 @@ internal sealed partial class IrModule
         finally { _asked = outer; }
     }
 
+    /// <summary>The values that <see cref="SettleComptimeValue"/> computed, by the node (not by what it says: two calls that
+    /// read alike are two calls).</summary>
+    private readonly Dictionary<CExpr, ComptimeValue> _settled = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Compute <paramref name="part"/> of a <c>comptime</c> operand now, ahead of the whole, which takes this value
+    /// when it gets there: the part runs once. A read of an aggregate is left alone, since it may be what a later part
+    /// writes to; so is a part that does not evaluate.</summary>
+    internal void SettleComptimeValue(CExpr part)
+    {
+        if (_settled.ContainsKey(part) || TryEvalTop(part, allowCalls: true) is not { } value) { return; }
+        if (part is not Call && value is CtStruct or CtArray) { return; }
+        _settled[part] = CloneComptime(value, part.Type);
+    }
+
     /// <summary>Run <paramref name="body"/> at compile time and splice what it left in <paramref name="result"/> back as a
     /// literal (the statements that the operand of a <c>comptime</c> needs ahead of itself). Null when it does not evaluate
     /// or the value has no literal; <paramref name="returned"/> says that a <c>return</c> was reached.</summary>
@@ -976,6 +990,7 @@ internal sealed partial class IrModule
     private ComptimeValue? EvalComptime(CExpr e)
     {
         StepComptime();
+        if (_settled.Count > 0 && _settled.TryGetValue(e, out var settled)) { return CloneComptime(settled, e.Type); }
         switch (e)
         {
             case LitInt i:

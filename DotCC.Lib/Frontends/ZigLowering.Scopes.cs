@@ -206,21 +206,30 @@ internal sealed partial class ZigLowering
     {
         private readonly ZigLowering _owner;
         private readonly HoistBuffer? _savedBuffer;
+        private readonly List<CExpr>? _savedUnsettled;
 
-        internal HoistScope(ZigLowering owner, HoistBuffer? buffer)
+        /// <summary><paramref name="records"/> false: what is lowered here is no part of the operand of a <c>comptime</c>
+        /// (<see cref="_unsettled"/>).</summary>
+        internal HoistScope(ZigLowering owner, HoistBuffer? buffer, bool records = true)
         {
             _owner = owner;
             _savedBuffer = owner._hoist;
+            _savedUnsettled = owner._unsettled;
             owner._hoist = buffer;
+            if (!records) { owner._unsettled = null; }
         }
 
-        public void Dispose() => _owner._hoist = _savedBuffer;
+        public void Dispose()
+        {
+            _owner._hoist = _savedBuffer;
+            _owner._unsettled = _savedUnsettled;
+        }
     }
 
     /// <summary>Lower into a THROWAWAY hoist buffer until the guard is disposed — for a lowering whose
     /// statements must never reach an emitted body: an operand read only for its TYPE (<c>@TypeOf</c>,
     /// <c>anytype</c> inference) or only for its comptime VALUE (a type body's condition or const).</summary>
-    private HoistScope EnterThrowawayHoist() => EnterFreshHoist();
+    private HoistScope EnterThrowawayHoist() => new(this, new HoistBuffer(), records: false);
 
     /// <summary>What <paramref name="expr"/> lowers to, for a question about its value that is asked instead of evaluating it. Null
     /// when it needs statements ahead of itself: those are to run, whatever value is left behind them

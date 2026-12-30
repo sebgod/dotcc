@@ -42,9 +42,9 @@ internal sealed partial class ZigLowering
             case Zig.Ident id:
                 return NamedValue(LowerIdentExpr(id));
             case Zig.Field fld:
-                return Remember(expr, NamedValue(LowerFieldExpr(expr, fld)));
+                return Remember(expr, Unsettled(NamedValue(LowerFieldExpr(expr, fld))));
             case Zig.Index or Zig.Deref or Zig.Unwrap:
-                return Remember(expr, LowerAccessExpr(expr));
+                return Remember(expr, Unsettled(LowerAccessExpr(expr)));
             case Zig.SliceRange or Zig.SliceOpen or Zig.SliceRangeSentinel or Zig.SliceOpenSentinel:
                 return LowerAccessExpr(expr);
             case Zig.Add or Zig.Sub or Zig.Mul or Zig.AddWrap or Zig.SubWrap or Zig.MulWrap or Zig.AddSat or Zig.SubSat or Zig.MulSat or Zig.ShlSat or Zig.DivOp or Zig.ModOp or Zig.CmpEq or Zig.CmpNe or Zig.CmpLt or Zig.CmpGt or Zig.CmpLe or Zig.CmpGe or Zig.BoolOr or Zig.BoolAnd or Zig.BitAnd or Zig.BitXor or Zig.BitOr or Zig.Shl or Zig.Shr or Zig.PreNeg or Zig.PreNegWrap or Zig.PreBitNot or Zig.PreNot or Zig.PreAddrOf or Zig.PreTry or Zig.PreComptime or Zig.Concat or Zig.Repeat:
@@ -265,15 +265,22 @@ internal sealed partial class ZigLowering
     /// runtime operator.</summary>
     private CExpr ShortCircuit(BinOp op, Item left, Item right)
     {
-        if (TryFoldComptimeCondition(left) is { } settled && settled == (op == BinOp.LogOr))
+        var answered = TryFoldComptimeCondition(left);
+        if (answered is { } settled && settled == (op == BinOp.LogOr))
         {
             return new LitBool(settled) { Type = CType.Bool };
         }
-        // Under a written `comptime` the left side has a value whatever it is made of. Where it does not decide, the whole is
-        // the right side, so the left one is evaluated once.
-        if (KnownBoolUnderComptime(left) is { } known)
+        // Under a written `comptime` the left side has a value whatever it is made of, and it is asked once: the question may
+        // have run its calls. Where it does not decide, the whole is the right side.
+        CExpr? lowered = null;
+        if (WrittenComptime)
         {
-            return known == (op == BinOp.LogOr) ? new LitBool(known) { Type = CType.Bool } : LowerExpr(right);
+            if (answered is not null) { return LowerExpr(right); }
+            lowered = LowerExpr(left);
+            if (KnownUnderComptime(lowered) is LitBool { Value: var known })
+            {
+                return known == (op == BinOp.LogOr) ? new LitBool(known) { Type = CType.Bool } : LowerExpr(right);
+            }
         }
         // A left side that is always false (`and`) or always true (`or`) though not wholly comptime-known, because a
         // conjunct of it settles the value while another is a runtime call (std.mem's `use_vectors and !inValgrind() and …
@@ -281,9 +288,9 @@ internal sealed partial class ZigLowering
         // never runs, so the value is the left side's, its runtime parts still evaluated.
         if (SettlesShortCircuit(left, op == BinOp.LogOr))
         {
-            return LowerExpr(left);
+            return lowered ?? LowerExpr(left);
         }
-        return Bin(op, left, right);
+        return Bin(op, left, right, lowered);
     }
 
     /// <summary>True when <paramref name="e"/> always evaluates to <paramref name="value"/>: it folds to it at compile time,
@@ -443,7 +450,7 @@ internal sealed partial class ZigLowering
     /// holding a function pointer). Any other callee is an expression, called through the function
     /// pointer it gives (<see cref="CallThrough"/>).</summary>
     private CExpr LowerCall(Item calleeItem, Item? argListItem)
-        => LowerCallItems(calleeItem, argListItem is null ? new List<Item>() : Flatten(argListItem));
+        => Unsettled(LowerCallItems(calleeItem, argListItem is null ? new List<Item>() : Flatten(argListItem)));
 
     /// <summary>A bare name inside a container (a const's RHS re-lower or a method body) that names a SIBLING const or
     /// container <c>var</c>, of this container or an enclosing one (zig's lexical scoping), or null. An untyped const takes
@@ -1335,9 +1342,9 @@ internal sealed partial class ZigLowering
     /// <summary>The operands of <c>a and b</c> / <c>a or b</c>: the left as usual, the right under its own hoist buffer
     /// (<see cref="LowerArmIsolated"/>), since it runs only when the left does not decide the result.
     /// <paramref name="rightHoisted"/> is what the right side hoisted.</summary>
-    private (CExpr Left, CExpr Right) LowerShortCircuitOperands(Item l, Item r, out List<CStmt> rightHoisted)
+    private (CExpr Left, CExpr Right) LowerShortCircuitOperands(Item l, Item r, CExpr? loweredLeft, out List<CStmt> rightHoisted)
     {
-        var left = LowerExpr(l);
+        var left = loweredLeft ?? LowerExpr(l);
         var (right, hoisted) = LowerArmIsolated(() => LowerExpr(r));
         rightHoisted = hoisted;
         return (left, right);
@@ -1347,7 +1354,7 @@ internal sealed partial class ZigLowering
     /// (<see cref="PeerOf"/>) and a shift is of its left operand's; two untyped integers keep C's usual type, which carries
     /// a <c>comptime_int</c>. A relational or boolean one is an <c>int</c> (the backend renders those as an integer-valued
     /// <c>(CBool)(…)</c>).</summary>
-    private CExpr Bin(BinOp op, Item l, Item r)
+    private CExpr Bin(BinOp op, Item l, Item r, CExpr? loweredLeft = null)
     {
         // `<comptime tag> == .member` (road-to-zig-std S5) — `@typeInfo(T).int.signedness == .unsigned`
         // and friends fold to a boolean literal here, before either side is lowered: the tag has no
@@ -1372,7 +1379,7 @@ internal sealed partial class ZigLowering
         // return of `a and (opt orelse return false)`) stays with it (task #203).
         List<CStmt>? rightHoisted = null;
         var (left, right) = op is BinOp.LogAnd or BinOp.LogOr
-            ? LowerShortCircuitOperands(l, r, out rightHoisted)
+            ? LowerShortCircuitOperands(l, r, loweredLeft, out rightHoisted)
             : op is BinOp.Eq or BinOp.Ne
             ? LowerComparisonOperands(l, r)
             // A shift amount is a result location (zig types it `Log2Int(T)`): `1 << @intCast(i)` infers a cast there.

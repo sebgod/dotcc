@@ -211,7 +211,12 @@ internal sealed partial class ZigLowering
     /// over it. Null when it does not lower or is not a comptime value.</summary>
     private IrModule.ComptimeValue? EvalByLowering(Item item)
     {
-        try { return LoweredAlone(item) is { } lowered ? FromExpr(lowered) : null; }
+        try
+        {
+            if (LoweredAlone(item) is not { } lowered) { return null; }
+            SettleComptime();   // what a `comptime` operand has written before this one runs first
+            return FromExpr(lowered);
+        }
         catch (IrUnsupportedException) { return null; }
     }
 

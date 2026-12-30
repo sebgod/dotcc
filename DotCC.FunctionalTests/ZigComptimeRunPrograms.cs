@@ -650,6 +650,67 @@ public static class ZigComptimeRunPrograms
                 return verdict();
             }
             """),
+        ("comptime_written_order", ZigPlacePrograms.That + """
+            const St = struct {
+                n: u8 = 0,
+                fn next(self: *St) u8 { self.n += 1; return self.n; }
+                fn maybe(self: *St) ?u8 { self.n += 1; return if (self.n > 9) null else self.n; }
+                fn none(self: *St) ?u8 { self.n += 1; return null; }
+                fn flag(self: *St) bool { self.n += 1; return true; }
+                fn down(self: *St) bool { self.n += 1; return false; }
+            };
+            fn f(a: u8, b: u8) u8 { return a * 10 + b; }
+            fn e(s: *St) error{Bad}!u8 { s.n += 1; return if (s.n > 9) error.Bad else s.n; }
+            const P = struct { a: u8, b: u8 };
+            fn caught() u8 { comptime var s: St = .{}; return comptime f(s.next(), e(&s) catch 0); }
+            fn absent() u8 { comptime var s: St = .{}; return comptime f(s.next(), s.none() orelse s.next()); }
+            fn field() u8 {
+                comptime var s: St = .{};
+                const p = comptime P{ .a = s.next(), .b = s.maybe() orelse 0 };
+                return p.a * 10 + p.b;
+            }
+            fn grouped() u8 { comptime var s: St = .{}; return comptime (s.next() * 10 + (s.maybe() orelse 0)); }
+            fn bare() u8 { comptime var s: St = .{}; return comptime s.next() * 10 + (s.maybe() orelse 0); }
+            fn read() u8 { comptime var s: St = .{}; return comptime s.n * 100 + (s.maybe() orelse 0) * 10 + s.n; }
+            fn value() u8 { comptime var s: St = .{}; return comptime f(s.next(), if (s.flag()) s.next() else 0); }
+            fn both() u8 {
+                comptime var s: St = .{};
+                if (comptime s.flag() and s.flag()) return comptime s.next();
+                return 99;
+            }
+            fn kept() u8 {
+                comptime var s: St = .{};
+                const b = comptime s.flag() and s.flag();
+                const n = comptime s.next();
+                return if (b) n else 99;
+            }
+            fn either() u8 {
+                comptime var s: St = .{};
+                const b = comptime s.down() or s.flag();
+                const n = comptime s.next();
+                return if (b) n else 99;
+            }
+            fn neither() u8 {
+                comptime var s: St = .{};
+                const b = comptime s.down() and s.flag();
+                const n = comptime s.next();
+                return if (b) 99 else n;
+            }
+            pub fn main() u8 {
+                that(caught() == 12);
+                that(absent() == 13);
+                that(field() == 12);
+                that(grouped() == 12);
+                that(bare() == 12);
+                that(read() == 11);
+                that(value() == 13);
+                that(both() == 3);
+                that(kept() == 3);
+                that(either() == 3);
+                that(neither() == 2);
+                return verdict();
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>
