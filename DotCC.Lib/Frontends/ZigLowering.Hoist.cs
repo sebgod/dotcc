@@ -88,8 +88,12 @@ internal sealed partial class ZigLowering
     {
         // Outside a hoistable position there is no buffer to keep the arm's statements out of: an arm that needs one is
         // rejected there, as before.
-        if (_hoist is null) { return (lowerArm(), new List<CStmt>()); }
-        using (EnterFreshHoist())
+        if (_hoist is null)
+        {
+            using var noHoist = new HoistScope(this, null, records: false);
+            return (lowerArm(), new List<CStmt>());
+        }
+        using (new HoistScope(this, new HoistBuffer(), records: false))
         {
             var value = lowerArm();
             return (value, _hoist is { Count: > 0 } armHoisted ? new List<CStmt>(armHoisted) : new List<CStmt>());

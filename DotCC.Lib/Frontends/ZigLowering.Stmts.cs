@@ -102,7 +102,10 @@ internal sealed partial class ZigLowering
     }
     private CStmt LowerStmt(Item stmt)
     {
-        using var own = EnterNoHoist();
+        using var own = new HoistScope(this, null, records: false);
+        // A statement in a block that a `comptime` computes is run by the interpreter, each time it is reached: no value of it
+        // is asked for ahead of that.
+        using var unasked = LeaveWrittenComptime();
         if (IsRuntimeLoopStmt(stmt.Content) && !ReferenceEquals(_loopBeingWrapped, stmt))
         {
             return LowerLoopWithBreakTarget(stmt);

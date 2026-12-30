@@ -14,6 +14,11 @@ internal sealed partial class ZigLowering
     /// a function that the operand calls is not, nor is a const's initializer that is lowered for a use of its own.</summary>
     private bool WrittenComptime { get; set; }
 
+    /// <summary>The calls and the reads of <c>comptime var</c> parts that the operand has evaluated so far, in the order zig
+    /// runs them, none of them computed yet. Null outside an operand, and in what may not run or runs more than once (an arm,
+    /// a statement, a throwaway lowering). See <see cref="SettleComptime"/>.</summary>
+    private List<CExpr>? _unsettled;
+
     /// <summary>The operand that <see cref="LowerComptimeOperand"/> computed last, with its value.</summary>
     private (Item Operand, CExpr Value)? _computedOperand;
 
@@ -30,9 +35,13 @@ internal sealed partial class ZigLowering
             _operandToReuse = null;
             return computed.Value;
         }
+        // What an operand around this one has written before it runs first.
+        SettleComptime();
         _symbols.EnterScope();
         var outer = WrittenComptime;
+        var outerUnsettled = _unsettled;
         WrittenComptime = true;
+        _unsettled ??= [];
         try
         {
             CExpr inner;
@@ -71,6 +80,7 @@ internal sealed partial class ZigLowering
         finally
         {
             WrittenComptime = outer;
+            _unsettled = outerUnsettled;
             _symbols.ExitScope();
         }
     }
@@ -98,17 +108,49 @@ internal sealed partial class ZigLowering
         return new ComptimeFold(value) { Type = value is LitBool ? CType.Bool : inner.Type, Resolved = value };
     }
 
-    /// <summary>Under a written <c>comptime</c>, what <paramref name="lowered"/> is at compile time, so that the side of an
-    /// <c>orelse</c> or a <c>catch</c> that is not taken is never lowered. Null outside one, or when it does not evaluate.</summary>
-    private CExpr? KnownUnderComptime(CExpr lowered)
-        => WrittenComptime && _ir.ResolveComptimeFold(lowered) is { } known && !ReferenceEquals(known, lowered) ? known : null;
+    /// <summary>Nothing is under a written <c>comptime</c> until the guard is disposed.</summary>
+    private WrittenComptimeScope LeaveWrittenComptime() => new(this);
 
-    /// <summary>Under a written <c>comptime</c>, the value of the left side of an <c>and</c> / <c>or</c>. Null outside one, or
+    /// <summary>Restores <see cref="WrittenComptime"/> on dispose.</summary>
+    private readonly struct WrittenComptimeScope : System.IDisposable
+    {
+        private readonly ZigLowering _owner;
+        private readonly bool _saved;
+
+        internal WrittenComptimeScope(ZigLowering owner)
+        {
+            _owner = owner;
+            _saved = owner.WrittenComptime;
+            owner.WrittenComptime = false;
+        }
+
+        public void Dispose() => _owner.WrittenComptime = _saved;
+    }
+
+    /// <summary>Note <paramref name="value"/>, a call or a read that the operand of a <c>comptime</c> has just lowered.</summary>
+    private CExpr Unsettled(CExpr value)
+    {
+        _unsettled?.Add(value);
+        return value;
+    }
+
+    /// <summary>Compute what the operand has written so far, in that order, before a value of it is asked for while it is
+    /// still being lowered. Each is computed once: the value of the whole takes what is computed here.</summary>
+    private void SettleComptime()
+    {
+        if (_unsettled is not { Count: > 0 } written) { return; }
+        CExpr[] due = [.. written];
+        written.Clear();
+        foreach (var part in due) { _ir.SettleComptimeValue(part); }
+    }
+
+    /// <summary>Under a written <c>comptime</c>, what <paramref name="lowered"/> is at compile time, so that the side of an
+    /// <c>orelse</c>, a <c>catch</c>, an <c>and</c> or an <c>or</c> that is not taken is never lowered. Null outside one, or
     /// when it does not evaluate.</summary>
-    private bool? KnownBoolUnderComptime(Item side)
+    private CExpr? KnownUnderComptime(CExpr lowered)
     {
         if (!WrittenComptime) { return null; }
-        var lowered = LoweredAlone(side);
-        return lowered is not null && _ir.ResolveComptimeFold(lowered) is LitBool { Value: var known } ? known : null;
+        SettleComptime();
+        return _ir.ResolveComptimeFold(lowered) is { } known && !ReferenceEquals(known, lowered) ? known : null;
     }
 }
