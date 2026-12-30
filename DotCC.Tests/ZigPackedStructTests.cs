@@ -98,6 +98,29 @@ public sealed class ZigPackedStructTests
         cs.ShouldContain("v.n = v.n with { y = ");
     }
 
+    /// <summary>The value of such a store goes ahead of the statement, so what leads to the struct goes ahead of the value, and is
+    /// evaluated once.</summary>
+    [Theory]
+    [InlineData("at().n.y = low();", "var __pk0 = at(); var __pk1 = low(); __pk0->n = __pk0->n with { y = __pk1 };")]
+    [InlineData("at().n.y += low();", "var __pk0 = at(); var __pk1 = (ushort)(__pk0->n.y + low() & 1023); __pk0->n = __pk0->n with { y = __pk1 };")]
+    [InlineData("p.n.y = low();", "{ var __pk0 = low(); p.n = p.n with { y = __pk0 };")]
+    public void A_store_into_a_nested_packed_struct_reaches_the_struct_first(string statement, string expected)
+        => string.Join(' ', EmitZig($$"""
+            const In = packed struct { x: u4, y: u10 };
+            const P = packed struct { a: u6, n: In, b: u8 };
+            var p: P = .{ .a = 1, .n = .{ .x = 2, .y = 3 }, .b = 4 };
+            fn at() *P {
+                return &p;
+            }
+            fn low() u10 {
+                return p.a;
+            }
+            pub fn main() void {
+                {{statement}}
+            }
+
+            """).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ShouldContain(expected);
+
     [Theory]
     [InlineData("const p = &v.e; p.* = .c;", "e")]
     [InlineData("const p = &v.n.y; p.* = 1;", "y")]
