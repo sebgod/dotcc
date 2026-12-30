@@ -711,6 +711,126 @@ public static class ZigComptimeRunPrograms
                 return verdict();
             }
             """),
+        // What is written ahead of an asked side and does not run where it is lowered: an arm, a prong, a block, a loop.
+        ("comptime_written_ahead", ZigPlacePrograms.That + """
+            const St = struct {
+                n: u8 = 0,
+                fn next(self: *St) u8 { self.n += 1; return self.n; }
+                fn maybe(self: *St) ?u8 { self.n += 1; return if (self.n > 9) null else self.n; }
+                fn none(self: *St) ?u8 { self.n += 1; return null; }
+                fn flag(self: *St) bool { self.n += 1; return true; }
+                fn down(self: *St) bool { self.n += 1; return false; }
+            };
+            const P = struct { a: u8, b: u8 };
+            fn id(x: u8) u8 { return x; }
+            fn f(a: u8, b: u8) u8 { return a * 10 + b; }
+            fn flag(s: *St) bool { s.n += 1; return true; }
+            fn down(s: *St) bool { s.n += 1; return false; }
+            fn fail(s: *St) error{Bad}!u8 { s.n += 1; return error.Bad; }
+            fn touch(s: *St, e: anyerror) u8 { s.n += 1; return if (e == error.Bad) s.n else 0; }
+            fn arm() u8 {
+                comptime var s: St = .{};
+                return comptime f(if (id(1) == 1) s.next() else 0, s.maybe() orelse 0);
+            }
+            fn asked_arm() u8 {
+                comptime var s: St = .{};
+                return comptime f(if (s.next() == 1) s.next() else 0, s.maybe() orelse 0);
+            }
+            fn prong() u8 {
+                comptime var s: St = .{};
+                return comptime f(switch (s.next()) { 1 => s.next(), else => 0 }, s.maybe() orelse 0);
+            }
+            fn field() u8 {
+                comptime var s: St = .{};
+                const p = comptime P{ .a = if (flag(&s)) s.next() else 0, .b = s.maybe() orelse 0 };
+                return f(p.a, p.b);
+            }
+            fn block() u8 {
+                comptime var s: St = .{};
+                return comptime f(blk: { break :blk s.next(); }, s.maybe() orelse 0);
+            }
+            fn caught() u8 {
+                comptime var s: St = .{};
+                return comptime f(fail(&s) catch |e| touch(&s, e), s.maybe() orelse 0);
+            }
+            fn counted() u8 {
+                comptime var s: St = .{};
+                return comptime (for (0..3) |i| { if (s.next() > 2) break @as(u8, @intCast(i)); } else 9) * 10 + (s.maybe() orelse 0);
+            }
+            fn chain() u8 {
+                comptime var s: St = .{};
+                const b = comptime s.flag() and s.next() > 0 and s.flag();
+                const n = comptime s.next();
+                return if (b) n else 99;
+            }
+            fn grouped_and() u8 {
+                comptime var s: St = .{};
+                const b = comptime (s.flag() and flag(&s)) and s.flag();
+                const n = comptime s.next();
+                return if (b) n else 99;
+            }
+            fn grouped_or() u8 {
+                comptime var s: St = .{};
+                const b = comptime (s.down() or down(&s)) or s.flag();
+                const n = comptime s.next();
+                return if (b) n else 99;
+            }
+            fn block_and() u8 {
+                comptime var s: St = .{};
+                const b = comptime blk: { break :blk s.flag(); } and s.flag();
+                const n = comptime s.next();
+                return if (b) n else 99;
+            }
+            fn asked_and() u8 {
+                comptime var s: St = .{};
+                return comptime (if (s.flag() and flag(&s)) s.next() else 0);
+            }
+            fn prong_block() u8 {
+                comptime var s: St = .{};
+                return comptime (switch (s.next()) { 1 => blk: { break :blk s.next(); }, else => s.next() }) * 10 + (s.maybe() orelse 0);
+            }
+            fn arm_block() u8 {
+                comptime var s: St = .{};
+                return comptime (if (s.next() == 1) blk: { break :blk s.next(); } else s.next()) * 10 + (s.maybe() orelse 0);
+            }
+            fn fallback_prong() u8 {
+                comptime var s: St = .{};
+                return comptime (s.none() orelse switch (s.next()) { 2 => s.next(), else => s.next() }) * 10 + (s.maybe() orelse 0);
+            }
+            fn looped() u8 {
+                comptime var s: St = .{};
+                return comptime (while (s.n < 3) { _ = s.next(); } else s.n) * 10 + (s.maybe() orelse 0);
+            }
+            fn looped_capture() u8 {
+                comptime var s: St = .{};
+                return comptime (while (s.maybe()) |v| { if (v > 2) break v; } else 0) * 10 + (s.maybe() orelse 0);
+            }
+            fn untaken() u8 {
+                comptime var s: St = .{};
+                return comptime (if (s.flag()) s.next() else @compileError("not taken")) * 10 + (s.maybe() orelse 0);
+            }
+            pub fn main() u8 {
+                that(arm() == 12);
+                that(asked_arm() == 23);
+                that(prong() == 23);
+                that(field() == 23);
+                that(block() == 12);
+                that(caught() == 23);
+                that(counted() == 24);
+                that(chain() == 4);
+                that(grouped_and() == 4);
+                that(grouped_or() == 4);
+                that(block_and() == 3);
+                that(asked_and() == 3);
+                that(prong_block() == 23);
+                that(arm_block() == 23);
+                that(fallback_prong() == 34);
+                that(looped() == 34);
+                that(looped_capture() == 34);
+                that(untaken() == 23);
+                return verdict();
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>

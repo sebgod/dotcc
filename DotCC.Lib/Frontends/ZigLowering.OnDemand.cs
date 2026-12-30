@@ -144,7 +144,7 @@ internal sealed partial class ZigLowering
         private readonly int _comptimeDepth;
         private readonly int _impliedComptimeDepth;
         private readonly bool _writtenComptime;
-        private readonly List<CExpr>? _unsettled;
+        private readonly IrModule.ComptimeMemory? _operandMemory;
 
         internal FnStateScope(ZigLowering o)
         {
@@ -156,7 +156,7 @@ internal sealed partial class ZigLowering
             _comptimeDepth = o._comptimeDepth;
             _impliedComptimeDepth = o._impliedComptimeDepth;
             _writtenComptime = o.WrittenComptime;
-            _unsettled = o._unsettled;
+            _operandMemory = o._ir.OperandMemory;
             _currentFnHasErrdefer = o._currentFnHasErrdefer;
             _currentContainer = o._currentContainer;
             _currentConstContainer = o._currentConstContainer;
@@ -176,7 +176,7 @@ internal sealed partial class ZigLowering
             o._comptimeDepth = 0;
             o._impliedComptimeDepth = 0;
             o.WrittenComptime = false;
-            o._unsettled = null;
+            o._ir.OperandMemory = null;
             o._currentContainer = null;
             o._currentConstContainer = null;
             o._hoist = null;
@@ -201,7 +201,7 @@ internal sealed partial class ZigLowering
             o._comptimeDepth = _comptimeDepth;
             o._impliedComptimeDepth = _impliedComptimeDepth;
             o.WrittenComptime = _writtenComptime;
-            o._unsettled = _unsettled;
+            o._ir.OperandMemory = _operandMemory;
             o._currentFnHasErrdefer = _currentFnHasErrdefer;
             o._currentContainer = _currentContainer;
             o._currentConstContainer = _currentConstContainer;

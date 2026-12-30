@@ -35,6 +35,7 @@ internal sealed partial class ZigLowering
         var declared = typeItem is { } ti ? LowerType(ti) : null;
         CExpr init;
         _computedOperand = null;
+        var before = _ir.SaveMemory(VisibleComptimeMemory());
         using (EnterThrowawayHoist()) { init = declared is { } dt ? LowerExprSink(initExpr, dt) : LowerExpr(initExpr); }
         if (init is not ComptimeFold { Resolved: StructInit or StackArray } || _ir.EvalComptimeValue(init) is not { } value)
         {
@@ -44,6 +45,7 @@ internal sealed partial class ZigLowering
             {
                 _operandToReuse = computed;
             }
+            else { before.Restore(); }   // the declaration computes it
             return false;
         }
         var sym = _symbols.Declare(new Symbol { Name = Tok(nameTok), Kind = SymKind.Var, Type = declared ?? init.Type });
@@ -83,6 +85,13 @@ internal sealed partial class ZigLowering
         return true;
     }
     private CStmt DeclOrComptime(Item nameTok, Item? typeItem, Item initExpr)
+    {
+        try { return LowerDeclOrComptime(nameTok, typeItem, initExpr); }
+        finally { _operandToReuse = null; }
+    }
+
+    /// <summary>See <see cref="DeclOrComptime"/>.</summary>
+    private CStmt LowerDeclOrComptime(Item nameTok, Item? typeItem, Item initExpr)
     {
         // `const add = switch (sign) { .pos => math.add, .neg => math.sub };` (std.fmt.parseIntWithSign):
         // a comptime alias of a FUNCTION, here a generic of another module picked by a comptime switch.
@@ -131,8 +140,7 @@ internal sealed partial class ZigLowering
             _comptimeValues.Bind(Tok(nameTok), new LitInt(ctValue.ToString(CultureInfo.InvariantCulture), ctValue) { Type = CType.Long });
             return new Seq(new List<CStmt>());
         }
-        try { return DeclOf(nameTok, typeItem, initExpr, isConst: true); }
-        finally { _operandToReuse = null; }
+        return DeclOf(nameTok, typeItem, initExpr, isConst: true);
     }
     /// <summary>A local <c>const NAME = if (c) struct {…} else struct {…};</c> or its captured form over a comptime
     /// optional: the condition folds, and the chosen struct is declared as a local container (with methods and

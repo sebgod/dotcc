@@ -959,6 +959,7 @@ internal sealed partial class ZigLowering
         {
             var symbol = _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = type });
             _ir.ComptimeGlobals[symbol] = value;
+            if (type.Unqualified is CType.Pointer { Pointee.IsConst: false } && value is IrModule.CtStruct or IrModule.CtArray) { _comptimeMemory.Add(symbol); }
             if (value is IrModule.CtFloat { Value: var number })
             {
                 _comptimeFloatConsts[symbol] = new LitFloat(number.ToString("R", System.Globalization.CultureInfo.InvariantCulture)) { Type = CType.Double };

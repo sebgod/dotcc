@@ -26,8 +26,8 @@ internal sealed partial class ZigLowering
     /// calls and struct initializers delegate straight to their lowering.</summary>
     private CExpr LowerExpr(Item expr)
     {
-        var (buffer, before) = (_hoist, _hoist?.Size ?? default);
-        return AtItsTurn(buffer, before, LowerExprCore(expr));
+        var (buffer, before, memory) = (_hoist, _hoist?.Size ?? default, OpenMemory());
+        return Run(memory, buffer, before, AtItsTurn(buffer, before, LowerExprCore(expr)));
     }
 
     /// <summary>See <see cref="LowerExpr"/>.</summary>
@@ -42,9 +42,9 @@ internal sealed partial class ZigLowering
             case Zig.Ident id:
                 return NamedValue(LowerIdentExpr(id));
             case Zig.Field fld:
-                return Remember(expr, Unsettled(NamedValue(LowerFieldExpr(expr, fld))));
+                return Remember(expr, NamedValue(LowerFieldExpr(expr, fld)));
             case Zig.Index or Zig.Deref or Zig.Unwrap:
-                return Remember(expr, Unsettled(LowerAccessExpr(expr)));
+                return Remember(expr, LowerAccessExpr(expr));
             case Zig.SliceRange or Zig.SliceOpen or Zig.SliceRangeSentinel or Zig.SliceOpenSentinel:
                 return LowerAccessExpr(expr);
             case Zig.Add or Zig.Sub or Zig.Mul or Zig.AddWrap or Zig.SubWrap or Zig.MulWrap or Zig.AddSat or Zig.SubSat or Zig.MulSat or Zig.ShlSat or Zig.DivOp or Zig.ModOp or Zig.CmpEq or Zig.CmpNe or Zig.CmpLt or Zig.CmpGt or Zig.CmpLe or Zig.CmpGe or Zig.BoolOr or Zig.BoolAnd or Zig.BitAnd or Zig.BitXor or Zig.BitOr or Zig.Shl or Zig.Shr or Zig.PreNeg or Zig.PreNegWrap or Zig.PreBitNot or Zig.PreNot or Zig.PreAddrOf or Zig.PreTry or Zig.PreComptime or Zig.Concat or Zig.Repeat:
@@ -270,8 +270,8 @@ internal sealed partial class ZigLowering
         {
             return new LitBool(settled) { Type = CType.Bool };
         }
-        // Under a written `comptime` the left side has a value whatever it is made of, and it is asked once: the question may
-        // have run its calls. Where it does not decide, the whole is the right side.
+        // Under a written `comptime` the left side has a value whatever it is made of. Where it does not decide, the whole is
+        // the right side.
         CExpr? lowered = null;
         if (WrittenComptime)
         {
@@ -450,7 +450,7 @@ internal sealed partial class ZigLowering
     /// holding a function pointer). Any other callee is an expression, called through the function
     /// pointer it gives (<see cref="CallThrough"/>).</summary>
     private CExpr LowerCall(Item calleeItem, Item? argListItem)
-        => Unsettled(LowerCallItems(calleeItem, argListItem is null ? new List<Item>() : Flatten(argListItem)));
+        => LowerCallItems(calleeItem, argListItem is null ? new List<Item>() : Flatten(argListItem));
 
     /// <summary>A bare name inside a container (a const's RHS re-lower or a method body) that names a SIBLING const or
     /// container <c>var</c>, of this container or an enclosing one (zig's lexical scoping), or null. An untyped const takes

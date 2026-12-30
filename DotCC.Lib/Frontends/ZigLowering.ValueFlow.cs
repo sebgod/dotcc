@@ -58,16 +58,20 @@ internal sealed partial class ZigLowering
     /// <paramref name="consume"/> (the decl / return / assignment that reads it). Dispatches an
     /// <c>if</c>/<c>switch</c> branch-temp-fill (Milestone Y, part 1) and a <c>while/for … else</c>
     /// value loop (part 2) to their builders.</summary>
-    private CStmt LowerValueControlFlowStmt(Item rhs, CType? sink, Func<Symbol, CStmt> consume, CType? beside = null) => rhs.Content switch
+    private CStmt LowerValueControlFlowStmt(Item rhs, CType? sink, Func<Symbol, CStmt> consume, CType? beside = null)
     {
-        Zig.IfElseExpr { Arg4: null, Arg7: null } or Zig.SwitchExpr => LowerValueIfSwitch(rhs, sink, consume, beside),
-        Zig.PreComptime { Arg1.Content: Zig.SwitchExpr } c => LowerValueControlFlowStmt(c.Arg1, sink, consume, beside),
-        Zig.PreComptime { Arg1.Content: Zig.IfElseExpr } c => LowerValueControlFlowStmt(c.Arg1, sink, consume, beside),
-        Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr
-            => LowerLoopValue(rhs, sink, consume),
-        _ => throw new IrUnsupportedException(
-            "internal: value control-flow statement on " + (rhs.Content?.GetType().Name ?? "null")),
-    };
+        LeaveToTheWhole();
+        return rhs.Content switch
+        {
+            Zig.IfElseExpr { Arg4: null, Arg7: null } or Zig.SwitchExpr => LowerValueIfSwitch(rhs, sink, consume, beside),
+            Zig.PreComptime { Arg1.Content: Zig.SwitchExpr } c => LowerValueControlFlowStmt(c.Arg1, sink, consume, beside),
+            Zig.PreComptime { Arg1.Content: Zig.IfElseExpr } c => LowerValueControlFlowStmt(c.Arg1, sink, consume, beside),
+            Zig.WhileValue or Zig.ForValue or Zig.InlineForValue or Zig.LabeledLoopExpr
+                => LowerLoopValue(rhs, sink, consume),
+            _ => throw new IrUnsupportedException(
+                "internal: value control-flow statement on " + (rhs.Content?.GetType().Name ?? "null")),
+        };
+    }
     /// <summary>Lower a value-position <c>if</c>/<c>switch</c> whose branch(es) need statements as a C#
     /// STATEMENT that fills a result temp. Mirrors the labeled-value-block temp-fill
     /// (<see cref="LowerLabeledValueBlock"/>): a default-initialized temp, each branch assigning it,

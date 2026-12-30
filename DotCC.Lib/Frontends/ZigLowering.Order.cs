@@ -124,9 +124,9 @@ internal sealed partial class ZigLowering
     /// given. A literal is no object there, only its elements.</summary>
     private CExpr LowerSpliced(Item item, CType? sink)
     {
-        var (buffer, before) = (_hoist, _hoist?.Size ?? default);
+        var (buffer, before, memory) = (_hoist, _hoist?.Size ?? default, OpenMemory());
         var value = sink is null ? LowerExprCore(item) : LowerAtSink(item, sink);
-        if (value is not StackArray literal || buffer is null) { return AtItsTurn(buffer, before, value); }
+        if (value is not StackArray literal || buffer is null) { return Run(memory, buffer, before, AtItsTurn(buffer, before, value)); }
         if (buffer.Count > before.Statements) { value = InOrder(value); }
         buffer.Evaluate(new DefaultLit { Type = literal.Type });   // its place among the others
         return value;

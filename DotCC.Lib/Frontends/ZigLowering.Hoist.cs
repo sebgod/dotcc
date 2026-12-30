@@ -28,6 +28,7 @@ internal sealed partial class ZigLowering
     /// eval-safe statement points — NOT a loop condition (re-evaluated per iteration).</summary>
     private CStmt Hoisted(Func<CStmt> lower)
     {
+        LeaveToTheWhole();
         using var _ = EnterFreshHoist();
         var stmt = lower();
         if (_hoist is not { Count: > 0 } hoisted) { return stmt; }
@@ -40,6 +41,7 @@ internal sealed partial class ZigLowering
     /// where it is.</summary>
     private CStmt AfterOperand(Item operandItem, Func<CExpr, CStmt> rest)
     {
+        LeaveToTheWhole();
         CExpr operand;
         List<CStmt> before;
         using (EnterFreshHoist())
@@ -88,12 +90,9 @@ internal sealed partial class ZigLowering
     {
         // Outside a hoistable position there is no buffer to keep the arm's statements out of: an arm that needs one is
         // rejected there, as before.
-        if (_hoist is null)
-        {
-            using var noHoist = new HoistScope(this, null, records: false);
-            return (lowerArm(), new List<CStmt>());
-        }
-        using (new HoistScope(this, new HoistBuffer(), records: false))
+        LeaveToTheWhole();
+        if (_hoist is null) { return (lowerArm(), new List<CStmt>()); }
+        using (EnterFreshHoist())
         {
             var value = lowerArm();
             return (value, _hoist is { Count: > 0 } armHoisted ? new List<CStmt>(armHoisted) : new List<CStmt>());

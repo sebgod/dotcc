@@ -214,7 +214,6 @@ internal sealed partial class ZigLowering
         try
         {
             if (LoweredAlone(item) is not { } lowered) { return null; }
-            SettleComptime();   // what a `comptime` operand has written before this one runs first
             return FromExpr(lowered);
         }
         catch (IrUnsupportedException) { return null; }
