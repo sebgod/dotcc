@@ -986,7 +986,7 @@ internal sealed partial class CSharpBackend
     /// <c>nint</c>s they are.</summary>
     private string FillArray(string array, CType element, long count, IReadOnlyList<CExpr> elems)
     {
-        static bool IsZero(CExpr e) => e is DefaultLit || IsNullPtr(e) || (TryConstInt(e, out var v) && v == 0);
+        bool IsZero(CExpr e) => e is DefaultLit || IsNullPtr(e) || ConstantValue(e) == 0;
         var given = elems.Count;
         while (given > 0 && IsZero(elems[given - 1])) { given--; }
         var elem = Cs(element);
@@ -1751,10 +1751,14 @@ internal sealed partial class CSharpBackend
         && type.WithOverflow(b.Op, type.Wrap(left), type.Wrap(right)) is { Overflowed: true };
 
     /// <summary>The value of the C constant expression <paramref name="e"/> at its C type, from the shared evaluator
-    /// (<see cref="IrModule.ConstEval128"/>), or null. The <see cref="IsConstExpr"/> guard comes first: the evaluator
-    /// also reads zig's comptime variables (by now at their last value) and top-level constants, which are no constants
-    /// to C#.</summary>
-    private Int128? ConstantValue(CExpr e) => IsConstExpr(e) ? _module?.ConstEval128(e) : null;
+    /// (<see cref="IrModule.ConstEval128"/>), or null.</summary>
+    private Int128? ConstantValue(CExpr e) => ConstantEvaluation(e)?.Value;
+
+    /// <summary><see cref="ConstantValue"/> with whether anything wrapped on the way
+    /// (<see cref="IrModule.ConstEval128Noting"/>). The <see cref="IsConstExpr"/> guard comes first: the evaluator also
+    /// reads zig's comptime variables (by now at their last value) and top-level constants, which are no constants to
+    /// C#.</summary>
+    private (Int128 Value, bool Wrapped)? ConstantEvaluation(CExpr e) => IsConstExpr(e) ? _module?.ConstEval128Noting(e) : null;
 
     /// <summary>The text of a member access's base. A <c>.</c> member of a volatile struct or union
     /// is reached through the aggregate's own storage: the member itself is the volatile access (it
@@ -2308,7 +2312,7 @@ internal sealed partial class CSharpBackend
         // A function pointer (bare CType.Func — lowered delegate*) is a pointer
         // for this purpose too: chibi's opcode tables store NULL handlers.
         // A typed null pointer (NULL, C23 nullptr) is `null` in every pointer sink too.
-        if (tgt is CType.Pointer or CType.Func && (IsNullPtr(value) || TryConstInt(value, out var z) && z == 0))
+        if (tgt is CType.Pointer or CType.Func && (IsNullPtr(value) || ConstantValue(value) == 0))
         {
             text = "null";
             return true;
@@ -2472,84 +2476,26 @@ internal sealed partial class CSharpBackend
         || tgt == "double" && (src == "float" || IsIntegerCs(src))
         || tgt == "float" && IsIntegerCs(src);
 
-    // Fold a simple integer-constant expression (literal, parens, unary +/-/~) so a
-    // store coercion can range-check it for the unchecked / null-pointer rules.
-    private static bool TryConstInt(CExpr e, out long v)
-    {
-        switch (e)
-        {
-            case LitInt { Value: { } lv }: v = lv; return true;
-            case EnumConstRef ec: v = ec.Sym.ConstValue; return true;
-            case Paren p: return TryConstInt(p.Inner, out v);
-            case ComptimeFold { Resolved: { } r }: return TryConstInt(r, out v);
-            case Unary u when TryConstInt(u.Operand, out var ov):
-                switch (u.Op)
-                {
-                    case UnOp.Neg: v = -ov; return true;
-                    case UnOp.Plus: v = ov; return true;
-                    case UnOp.BitNot: v = ~ov; return true;
-                }
-                break;
-        }
-        v = 0;
-        return false;
-    }
-
-    /// <summary>True when a constant expression's value is known and fits the C# integer type <paramref name="target"/>, so a
-    /// cast of it to that type needs no <c>unchecked</c> (C# rejects only an out-of-range CONSTANT conversion, CS0221).</summary>
+    /// <summary>True when a constant expression's value is known, no step on the way to it left its C type, so that C#
+    /// computes the same number, and it fits the C# integer type <paramref name="target"/>: a cast of it to that type
+    /// needs no <c>unchecked</c> (C# rejects only an out-of-range CONSTANT conversion, CS0221).</summary>
     private bool ConstProvenToFit(CExpr e, string target) =>
-        (TryConstInt(e, out var k) || TryConstIntExact(e, out k)) && ConstFitsTarget(k, target);
+        ConstantEvaluation(e) is { Wrapped: false, Value: var k }
+        && k >= long.MinValue && k <= long.MaxValue && ConstFitsTarget((long)k, target)
+        && !SomeArmWraps(e);
 
-    /// <summary>Fold an integer constant expression over <c>+ - * / % &amp; | ^</c> when every value along the way, each
-    /// operand included, fits the C type of the node computing it: then neither C nor C# wraps anywhere and both compute this
-    /// exact value, so <c>return (byte)(21 * 2);</c> stays bare. Anything not so proven (a wrap such as <c>0u - 1u</c>, a
-    /// division by zero, a shift, a non-integer node) is false, and the caller wraps the cast in <c>unchecked</c>.</summary>
-    private bool TryConstIntExact(CExpr e, out long v)
+    /// <summary>True when an arm of a <c>?:</c> in <paramref name="e"/> wraps, the arm not taken included: C does not
+    /// evaluate that one, so the value says nothing about it, but C# folds it in checked mode all the same (CS0220).</summary>
+    private bool SomeArmWraps(CExpr e) => e switch
     {
-        v = 0;
-        Int128 r;
-        switch (e)
-        {
-            case Paren p: return TryConstIntExact(p.Inner, out v);
-            case ComptimeFold { Resolved: { } resolved }: return TryConstIntExact(resolved, out v);
-            // An enum member is its value; the C# enum type has no integer range to check it against.
-            case EnumConstRef ec: v = ec.Sym.ConstValue; return true;
-            case LitInt { Value: { } lv }: r = lv; break;
-            case SizeOfExpr so when ConstantSizeOf(so.Of) is { } size: r = size; break;
-            case Unary { Op: UnOp.Plus or UnOp.Neg } u when TryConstIntExact(u.Operand, out var ov):
-                r = u.Op == UnOp.Neg ? -(Int128)ov : ov;
-                break;
-            case Cast c when TryConstIntExact(c.Operand, out var cv): r = cv; break;
-            case Binary b when TryConstIntExact(b.Left, out var l) && TryConstIntExact(b.Right, out var rv)
-                               && FitsConstType(l, b.Type) && FitsConstType(rv, b.Type):
-                switch (b.Op)
-                {
-                    case BinOp.Add: r = (Int128)l + rv; break;
-                    case BinOp.Sub: r = (Int128)l - rv; break;
-                    case BinOp.Mul: r = (Int128)l * rv; break;
-                    case BinOp.Div when rv != 0: r = (Int128)l / rv; break;
-                    case BinOp.Mod when rv != 0: r = (Int128)l % rv; break;
-                    case BinOp.BitAnd: r = (Int128)l & rv; break;
-                    case BinOp.BitOr: r = (Int128)l | rv; break;
-                    case BinOp.BitXor: r = (Int128)l ^ rv; break;
-                    default: return false;
-                }
-                break;
-            default: return false;
-        }
-        if (r < long.MinValue || r > long.MaxValue || !FitsConstType(r, e.Type)) { return false; }
-        v = (long)r;
-        return true;
-    }
-
-    /// <summary>True when <paramref name="r"/> fits the lowered C# integer type of <paramref name="t"/>: the
-    /// <see cref="ConstFitsTarget"/> ranges, plus the 128-bit carriers (zig's comptime arithmetic runs in
-    /// <c>System.Int128</c>).</summary>
-    private bool FitsConstType(Int128 r, CType t) => Cs(t) switch
-    {
-        "System.Int128" => true,
-        "System.UInt128" => r >= 0,
-        var cs => r >= long.MinValue && r <= long.MaxValue && ConstFitsTarget((long)r, cs),
+        CondExpr q => ConstantEvaluation(q.Then) is { Wrapped: true } || ConstantEvaluation(q.Else) is { Wrapped: true }
+            || SomeArmWraps(q.Cond) || SomeArmWraps(q.Then) || SomeArmWraps(q.Else),
+        Paren p => SomeArmWraps(p.Inner),
+        ComptimeFold { Resolved: { } r } => SomeArmWraps(r),
+        Cast c => SomeArmWraps(c.Operand),
+        Unary u => SomeArmWraps(u.Operand),
+        Binary b => SomeArmWraps(b.Left) || SomeArmWraps(b.Right),
+        _ => false,
     };
 
     /// <summary>Render one <c>case</c> value. C requires an integer constant
@@ -2576,17 +2522,6 @@ internal sealed partial class CSharpBackend
         Unary u => ContainsPointerCast(u.Operand),
         Binary b => ContainsPointerCast(b.Left) || ContainsPointerCast(b.Right),
         _ => false,
-    };
-
-    /// <summary>The size of a type whose C# <c>sizeof</c> is a C# CONSTANT (an arithmetic or enum type, or an array of
-    /// them), or null: a pointer's or a struct's is computed at run time. The C# compiler folds arithmetic over a
-    /// constant one in checked mode, so <c>sizeof x - 8</c> has to be seen as the constant it is.</summary>
-    private static long? ConstantSizeOf(CType t) => t.Unqualified switch
-    {
-        CType.Prim { IsComptimeInt: false } p => p.SizeOf,
-        CType.Enum e => e.SizeOf,
-        CType.Array { Slots: { } n } a when ConstantSizeOf(a.Element) is { } element => n * element,
-        _ => null,
     };
 
     /// <summary>Render a declaration in statement position: its variables in order, neighbours of one C# type in one C#
@@ -3728,10 +3663,10 @@ internal sealed partial class CSharpBackend
     /// integer type whose value C# can't prove in range is CS0221 unless wrapped
     /// in <c>unchecked</c> (C# rejects only CONSTANT out-of-range casts; a runtime
     /// cast truncates silently — Lua's <c>cast_byte(~mask)</c>, <c>(size_t)-1</c>,
-    /// <c>cast_int(MAX_SIZET / sizeof(t))</c>). A fitting folded constant stays
-    /// bare so common output keeps clean; an unfoldable constant expression (a
-    /// uint-modular shift, a ulong-wide divide) is wrapped on the
-    /// <see cref="IsConstExpr"/> flag alone.</summary>
+    /// <c>cast_int(MAX_SIZET / sizeof(t))</c>). A constant proven to fit
+    /// (<see cref="ConstProvenToFit"/>) stays bare so common output keeps clean; any other
+    /// constant expression (a value that wrapped on the way, one out of range) is
+    /// wrapped in <c>unchecked</c>.</summary>
     private (string, int) RenderCast(Cast c)
     {
         // A void cast outside statement position (where RenderStmtExpr peels it) renders its
@@ -3805,7 +3740,8 @@ internal sealed partial class CSharpBackend
         if (value.Type.Unqualified is not CType.Prim { Integer: true } own || CType.Widens(own, to)) { return null; }
         value = Promoted(value);
         var from = value.Type;
-        if (TryConstInt(value, out var k) || TryConstIntExact(value, out k))
+        // A value that wrapped on the way is not the one a plain cast of the C# constant keeps.
+        if (ConstantEvaluation(value) is { Wrapped: false, Value: var k })
         {
             return to.Holds(k) ? null : ($"({Cs(to)}){to.Wrap(k)}", PUnary);
         }
@@ -3866,8 +3802,8 @@ internal sealed partial class CSharpBackend
     }
 
     /// <summary>True when a constant expression applies <c>~</c>: C# evaluates it on the operand PROMOTED to <c>int</c>
-    /// (<c>~(byte)0</c> is <c>-1</c>, zig's <c>~@as(u8, 0)</c> is 255), and the folder cannot see through the inner cast to
-    /// prove it fits, so the narrowing cast is wrapped in <c>unchecked</c> (std.bit_set's
+    /// (<c>~(byte)0</c> is <c>-1</c>, zig's <c>~@as(u8, 0)</c> is 255), and the value the evaluator gives at the C or zig type does
+    /// not prove that C#'s fits, so the narrowing cast is wrapped in <c>unchecked</c> (std.bit_set's
     /// <c>.full = .{ .mask = ~@as(MaskInt, 0) }</c>). A negation folds the way C# computes it, so it needs no such rule.</summary>
     private static bool HasPromotingUnary(CExpr e) => e switch
     {
@@ -3882,7 +3818,7 @@ internal sealed partial class CSharpBackend
     /// <summary>True when <paramref name="e"/> is a C constant expression — only
     /// literals, enum constants, <c>sizeof</c>, and operators over constant
     /// operands; no variable reads or calls. Gates the <c>unchecked</c> wrapper
-    /// above for constants the folder can't reduce to a value.</summary>
+    /// above for constants the evaluator can't prove to fit.</summary>
     private static bool IsConstExpr(CExpr e) => e switch
     {
         LitInt or LitFloat or SizeOfExpr or EnumConstRef => true,

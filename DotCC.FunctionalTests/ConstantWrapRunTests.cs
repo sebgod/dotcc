@@ -102,6 +102,18 @@ public class ConstantWrapRunTests
             """,
             "0\n"
         },
+        {
+            "overflow in the arm not taken",
+            """
+            #include <stdio.h>
+            int main(void) {
+                unsigned char c = (unsigned char)(1 ? 5 : 2147483647 + 1);
+                printf("%u\n", c);
+                return 0;
+            }
+            """,
+            "5\n"
+        },
     };
 
     [Theory]

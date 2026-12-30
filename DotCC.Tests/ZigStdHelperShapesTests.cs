@@ -4154,7 +4154,7 @@ public sealed class ZigStdHelperShapesTests
         // Task #143 (std.math.IntFittingRange, behind std.math.sign): `@abs` of a comptime_int folds to its magnitude, so
         // the switch over `if (from < 0) @max(@abs(from) - 1, to) else to` folds and binds its `|pos_max|` capture.
         // zig returns 24.
-        cs.ShouldContain("return unchecked((ushort)(unchecked((ushort)unchecked((int)((CBool)((System.Int128)0UL < 0)))) + (1 + (System.Int128)3UL)));");
+        cs.ShouldContain("return (ushort)((ushort)(int)((CBool)((System.Int128)0UL < 0)) + (1 + (System.Int128)3UL));");
     }
 
     [Fact]
