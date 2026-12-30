@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Run the DotCC functional suite (DotCC.FunctionalTests) across several test HOSTS at once.
 #
-# xunit runs the rows of one theory serially inside one class, so the zig oracle's few hundred
-# programs are a single-threaded tail: a plain `dotnet test` of this suite keeps about 2 cores busy.
+# This is for runs with the zig oracle. xunit runs the rows of one theory serially inside one class, so
+# in a plain `dotnet test` its few hundred programs are a single-threaded tail. Without an oracle, a plain
+# run takes 2 minutes and half the CPU of eight hosts (docs/testing.md).
+#
 # This script launches N copies of the xUnit v3 test executable directly (no MSBuild: `--no-build`
 # semantics, build first), each with DOTCC_TEST_SHARD=i/N (see DotCC.FunctionalTests/TestShard.cs):
 # every data-driven theory runs its i-th slice of rows in host i, and the other test methods are

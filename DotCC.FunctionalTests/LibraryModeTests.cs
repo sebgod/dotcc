@@ -6,7 +6,6 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Shouldly;
 using Xunit;
 
@@ -191,57 +190,15 @@ public sealed class LibraryModeTests
         // reads `m_slots`) can relocate the struct and leave the pointer reading whatever
         // moved in: the shim then saw a non-null `m_slots` on a module that has none.
         var image = CompileImage(csharpSource, assemblyName);
-        return (loadContext.LoadFromStream(new MemoryStream(image)), MetadataReference.CreateFromImage(image));
+        return (EmittedCSharp.Load(image, loadContext), MetadataReference.CreateFromImage(image));
     }
 
     /// <summary>Compile a library named <paramref name="assemblyName"/> against
     /// <paramref name="extraReferences"/> (the managed libraries it links) to its image, without
     /// loading it: for a library a program loads itself, through <c>dlopen</c>.</summary>
     internal static byte[] CompileImage(
-        string csharpSource, string assemblyName, IReadOnlyList<MetadataReference>? extraReferences = null)
-    {
-        var syntax = CSharpSyntaxTree.ParseText(csharpSource,
-            new CSharpParseOptions(LanguageVersion.Preview));
-
-        var refs = AppDomain.CurrentDomain.GetAssemblies()
-            .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
-            .Select(a => MetadataReference.CreateFromFile(a.Location))
-            .Cast<MetadataReference>()
-            .ToList();
-        // The spliced runtime block references type-forwarded assemblies that
-        // aren't in the harvested set unless another test happened to load them
-        // first — the same set FixtureRunner adds (see its comment).
-        FixtureRunner.AddReferenceByType(refs, typeof(System.Diagnostics.Process));
-        FixtureRunner.AddReferenceByType(refs, typeof(System.Net.Sockets.Socket));
-        FixtureRunner.AddReferenceByType(refs, typeof(System.Net.IPAddress));
-        FixtureRunner.AddReferenceByType(refs, typeof(System.ComponentModel.Win32Exception));
-        if (extraReferences is not null) { refs.AddRange(extraReferences); }
-
-        var options = new CSharpCompilationOptions(
-            OutputKind.DynamicallyLinkedLibrary,
-            allowUnsafe: true,
-            optimizationLevel: OptimizationLevel.Debug,
-            nullableContextOptions: NullableContextOptions.Disable);
-
-        var comp = CSharpCompilation.Create(
-            assemblyName: assemblyName,
-            syntaxTrees: new[] { syntax },
-            references: refs,
-            options: options);
-
-        using var pe = new MemoryStream();
-        var result = comp.Emit(pe);
-        if (!result.Success)
-        {
-            var errs = string.Join('\n',
-                result.Diagnostics
-                    .Where(d => d.Severity == DiagnosticSeverity.Error)
-                    .Select(d => d.ToString()));
-            throw new InvalidOperationException(
-                "Roslyn rejected lib-mode emitted C#:\n" + errs + "\n\n--- source ---\n" + csharpSource);
-        }
-        return pe.ToArray();
-    }
+        string csharpSource, string assemblyName, IReadOnlyList<MetadataReference>? extraReferences = null) =>
+        EmittedCSharp.CompileLibrary(csharpSource, assemblyName, extraReferences ?? []);
 
     private static void AssertExport(Type exportsType, string name, int expectedParamCount)
     {
