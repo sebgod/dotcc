@@ -496,6 +496,100 @@ public static class ZigComptimeRunPrograms
                 return verdict();
             }
             """),
+        // All of the operand of a `comptime` is computed at compile time (GH #164): an untaken side is never analysed, and
+        // every function that it calls is told so. Each function gives another value when it runs.
+        ("comptime_whole_operands", ZigPlacePrograms.That + """
+            const std = @import("std");
+            const Order = enum { lt, eq, gt };
+            fn t() bool {
+                return @inComptime();
+            }
+            fn no() bool {
+                return !@inComptime();
+            }
+            fn w() u8 {
+                return if (@inComptime()) 1 else 2;
+            }
+            fn cmp() Order {
+                return if (@inComptime()) .gt else .lt;
+            }
+            const St = struct {
+                n: u8,
+                fn take(self: St, x: ?u8) ?u8 {
+                    if (x) |v| return v;
+                    return if (self.n == 0) null else self.n + w();
+                }
+            };
+            const full = St{ .n = 4 };
+            const empty = St{ .n = 0 };
+            fn good() error{Bad}!u8 {
+                return w() + 6;
+            }
+            fn bad() error{Bad}!u8 {
+                return if (@inComptime()) error.Bad else 3;
+            }
+            fn g(e: anyerror) u8 {
+                return if (e == error.Bad) w() + 20 else 0;
+            }
+            fn may() error{Bad}!void {
+                if (!@inComptime()) return error.Bad;
+            }
+            fn id(x: u8) u8 {
+                return x;
+            }
+            const Name = struct {
+                b: [2]u8 = .{ 'a', 'b' },
+                fn slice(self: *const Name) []const u8 {
+                    return &self.b;
+                }
+            };
+            const s: Name = .{};
+            fn yes() bool {
+                return comptime (t() or @compileError("untaken"));
+            }
+            fn five() u8 {
+                return comptime (full.take(null) orelse @compileError("few"));
+            }
+            pub fn main() u8 {
+                that(yes());
+                that(five() == 5);
+                that((comptime (w() + w() * 3)) == 4);
+                that(comptime (no() or t()));
+                that(!(comptime (no() and @compileError("untaken"))));
+                that(comptime (t() and t()));
+                that(comptime (cmp() == .gt));
+                that((comptime (empty.take(null) orelse w() + 8)) == 9);
+                that((comptime (empty.take(null) orelse full.take(null) orelse @compileError("x"))) == 5);
+                that((comptime (good() catch unreachable)) == 7);
+                that((comptime (good() catch @compileError("untaken"))) == 7);
+                that((comptime (bad() catch |e| g(e))) == 21);
+                that((comptime (bad() catch w() + 30)) == 31);
+                comptime (may() catch return 9);
+                const typed: u8 = comptime (w() + 4);
+                that(typed == 5);
+                const flag: bool = comptime (no() or t());
+                that(flag);
+                that(id(comptime (w() + 5)) == 6);
+                const list = [_]u8{ comptime (w() + 2), w() };
+                that(list[0] == 3 and list[1] == 2);
+                var rounds: u8 = 0;
+                for (0..comptime (w() * 3)) |_| rounds += 1;
+                that(rounds == 3);
+                var steps: u8 = 0;
+                while (steps < comptime (w() + 1)) steps += 1;
+                that(steps == 2);
+                that(switch (comptime (w() + 1)) {
+                    2 => true,
+                    else => false,
+                });
+                const some: ?u8 = comptime (full.take(null) orelse null);
+                that(some.? == 5);
+                if (comptime (empty.take(null) orelse full.take(null))) |x| that(x == 5) else that(false);
+                const joined = comptime (s.slice() ++ "cd");
+                that(std.mem.eql(u8, joined, "abcd"));
+                return verdict();
+            }
+            """),
     ];
 
     /// <summary><see cref="Programs"/> as theory rows of name and source.</summary>

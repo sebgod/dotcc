@@ -267,7 +267,7 @@ internal sealed partial class ZigLowering
         if (cur.Content is Zig.PreComptime || comptimeByType)
         {
             CExpr inner;
-            using (EnterThrowawayHoist()) { inner = LowerExpr(cur.Content is Zig.PreComptime pc ? pc.Arg1 : cur); }
+            using (EnterThrowawayHoist()) { inner = LowerExpr(cur); }
             // A comptime-only `?comptime_int` call may already be its folded value: the payload literal itself.
             CType payload;
             if (inner.Type?.Unqualified is CType.Optional { Inner: var optionalPayload }) { payload = optionalPayload; }

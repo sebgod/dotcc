@@ -172,15 +172,36 @@ internal sealed partial class ZigLowering
         {
             union = new ComptimeFold(union is ComptimeFold inner ? inner.Inner : union) { Type = union.Type, Resolved = comptimeIntUnion };
         }
+        if (union.Type.Unqualified is CType.ErrorUnion caughtUnion && KnownUnderComptime(union) is { } atComptime)
+        {
+            if (atComptime is ErrUnionOk)
+            {
+                union = new ComptimeFold(atComptime) { Type = union.Type, Resolved = atComptime };
+            }
+            else if (atComptime is ErrUnionErr)
+            {
+                return CaughtAtComptime(atComptime, caughtUnion, capName, fallbackItem, place);
+            }
+        }
         // `comptime f() catch unreachable` (std.Random.int's `comptime std.math.divCeil(u16, bits, 8) catch unreachable`,
         // task #117): zig's `comptime` takes the whole expression, so it is one compile-time value. dotcc's `comptime` binds
         // tighter, but its fold already evaluated the call: a success is the payload, and the fallback never runs.
+        if (union is ComptimeFold { Resolved: ErrUnionOk { Payload: null } })
+        {
+            return (new List<CStmt>(), new DefaultLit { Type = CType.Void });
+        }
         if (union is ComptimeFold { Resolved: ErrUnionOk { Payload: { } comptimeValue } })
         {
             // At the payload's own type (`u16` from `divCeil(u16, …)`), not the literal's default `int`.
             return (new List<CStmt>(), comptimeValue is LitInt && union.Type?.Unqualified is CType.ErrorUnion { Payload: var foldPayload }
                 ? new Cast(foldPayload, comptimeValue) { Type = foldPayload }
                 : comptimeValue);
+        }
+        // `a catch b catch c` under a written `comptime`: the first two already gave a payload, which is the value.
+        if (union.Type.Unqualified is not CType.ErrorUnion && WrittenComptime
+            && UnwrapGrouped(unionItem).Content is Zig.CatchOp or Zig.CatchCapture)
+        {
+            return (new List<CStmt>(), union);
         }
         if (union.Type.Unqualified is not CType.ErrorUnion eu)
         {
@@ -209,6 +230,20 @@ internal sealed partial class ZigLowering
             return (pre, new ZigCatch(union, AtPeerType(fallback, type)) { Type = type });
         }
         return (pre, LazyCatchFallback(HoistCatchUnion(union, pre), CopiedFallback(fallback, type), hoisted, payload, type, pre));
+    }
+
+    /// <summary>A <c>catch</c> under a written <c>comptime</c> whose operand is the error <paramref name="failed"/> at compile
+    /// time: the fallback is taken, so it is all there is, after <c>e</c> where it is captured.</summary>
+    private (List<CStmt> Pre, CExpr Value) CaughtAtComptime(CExpr failed, CType.ErrorUnion eu, string? capName, Item fallbackItem, CType? place)
+    {
+        var pre = new List<CStmt>();
+        if (capName is not null and not "_" && failed is ErrUnionErr { Code: var code })
+        {
+            var errorType = ErrorOf(eu);
+            pre.Add(new DeclStmt(new List<LocalDecl> { new(DeclareCapture(capName, errorType), new Cast(errorType, code) { Type = errorType }) }));
+        }
+        var fallback = LowerFallback(fallbackItem, eu.Payload, place);
+        return (pre, AtPeerType(fallback, TypeOfFallback(eu.Payload, fallbackItem, fallback, place)));
     }
 
     /// <summary>Whether <c>e catch b</c> is one expression in C#, the union read once and in place. Where the whole has the
@@ -294,6 +329,18 @@ internal sealed partial class ZigLowering
     private CExpr LowerControlFlowFallbackExpr(Item expr, CType? resultSink = null)
     {
         IsControlFlowFallback(expr, out var cfLhs, out var cfIsCatch, out var cfCap, out var cfArm);
+        // Under a written `comptime`, with a value to go on with, the fallback is not lowered.
+        CExpr? lhs = null;
+        if (WrittenComptime)
+        {
+            lhs = LowerExpr(cfLhs);
+            if (KnownUnderComptime(lhs) is { } atComptime)
+            {
+                if (cfIsCatch && atComptime is ErrUnionOk { Payload: { } success }) { return success; }
+                if (!cfIsCatch && atComptime is not DefaultLit && lhs.Type.Unqualified is CType.Optional) { return atComptime; }
+                lhs = new ComptimeFold(atComptime) { Type = lhs.Type, Resolved = atComptime };
+            }
+        }
         var buf = RequireHoistable(cfIsCatch ? "catch (control-flow fallback)" : "orelse (control-flow fallback)");
         Symbol? anfSym = null;
         var cfStmt = LowerControlFlowFallback(cfLhs, cfIsCatch, cfCap, cfArm, payload =>
@@ -301,7 +348,7 @@ internal sealed partial class ZigLowering
             anfSym = _symbols.Declare(new Symbol { Name = "__anf" + _anfTempCounter++, Kind = SymKind.Var, Type = payload.Type });
             // A `void` payload (`.e = h() catch return`) has no temp: only the jump is left to emit.
             return ResultTempDecl(anfSym, payload.Type, payload);
-        }, resultSink);
+        }, resultSink, lhs);
         if (anfSym is not { } payloadSym)
         {
             throw new IrUnsupportedException("internal: control-flow fallback did not bind a payload");
@@ -387,9 +434,9 @@ internal sealed partial class ZigLowering
     /// [bind(payload)] }</c>. <paramref name="resultSink"/> is the declared type of what binds the result, when there is
     /// one: an optional or an error union there types a value arm's result (see below).</summary>
     private CStmt LowerControlFlowFallback(Item lhsItem, bool isCatch, string? capture, Item arm, Func<CExpr, CStmt>? bind,
-        CType? resultSink = null)
+        CType? resultSink = null, CExpr? loweredLhs = null)
     {
-        var lhs = LowerExpr(lhsItem);
+        var lhs = loweredLhs ?? LowerExpr(lhsItem);
         // An optional dotcc already folded to its compile-time VALUE (std.unicode's `std.simd.suggestVectorLength(u16) orelse
         // break :vectorized`, task #144): with no none path, the fallback never runs and the payload is that value.
         if (!isCatch && lhs.Type.Unqualified is not (CType.Optional or CType.Pointer) && ComptimeLong(lhs) is { } knownPayload)

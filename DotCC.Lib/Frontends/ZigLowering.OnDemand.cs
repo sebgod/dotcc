@@ -143,6 +143,7 @@ internal sealed partial class ZigLowering
         private readonly Symbol? _currentFnSym;
         private readonly int _comptimeDepth;
         private readonly int _impliedComptimeDepth;
+        private readonly bool _writtenComptime;
 
         internal FnStateScope(ZigLowering o)
         {
@@ -153,6 +154,7 @@ internal sealed partial class ZigLowering
             _currentFnSym = o._currentFnSym;
             _comptimeDepth = o._comptimeDepth;
             _impliedComptimeDepth = o._impliedComptimeDepth;
+            _writtenComptime = o.WrittenComptime;
             _currentFnHasErrdefer = o._currentFnHasErrdefer;
             _currentContainer = o._currentContainer;
             _currentConstContainer = o._currentConstContainer;
@@ -171,6 +173,7 @@ internal sealed partial class ZigLowering
             o._currentFnSym = null;
             o._comptimeDepth = 0;
             o._impliedComptimeDepth = 0;
+            o.WrittenComptime = false;
             o._currentContainer = null;
             o._currentConstContainer = null;
             o._hoist = null;
@@ -194,6 +197,7 @@ internal sealed partial class ZigLowering
             o._currentFnSym = _currentFnSym;
             o._comptimeDepth = _comptimeDepth;
             o._impliedComptimeDepth = _impliedComptimeDepth;
+            o.WrittenComptime = _writtenComptime;
             o._currentFnHasErrdefer = _currentFnHasErrdefer;
             o._currentContainer = _currentContainer;
             o._currentConstContainer = _currentConstContainer;
