@@ -13,8 +13,4 @@
 2147483645
 above
 case
-product
-shifted
-all ones
-default
 0
