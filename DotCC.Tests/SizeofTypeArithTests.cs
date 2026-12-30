@@ -130,7 +130,7 @@ public sealed class SizeofTypeArithTests
         // operand.
         var src = $"{Decls}int probe(long x, void *p) {{ return -(int)x + ~(int)x + !(int)x + *(int *)p + (int)sizeof (S){{ 1.0, 2 }}; }}\nint main(void) {{ return 0; }}\n";
         var emitted = Compiler.EmitCSharp(new[] { WriteTemp(src) });
-        emitted.ShouldContain("return -(int)x + ~(int)x + ((int)x != 0 ? 0 : 1) + *(int*)p + unchecked((int)((ulong)(sizeof(S))));");
+        emitted.ShouldContain("return -(int)x + ~(int)x + ((int)x != 0 ? 0 : 1) + *(int*)p + (int)((ulong)(sizeof(S)));");
     }
 
     [Fact]

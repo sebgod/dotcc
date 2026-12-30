@@ -86,6 +86,49 @@ public sealed class ConstCastUncheckedTests
     }
 
     [Fact]
+    public void constant_that_wraps_on_the_way_and_ends_in_range_stays_unchecked()
+    {
+        // `0u - 4294967295u` is 1, which fits a byte, but only after it wrapped, and
+        // C#'s checked constant folding refuses that step (CS0220).
+        var emitted = Emit("""
+            unsigned char f(void) { return (unsigned char)(0u - 4294967295u); }
+            int main(void) { return 0; }
+            """);
+        emitted.ShouldContain("unchecked((byte)unchecked(0u - 4294967295u))");
+    }
+
+    [Fact]
+    public void constant_that_fits_at_every_step_stays_bare()
+    {
+        var emitted = Emit("""
+            unsigned long f(void) { return (unsigned long)(3 - 1); }
+            int main(void) { return 0; }
+            """);
+        emitted.ShouldContain("return (ulong)(3 - 1);");
+    }
+
+    [Fact]
+    public void overflow_in_the_arm_not_taken_is_unchecked()
+    {
+        // The value is 5, but C# folds both arms of a constant `?:`, in checked mode.
+        var emitted = Emit("""
+            unsigned char f(void) { return (unsigned char)(1 ? 5 : 2147483647 + 1); }
+            int main(void) { return 0; }
+            """);
+        emitted.ShouldContain("unchecked((byte)(true ? 5 : 2147483647 + 1))");
+    }
+
+    [Fact]
+    public void constant_of_value_zero_is_a_null_pointer()
+    {
+        // C11 6.3.2.3p3: an integer constant expression with the value 0 is a null pointer constant.
+        var emitted = Emit("""
+            int main(void) { int *p = 1 - 1; return p != 0; }
+            """);
+        emitted.ShouldContain("int* p = null;");
+    }
+
+    [Fact]
     public void runtime_cast_stays_bare()
     {
         // A non-constant operand never needs unchecked (a runtime cast truncates).

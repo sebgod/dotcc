@@ -372,6 +372,37 @@ internal sealed partial class IrModule
             _ => null,
         };
 
+    /// <summary><see cref="ConstEval128"/> together with whether a conversion or an operator on the way made an integer
+    /// another number than it got (zig's <c>255 +% 1</c> on a <c>u8</c> is 0, C's <c>-1</c> beside an unsigned is its
+    /// maximum), or shifted by a count outside the width, which C# masks. A back end whose target language computes the
+    /// constant itself may only take it as this value when nothing did.</summary>
+    internal (System.Int128 Value, bool Wrapped)? ConstEval128Noting(CExpr e) =>
+        ConstEval128(e) is { } value ? (value, _lastEvalWrapped) : null;
+
+    /// <summary>Whether the evaluation in progress has changed a number so far, see <see cref="ConstEval128Noting"/>.</summary>
+    private bool _wrapped;
+
+    /// <summary><see cref="_wrapped"/> of the evaluation that <see cref="TryEvalTop"/> ended last.</summary>
+    private bool _lastEvalWrapped;
+
+    /// <summary><see cref="ConvertTo"/>, noting an integer that comes out as another number than went in. A fraction
+    /// is dropped, not wrapped; a float that is not finite has no integer at all.</summary>
+    private ComptimeValue Converted(ComptimeValue v, CType t)
+    {
+        var converted = ConvertTo(v, t);
+        if (converted is CtInt { Value: var result }
+            && v switch
+            {
+                CtInt i => i.Value != result,
+                CtFloat f => !double.IsFinite(f.Value) || (System.Int128)f.Value != result,
+                _ => false,
+            })
+        {
+            _wrapped = true;
+        }
+        return converted;
+    }
+
     /// <summary>The top-level eval entry: reset the step budget + call frame, then evaluate. A
     /// <see cref="ComptimeAbort"/> (a body construct the interpreter doesn't evaluate) maps to null
     /// (not a compile-time constant); the step-budget overflow surfaces as a loud error.</summary>
@@ -384,6 +415,8 @@ internal sealed partial class IrModule
         // demand) keeps its miss to itself, so the outer diagnostic names what actually stopped the outer evaluation.
         var (outerMiss, nested) = (ComptimeMiss, _topEvalDepth > 0);
         if (!nested) { ComptimeMiss = null; }
+        var outerWrapped = _wrapped;
+        _wrapped = false;
         _topEvalDepth++;
         _comptimeSteps = 0;
         _comptimeFrame = null;
@@ -397,6 +430,7 @@ internal sealed partial class IrModule
             (_comptimeSteps, _comptimeFrame, _comptimeAllowCalls, _calledAtComptime) = (steps, frame, calls, called);
             _topEvalDepth--;
             if (nested) { ComptimeMiss = outerMiss; }
+            (_lastEvalWrapped, _wrapped) = (_wrapped, outerWrapped);
         }
     }
 
@@ -984,7 +1018,7 @@ internal sealed partial class IrModule
             case CondExpr q:
             {
                 var arm = EvalComptime(q.Cond) is { } cnd ? EvalComptime(Truthy(cnd) ? q.Then : q.Else) : null;
-                return arm is not null && q.UsualConversions ? ConvertTo(arm, q.Type) : arm;
+                return arm is not null && q.UsualConversions ? Converted(arm, q.Type) : arm;
             }
 
             // A value switch (`switch (cpu.arch) { .x86_64, .aarch64 => 128, … }` in std.atomic.cacheLineForCpu).
@@ -1333,7 +1367,7 @@ internal sealed partial class IrModule
             return target is CType.Optional or CType.Pointer ? new CtNull(c.Target) : null;
         }
         if (target is CType.Pointer { Pointee: var pointee } && !ReadsTheSame(v, pointee)) { return null; }
-        return v is CtInt or CtFloat or CtBool || target is not CType.Prim ? ConvertTo(v, c.Target) : null;
+        return v is CtInt or CtFloat or CtBool || target is not CType.Prim ? Converted(v, c.Target) : null;
     }
 
     /// <summary>Whether a pointer to <paramref name="pointee"/> reads from <paramref name="pointer"/> the values that are there: an
@@ -1359,17 +1393,17 @@ internal sealed partial class IrModule
         if (EvalComptime(u.Operand) is not { } v) { return null; }
         // The operand takes the operator's type first, C's integer promotions (`~(unsigned char)0` is -1), and the result
         // wraps to it (`-1u` is 2^32 - 1 and `~@as(u64, 0)` is 2^64 - 1, not the 128-bit -1).
-        if (u.Op is UnOp.Plus or UnOp.Neg or UnOp.BitNot) { v = ConvertTo(v, u.Type); }
+        if (u.Op is UnOp.Plus or UnOp.Neg or UnOp.BitNot) { v = Converted(v, u.Type); }
         return u.Op switch
         {
             UnOp.Plus => v,
             UnOp.Neg => v switch
             {
-                CtInt i => ConvertTo(new CtInt(unchecked(-i.Value), i.Type), u.Type),
+                CtInt i => Converted(new CtInt(unchecked(-i.Value), i.Type), u.Type),
                 CtFloat f => new CtFloat(-f.Value, f.Type),
                 _ => null,
             },
-            UnOp.BitNot => v is CtInt i ? ConvertTo(new CtInt(~i.Value, i.Type), u.Type) : null,
+            UnOp.BitNot => v is CtInt i ? Converted(new CtInt(~i.Value, i.Type), u.Type) : null,
             UnOp.LogNot => new CtBool(!Truthy(v)),
             _ => null,   // ++/--/&/* are not compile-time values
         };
@@ -1391,7 +1425,14 @@ internal sealed partial class IrModule
         if (b.UsualConversions && b.Left.Type.IsArithmetic && b.Right.Type.IsArithmetic)
         {
             var common = CType.UsualArithmetic(b.Left.Type, b.Right.Type);
-            (l, r) = (ConvertTo(l, common), ConvertTo(r, common));
+            (l, r) = (Converted(l, common), Converted(r, common));
+        }
+        // A shift by a count outside the width C# computes in is masked there.
+        if (b.Op is BinOp.Shl or BinOp.Shr && r is CtInt { Value: var count }
+            && b.Type?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false } shifted
+            && (count < 0 || count >= shifted.Computed.Bits))
+        {
+            _wrapped = true;
         }
         var combined = CombineBin(b.Op, l, r);
         // Arithmetic wraps at the width the expression is typed (task #171): zig's `a +% 2` over a `u32` is a `Binary` typed
@@ -1400,7 +1441,7 @@ internal sealed partial class IrModule
         // `double`, whose result rounds to what `f32` arithmetic gives.
         return combined switch
         {
-            CtInt { Value: var exact } sum when b.Type?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false } wrapAt => new CtInt(wrapAt.Wrap(exact), sum.Type),
+            CtInt { Value: var exact } sum when b.Type?.Unqualified is CType.Prim { Integer: true, IsComptimeInt: false } wrapAt => Converted(sum, wrapAt),
             CtFloat when b.Type?.Unqualified == CType.Float => ConvertTo(combined, CType.Float),
             _ => combined,
         };
