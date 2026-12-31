@@ -181,7 +181,7 @@ public sealed class PointerToArrayTests
     [InlineData("struct { int (*p)[3]; } x = { m }; x.p++;", "x.p = x.p + 1 * 3;")]
     [InlineData("int (*qs[2])[3] = { m, m }; qs[1]++;", "qs[1] = qs[1] + 1 * 3;")]
     [InlineData("int (*qs[2])[3] = { m, m }; int (**pp)[3] = qs + 1;", "pp = qs + 1;")]
-    [InlineData("int (* volatile v)[3] = m; v++;", "v = v + 1 * 3;")]
+    [InlineData("int (* volatile v)[3] = m; v++;", "(ref *(nint*)&v, (nint)((int*)global::System.Threading.Volatile.Read(ref *(nint*)&v) + 1 * 3));")]
     public void a_row_pointer_is_stepped_wherever_it_is_stored(string statement, string expected)
         => Rows(statement).ShouldContain(expected);
 
