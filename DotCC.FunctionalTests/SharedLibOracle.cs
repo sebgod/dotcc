@@ -368,7 +368,7 @@ internal static class SharedLibOracle
     }
 
     /// <summary>Run a bash command line; returns (stdout, stderr, exit). Native bash
-    /// on Unix, <c>wsl.exe bash</c> on Windows — same command either way.</summary>
+    /// on Unix, <c>wsl.exe -e bash</c> on Windows — same command either way.</summary>
     private static (string stdout, string stderr, int exit) RunShell(string command)
     {
         var psi = new ProcessStartInfo
@@ -379,7 +379,9 @@ internal static class SharedLibOracle
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
-        if (OperatingSystem.IsWindows()) { psi.FileName = "wsl.exe"; psi.ArgumentList.Add("bash"); }
+        // -e: without it a shell of WSL's own reads the command first, and it put nothing in place of each `$t` of the probe
+        // below, which then never missed a tool.
+        if (OperatingSystem.IsWindows()) { psi.FileName = "wsl.exe"; psi.ArgumentList.Add("-e"); psi.ArgumentList.Add("bash"); }
         else { psi.FileName = "/bin/bash"; }
         psi.ArgumentList.Add("-lc");
         psi.ArgumentList.Add(command);
