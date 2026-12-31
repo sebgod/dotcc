@@ -198,8 +198,8 @@ public sealed record Index(CExpr Base, CExpr Idx) : CExpr;
 public sealed record Member(CExpr Base, string Field, bool Arrow) : CExpr;
 
 /// <summary>A comma-separated expression sequence used in <c>for</c>-init /
-/// <c>for</c>-update position (<c>i = 0, j = n</c>) — C# accepts the same list
-/// there.</summary>
+/// <c>for</c>-update position (<c>i = 0, j = n</c>). C# has a list there too, of
+/// assignments, steps and calls only.</summary>
 public sealed record CommaSeq(IReadOnlyList<CExpr> Items) : CExpr;
 
 /// <summary>The C comma operator <c>e1, e2, …, eN</c> in value context: every

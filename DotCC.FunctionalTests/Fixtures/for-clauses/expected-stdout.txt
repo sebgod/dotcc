@@ -1,0 +1,5 @@
+idle: 43
+commas: 108063
+values: 633452
+choices: 12025529
+asserted: 10

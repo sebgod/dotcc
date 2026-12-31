@@ -2778,8 +2778,8 @@ internal sealed partial class IrBuilder
 
     /// <summary>A <c>for</c> init or update clause (the optional comma-tier Expr),
     /// null when absent. A top-level comma operator (<c>i++, j--</c>) becomes a
-    /// <see cref="CommaSeq"/>, which codegen renders as C#'s native <c>a, b</c> list
-    /// in those positions; one operand passes through.</summary>
+    /// <see cref="CommaSeq"/>, whose operands stand for their effects alone; one operand
+    /// passes through.</summary>
     private CExpr? BuildForClause(Item? it)
     {
         if (it is null) { return null; }

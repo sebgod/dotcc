@@ -1394,14 +1394,14 @@ internal sealed partial class CSharpBackend
                     // A for-init that declares no automatic object (a `static` local's
                     // storage is a DotCcGlobals field) leaves the clause empty.
                     DeclStmt { Decls: { Count: > 0 } vars } => $"{Cs(vars[0].Sym.Type)} {string.Join(", ", vars.Select(Declarator))}",
-                    ExprStmt e => Effect(e.Expr),
+                    ExprStmt e => ForClause(e.Expr),
                     _ => "",
                 };
                 // zig's `while (true) : (i -= 1)` (std.mem.findLastLinear) has no condition to spell, so C# sees the loop
                 // never falls out, as a bare `while (true)` does (CS0161 otherwise).
                 var forDelegatesMark = _commaDelegates;
                 var cond = fr.Cond is null or LitBool { Value: true } ? "" : Truth(fr.Cond).Text;
-                var post = fr.Post is null ? "" : Effect(fr.Post);
+                var post = fr.Post is null ? "" : ForClause(fr.Post);
                 if (fr.Cond is { } forCond && _commaDelegates > forDelegatesMark)
                 {
                     // As for while: the condition's statements open each iteration's block; a
@@ -2596,11 +2596,34 @@ internal sealed partial class CSharpBackend
     /// no outer parens.</summary>
     private string Expr(CExpr e) => Render(e).Text;
 
-    /// <summary>Render an expression that stands for its effect, its value unread: a statement, or an operand of a
-    /// <c>for</c> header's comma list. C# takes neither in parentheses.</summary>
+    /// <summary>The first or the third clause of a <c>for</c>, whose value nobody reads. C takes any expression there, C# a
+    /// list of assignments, steps and calls (GH #655). So a comma gives an item for each of its operands, what has no effect
+    /// gives none, and any other value is stored to a discard.</summary>
+    private string ForClause(CExpr clause)
+    {
+        var items = new List<string>();
+        Add(clause);
+        return string.Join(", ", items);
+
+        void Add(CExpr e)
+        {
+            e = PeelDiscard(e);
+            switch (e)
+            {
+                case CommaSeq seq: foreach (var item in seq.Items) { Add(item); } break;
+                case CommaOp comma: foreach (var item in comma.Items) { Add(item); } break;
+                case var idle when !HasEffect(idle): break;
+                // `c ? f() : g()` over calls that return nothing. As a statement it is an `if`, which has no place here.
+                case { Type.Unqualified: CType.VoidType } choice when !IsStmtExpr(choice): items.Add($"_ = {AsUnit(choice)}"); break;
+                default: items.Add(RenderStmtExpr(e)); break;
+            }
+        }
+    }
+
+    /// <summary>Render an expression that stands for its effect, its value unread: a statement, or an item of a <c>for</c>
+    /// clause. C# takes neither in parentheses.</summary>
     private string Effect(CExpr e) => PeelDiscard(e) switch
     {
-        CommaSeq cs => string.Join(", ", cs.Items.Select(Effect)),
         var store when CutByStore(store) is not null => RenderNode(store).Text,
         Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } step when StepsByAssignment(step.Operand)
             => RenderNode(SteppingAssign(step)).Text,
@@ -3173,8 +3196,6 @@ internal sealed partial class CSharpBackend
                     var ordered = sw.Arms.OrderBy(a => a.Labels is null);
                     return ($"({Sub(SwitchSubject(sw.Subject), PPostfix)} switch {{ {string.Join(", ", ordered.Select(ArmText))} }})", PPrimary);
                 }
-            case CommaSeq cs:
-                return (string.Join(", ", cs.Items.Select(it => Sub(it, PAssign))), PComma);
             case CommaOp co:
                 // At a hoistable statement position, push the leading (side-effect)
                 // operands as statements and become just the value operand (closure-

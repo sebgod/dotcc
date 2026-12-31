@@ -48,4 +48,26 @@ public sealed class ForDeclarationTests
     [InlineData("for (static int i = 0; i < n; i++) use(&n);", "for (; i__s0 < n; i__s0++)")]
     public void A_clause_of_one_type_stays_in_the_loop(string statement, string expected)
         => Emit(statement).ShouldContain(expected);
+
+    /// <summary>C takes any expression as the first and the third clause, and C# assignments, steps and calls (GH #655).
+    /// End-to-end in <c>for-clauses/</c> (gcc-matched).</summary>
+    [Theory]
+    // What has no effect is left out.
+    [InlineData("int i; for (n, i = 0; i < 3; n, i++) ;", "for (i = 0; i < 3; i++)")]
+    [InlineData("int i = 0; for (i; i < 3; i, (void)0) i++;", "for (; i < 3; )")]
+    // A comma in parentheses is one more list.
+    [InlineData("int i, j; for ((i = 0, j = 9); i < j; (i++, j--)) ;", "for (i = 0, j = 9; i < j; i++, j--)")]
+    [InlineData("int i, j; for (i = 0; i < 3; i++, (void)(j = i, n)) ;", "for (i = 0; i < 3; i++, j = i)")]
+    // Any other value goes into a discard.
+    [InlineData("int a[3] = { 1, 2 }, *p; for (p = a; *p; *p++) ;", "for (p = a; *p != 0; _ = *p++)")]
+    [InlineData("for (use(&n) + 1; n; n ? use(&n) : 1) ;", "for (_ = use(&n) + 1; n != 0; _ = (n != 0 ? use(&n) : 1))")]
+    [InlineData("for (use(&n); n; (long)use(&n)) ;", "for (use(&n); n != 0; _ = (long)use(&n))")]
+    public void A_clause_whose_value_nobody_reads_is_a_list_of_effects(string statement, string expected)
+        => Emit(statement).ShouldContain(expected);
+
+    /// <summary>A choice between calls that return nothing is an <c>if</c> as a statement, and has a <c>Unit</c> for its value
+    /// where only an expression can stand.</summary>
+    [Fact]
+    public void A_clause_that_chooses_between_calls_without_a_value_is_an_expression()
+        => Emit("void g(int); for (; n; n ? g(1) : (void)0) ;").ShouldMatch(@"for \(; n != 0; _ = \(n != 0 \? .*g\(__a0\).* : Unit\.Of\(0\)\)\)");
 }
