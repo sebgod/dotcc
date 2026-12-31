@@ -53,6 +53,8 @@ public sealed class LvalueTests
     [InlineData("(int)x += 3;")]
     [InlineData("(n ? x : y) = 3;")]
     [InlineData("(n ? s1 : s2) = s1;")]
+    [InlineData("n ? x : y = 3;")]
+    [InlineData("n ? x : n ? y : x += 3;")]
     [InlineData("(n ? s1 : s2).a = 3;")]
     [InlineData("3 = 4;")]
     [InlineData("A = 1;")]
@@ -209,6 +211,7 @@ public sealed class LvalueTests
     [InlineData("(int){ 5 } = 3; (int){ 5 }++; &(int){ 5 }; (int[]){ 1, 2 }[0] = 3; &(int[]){ 1, 2 }; (struct s){ 1 }.a = 3; (struct s){ 1 } = s1; &(struct s){ 1 }.a;")]
     [InlineData("_Generic(x, int: x, default: y) = 3; &_Generic(x, int: x, default: y); ra[0] = 1; rs.a = 1; register int *rp = a; &rp[1];")]
     [InlineData("struct { const char *k; int *z; } u1, u2; u1 = u2; u1.k = 0; u1.k++;")]
+    [InlineData("n ? x = 1 : (y = 2); y = n ? x : n ? y : 3; y = n ? x++, y : (x--, y); n ? x++, y-- : 0;")]
     public void Every_lvalue_can_be_stored_to_and_has_an_address(string statement) => Emit(Program(statement));
 
     /// <summary><c>&amp;*fp</c> is <c>fp</c> (C11 6.5.3.2p3), not the address of the variable.</summary>
