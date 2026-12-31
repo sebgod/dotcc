@@ -198,6 +198,7 @@ null-pointer-constant
 octal-binary-literals
 offsetof
 offsetof-path
+own-library-names
 paren-fn-name
 plain-char-unsigned
 pragma-pack

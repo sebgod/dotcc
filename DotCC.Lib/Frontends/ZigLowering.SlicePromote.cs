@@ -13,7 +13,7 @@ internal sealed partial class ZigLowering
     // ---- non-escaping stack-slice peephole (Milestone O, part 5) -------------
     //
     // The Zig analogue of the C front-end's malloc→stackalloc promotion
-    // ([[malloc-stackalloc-promote]] in IrBuilder.MallocPromote.cs). A heap slice
+    // (MallocPromotion). A heap slice
     // allocated through the DEVIRTUALIZED C-heap default allocator
     // (`std.heap.page_allocator` / `c_allocator`, whose `.alloc` lowers to a direct
     // `ZigAlloc.AllocCHeap` → `Libc.malloc`) is demoted to a `stackalloc` backing

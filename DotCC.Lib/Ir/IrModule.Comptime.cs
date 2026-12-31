@@ -1731,7 +1731,7 @@ internal sealed partial class IrModule
         }
         // `memcpy(&s.arr, src, bytes)`: how a struct literal's array field is filled (Zig task #78), e.g. std.bit_set's
         // `break :full .{ .masks = masks }` in a const's labeled block. Both ends are comptime arrays, copied by element.
-        if (c is { Callee: "memcpy", Args: [var dstArg, var srcArg, var bytesArg] })
+        if (c is { Callee: "memcpy", CalleeSym: null or { IsCompilersOwn: true }, Args: [var dstArg, var srcArg, var bytesArg] })
         {
             return EvalComptimeMemcpy(dstArg, srcArg, bytesArg);
         }

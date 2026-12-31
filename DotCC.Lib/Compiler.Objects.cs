@@ -54,6 +54,9 @@ public static partial class Compiler
     // `ctor:<priority> <name>`: a [[gnu::constructor]] function, which the program's entry
     // calls before main, by priority and then in link order.
     private const string FragCtor = "//!!dotcc-obj ctor:";
+    // `library:<name>`: a function of the C library that the unit lowered in place, a `printf` or
+    // a `malloc` that became a stack buffer. No other object may define one of that name.
+    private const string FragLibrary = "//!!dotcc-obj library:";
 
     // The uniform "magic" first line every dotcc-generated `.cs` carries, so any
     // file can be classified at a glance:
@@ -62,13 +65,14 @@ public static partial class Compiler
     // (A file-based program's `#:property` directives precede it; otherwise it's
     // line 1.) Scan the first few lines for these.
     private const string MagicObject = "//!dotcc object";
-    // The object format this dotcc writes and links: 5 names .NET in full, since the program
+    // The object format this dotcc writes and links: 6 says which of the library's functions the
+    // unit lowered in place (GH #656); 5 names .NET in full, since the program
     // it is linked into has no `using System…` (4 wrote `[ThreadStatic]`, GH #644); 4 carries
     // the C# signature of each function a library can export (3 carried none, so a library
     // linked from objects exported nothing); 3 carries one record per definition, with its
     // linkage, and a global's storage apart from its initializer (2 had no storage records,
     // 1 had one section of each kind and no types).
-    private const string ObjectFormat = "5";
+    private const string ObjectFormat = "6";
     // `export:<name>TAB<return type>(TAB<parameter type>TAB<parameter name>)*`: a function with
     // external linkage a shared or managed library exports, in its C# spelling (the export
     // wrapper's signature; a C# type has no tab, though it can have `, `). Not variadic (an
@@ -105,7 +109,7 @@ public static partial class Compiler
         IReadOnlyList<(string Name, string FieldType)> importSpecs, IEnumerable<string> defNames,
         IReadOnlyList<EmitHelpers.Export> exports, bool mainReturnsVoid = false,
         bool mainReturnsErrUnion = false, bool mainErrPayloadIsVoid = false, RuntimePieces runtimePieces = RuntimePieces.None,
-        IReadOnlyList<(int Priority, string Name)>? constructors = null)
+        IReadOnlyList<(int Priority, string Name)>? constructors = null, IEnumerable<string>? libraryCalls = null)
     {
         var sb = new StringBuilder();
         sb.Append(MagicObject).Append(' ').Append(ObjectFormat).Append(" — link with `dotcc <objs> -o <out>`.\n");
@@ -123,6 +127,7 @@ public static partial class Compiler
         // unmanaged[Cdecl]<int, int>`) — is everything after the first space.
         foreach (var (name, ft) in importSpecs) { sb.Append(FragImport).Append(name).Append(' ').Append(ft).Append('\n'); }
         foreach (var d in defNames) { sb.Append(FragDef).Append(d).Append('\n'); }
+        foreach (var name in libraryCalls ?? []) { sb.Append(FragLibrary).Append(name).Append('\n'); }
         foreach (var e in exports)
         {
             sb.Append(FragExport).Append(e.Name).Append('\t').Append(e.ReturnType);
@@ -203,6 +208,9 @@ public static partial class Compiler
 
         /// <summary>Every name some fragment defines (an import candidate survives only if none does).</summary>
         public HashSet<string> DefinedNames { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The functions of the C library that some unit lowered in place, with the first object that did.</summary>
+        public Dictionary<string, string> LibraryCalls { get; } = new(StringComparer.Ordinal);
 
         /// <summary>The functions a library exports, with their C# signatures.</summary>
         public List<EmitHelpers.Export> Exports { get; } = new();
@@ -421,6 +429,10 @@ public static partial class Compiler
                 errors.Add($"multiple definition of '{r.Name}' in '{r.From}', also defined in library '{lib.AssemblyName}'");
             }
         }
+        foreach (var (name, user) in set.LibraryCalls)
+        {
+            if (owner.TryGetValue(name, out var lib)) { errors.Add(TakenForTheLibrarys(name, $"library '{lib.AssemblyName}'", user)); }
+        }
         set.TypeOrder.RemoveAll(name =>
         {
             foreach (var lib in libraries)
@@ -452,6 +464,11 @@ public static partial class Compiler
         }
         set.DefinedNames.UnionWith(owner.Keys);
     }
+
+    /// <summary>The error for a function that <paramref name="definer"/> defines and the object <paramref name="user"/> has
+    /// lowered as the C library's. In one step the compiler sees both.</summary>
+    private static string TakenForTheLibrarys(string name, string definer, string user)
+        => $"{definer} defines '{name}', which '{user}' takes for the C library's (compile the two in one step)";
 
     /// <summary>
     /// Read object fragments (from <see cref="EmitObject"/>) into one <see cref="ObjectSet"/>,
@@ -567,6 +584,10 @@ public static partial class Compiler
                 {
                     definedNames.Add(line[FragDef.Length..]);
                 }
+                else if (line.StartsWith(FragLibrary, StringComparison.Ordinal))
+                {
+                    set.LibraryCalls.TryAdd(line[FragLibrary.Length..], from);
+                }
                 else if (line.StartsWith(FragExport, StringComparison.Ordinal))
                 {
                     var parts = line[FragExport.Length..].Split('\t');
@@ -592,6 +613,10 @@ public static partial class Compiler
                 }
             }
             Flush();
+        }
+        foreach (var f in set.Functions)
+        {
+            if (!f.TuLocal && set.LibraryCalls.TryGetValue(f.Name, out var user)) { errors.Add(TakenForTheLibrarys(f.Name, $"'{f.From}'", user)); }
         }
         if (errors.Count > 0)
         {

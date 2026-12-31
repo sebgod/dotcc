@@ -73,9 +73,49 @@ internal sealed partial class IrModule
             while (BlockNames.Contains(other) || !taken.Add(other));   // a local of that name would hide it
             sym.TargetName = other;
         }
-        if (objectKey is null) { return; }
-        foreach (var sym in defined.Where(s => s.IsTuLocal)) { sym.TargetName += "__" + objectKey; }
+        if (objectKey is not null)
+        {
+            foreach (var sym in defined.Where(s => s.IsTuLocal)) { sym.TargetName += "__" + objectKey; }
+        }
+        _ownFunctions = Functions.Select(f => f.Sym).Where(f => !f.IsTuLocal && !LibraryFunctions.Contains(f.Name)).Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
     }
+
+    /// <summary>The functions with external linkage that the program defines itself, by name (<see cref="LinkNames"/>).</summary>
+    private HashSet<string> _ownFunctions = new(StringComparer.Ordinal);
+
+    /// <summary>Whether <paramref name="c"/> calls the C library's function of that name. A back end lowers some of those its own
+    /// way (<c>printf</c>, <c>atomic_load</c>, a <c>malloc</c> it can keep on the stack), and a program may have a function or a
+    /// variable of any such name, which is called as every other one is (GH #656).</summary>
+    internal bool CallsLibrary(Call c)
+    {
+        if (c.CalleeSym is not { } callee) { return !_ownFunctions.Contains(c.Callee); }
+        if (callee.IsCompilersOwn) { return true; }
+        if (callee.Kind != SymKind.Func || callee.IsTuLocal || _ownFunctions.Contains(callee.Name)) { return false; }
+        // Defined in no unit of this module, it can be another object's, if no header of the library declares it.
+        return callee.FromSystemHeader || callee.Type.Unqualified is not CType.Func declared || CanBeLibrarys(callee.Name, declared);
+    }
+
+    /// <summary>The library's functions that a call was lowered of in place, so that the program must not turn out to have its own
+    /// (<c>printf</c>, or a <c>malloc</c> that became a stack buffer). Only an object leaves that open: the linker sees to it.</summary>
+    internal SortedSet<string> LibraryCallsInPlace { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Whether the library's function <paramref name="name"/> can have the type that a program's own declaration gives
+    /// it. <c>void printf(int fd, const char *format, ...)</c> is another <c>printf</c>, and what the library has only as a macro
+    /// (<c>atomic_load</c>, <c>va_start</c>) no program declares unless it has its own.</summary>
+    private static bool CanBeLibrarys(string name, CType.Func declared)
+    {
+        if (name.StartsWith("atomic_", StringComparison.Ordinal) || name.StartsWith("__atomic_", StringComparison.Ordinal)
+            || name is "va_start" or "va_end" or "va_copy")
+        {
+            return false;
+        }
+        // `int printf();` says nothing of its parameters.
+        return PrintfFormat.Parameters(name) is not { } fixedCount || declared is { Variadic: false, Params.Count: 0 }
+            || declared.Variadic && declared.Params.Count == fixedCount && declared.Params[^1].Unqualified is CType.Pointer;
+    }
+
+    /// <summary>How many of <see cref="Functions"/>, the first of them, are those of C units.</summary>
+    internal int CFunctionCount { get; set; }
 
     /// <summary>The names that the program uses without a symbol: a function no unit declares (<c>atomic_load</c>, which no header
     /// has a prototype for, and C90's implicit declarations) or a zig <c>extern fn</c>.</summary>

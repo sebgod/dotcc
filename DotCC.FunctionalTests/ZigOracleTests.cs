@@ -12635,6 +12635,27 @@ public sealed class ZigOracleTests
             true true 2
             true false true true true true
             """ },
+        // Functions with the names of C library functions that dotcc lowers its own way (GH #656): 5 + 10 + 7 + 8 + (3 + 1) + 6 = 40.
+        new object[] { "names_of_library_functions", """
+            const std = @import("std");
+            var calls: u8 = 0;
+            var heap: [8]u8 = undefined;
+            fn printf(x: u8) u8 { return x + 1; }
+            fn sscanf(a: u8, b: u8) u8 { return a * b; }
+            fn atomic_load(p: *const u8) u8 { return p.* + 2; }
+            fn va_start(a: u8) u8 { return a - 1; }
+            fn malloc(n: usize) [*]u8 { calls += @intCast(n); return &heap; }
+            fn free(p: [*]u8) void { if (p == @as([*]u8, &heap)) calls += 1; }
+            export fn sprintf(x: c_int) c_int { return x; }
+            pub fn main() u8 {
+                const five: u8 = 5;
+                const p = malloc(3);
+                p[0] = 1;
+                free(p);
+                std.debug.print("{d}\n", .{calls});
+                return printf(4) + sscanf(2, five) + atomic_load(&five) + va_start(9) + calls + @as(u8, @intCast(sprintf(6)));
+            }
+            """, 40, "" },
         // Names of .NET, of dotcc's runtime and of what dotcc writes around a program, for the program's own things, beside the
         // runtime's types of the same names (GH #644): 4 + 5 + 6 + 7 + 8 + 1 + (9 + 2) + 6 = 48.
         new object[] { "names_of_dotnet", """

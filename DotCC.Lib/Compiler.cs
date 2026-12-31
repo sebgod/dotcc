@@ -96,6 +96,7 @@ public static partial class Compiler
         Frontends.IFrontend frontend = anyZig ? new Frontends.ZigFrontend() : new Frontends.CFrontend();
         var ir = anyZig && anyC ? BuildMixedIr(request) : frontend.BuildIr(request);
         ir.LinkNames(objectKey);
+        new Ir.MallocPromotion(ir).Run();
         return ir;
     }
 
@@ -228,7 +229,7 @@ public static partial class Compiler
                 .Distinct(StringComparer.Ordinal);
             return SerializeFragment(cg.Records ?? [], cg.MainArity,
                 objImports, objDefs, cg.Exports, cg.MainReturnsVoid, cg.MainReturnsErrUnion, cg.MainErrPayloadIsVoid, irBuilder.RuntimePieces,
-                cg.Constructors ?? []);
+                cg.Constructors ?? [], irBuilder.LibraryCallsInPlace);
         }
         return BuildShell(cg.MainArity, cg.Functions, cg.Structs, cg.Aliases, cg.Globals, emit, cg.Exports, debugHeap, importsClass, importsAreStatic, cg.MainReturnsVoid, cg.MainReturnsErrUnion, cg.MainErrPayloadIsVoid, testMode, cg.Tests, testErrorNames: irBuilder.ZigErrorCodes is { Count: > 0 }, runtimePieces: irBuilder.RuntimePieces, posixPaths: posixPaths,
             constructors: cg.Constructors);
