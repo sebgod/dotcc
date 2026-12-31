@@ -8,7 +8,6 @@ using System.Reflection;
 using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace DotCC.FunctionalTests;
 
@@ -28,9 +27,12 @@ internal static class EmittedCSharp
 
     private static readonly bool WholePrograms = Environment.GetEnvironmentVariable(WholeProgramsEnv) == "1";
 
+    /// <summary>The runtime as an assembly.</summary>
+    private sealed record SharedRuntime(byte[] Image, MetadataReference Reference);
+
     /// <summary>The runtime for each combination of <see cref="RuntimePieces"/>, compiled when the first program needs it.</summary>
     private static readonly Lazy<SharedRuntime>[] Runtimes = Enumerable.Range(0, (int)RuntimePieces.All + 1)
-        .Select(pieces => new Lazy<SharedRuntime>(() => new SharedRuntime((RuntimePieces)pieces))).ToArray();
+        .Select(pieces => new Lazy<SharedRuntime>(() => CompileRuntime((RuntimePieces)pieces))).ToArray();
 
     /// <summary>The assemblies of the shared framework, which is what a user's project references. Every compilation gets the same
     /// objects, so Roslyn reads each assembly once.</summary>
@@ -54,14 +56,10 @@ internal static class EmittedCSharp
         if (!WholePrograms && Compiler.WithoutRuntime(source) is var (program, pieces))
         {
             var runtime = Runtimes[(int)pieces].Value;
-            var tree = Parse(program);
-            if (!runtime.Mentions(tree))
-            {
-                var image = Compile(tree, name, OutputKind.ConsoleApplication, [.. libraries, runtime.Reference],
-                    "against the public members of the runtime");
-                Load(runtime.Image, context);
-                return Load(image, context);
-            }
+            var image = Compile(Parse(program), name, OutputKind.ConsoleApplication, [.. libraries, runtime.Reference],
+                "against the public members of the runtime");
+            Load(runtime.Image, context);
+            return Load(image, context);
         }
         return Load(Compile(Parse(source), name, OutputKind.ConsoleApplication, libraries), context);
     }
@@ -81,68 +79,34 @@ internal static class EmittedCSharp
         return CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Preview));
     }
 
-    private static CSharpCompilation Compilation(SyntaxTree source, string name, OutputKind kind, IReadOnlyList<MetadataReference> references) =>
-        CSharpCompilation.Create(name, [source], [.. Framework, .. references], new CSharpCompilationOptions(
-            kind,
-            allowUnsafe: true,
-            optimizationLevel: OptimizationLevel.Debug,
-            // As in the generated project. Warnings are not looked at: tests assert on what a program does.
-            nullableContextOptions: NullableContextOptions.Disable));
+    /// <summary>The runtime with <paramref name="pieces"/>, compiled on its own.</summary>
+    private static SharedRuntime CompileRuntime(RuntimePieces pieces)
+    {
+        var image = Emit(Parse(Compiler.RuntimeBlock(pieces)), $"DotCCRuntime_{(int)pieces}", OutputKind.DynamicallyLinkedLibrary, [], out var errors)
+            ?? throw new InvalidOperationException($"Roslyn rejected the runtime:\n{errors}");
+        return new SharedRuntime(image, MetadataReference.CreateFromImage(image));
+    }
 
     /// <summary>The image of the program or library <paramref name="source"/>. C# that does not compile is a bug in dotcc, not in
     /// what it compiled, so the exception shows that C# and says <paramref name="how"/> it was compiled.</summary>
     private static byte[] Compile(
         SyntaxTree source, string name, OutputKind kind, IReadOnlyList<MetadataReference> references, string how = "whole") =>
-        Emit(Compilation(source, name, kind, references), out var errors)
+        Emit(source, name, kind, references, out var errors)
         ?? throw new InvalidOperationException($"Roslyn rejected emitted C#, compiled {how}:\n{errors}\n\n--- source ---\n{source}");
 
-    /// <summary>The image of <paramref name="compilation"/>, or null and its <paramref name="errors"/>, one per line.</summary>
-    private static byte[]? Emit(CSharpCompilation compilation, out string errors)
+    /// <summary>The image of <paramref name="source"/>, or null and its <paramref name="errors"/>, one per line.</summary>
+    private static byte[]? Emit(
+        SyntaxTree source, string name, OutputKind kind, IReadOnlyList<MetadataReference> references, out string errors)
     {
+        var compilation = CSharpCompilation.Create(name, [source], [.. Framework, .. references], new CSharpCompilationOptions(
+            kind,
+            allowUnsafe: true,
+            optimizationLevel: OptimizationLevel.Debug,
+            // As in the generated project. Warnings are not looked at: tests assert on what a program does.
+            nullableContextOptions: NullableContextOptions.Disable));
         using var image = new MemoryStream();
         var result = compilation.Emit(image);
         errors = string.Join('\n', result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
         return result.Success ? image.ToArray() : null;
-    }
-
-    /// <summary>The runtime as an assembly.</summary>
-    private sealed class SharedRuntime
-    {
-        /// <summary>The names in the runtime's source that mean a type of its own, or a type or a namespace of .NET.</summary>
-        private readonly HashSet<string> _names;
-
-        internal byte[] Image { get; }
-
-        internal MetadataReference Reference { get; }
-
-        internal SharedRuntime(RuntimePieces pieces)
-        {
-            var source = Parse(Compiler.RuntimeSource(pieces));
-            var compilation = Compilation(source, $"DotCCRuntime_{(int)pieces}", OutputKind.DynamicallyLinkedLibrary, []);
-            Image = Emit(compilation, out var errors) ?? throw new InvalidOperationException($"Roslyn rejected the runtime:\n{errors}");
-            Reference = MetadataReference.CreateFromImage(Image);
-
-            var root = source.GetCompilationUnitRoot();
-            var model = compilation.GetSemanticModel(source);
-            var imported = root.Usings.Select(u => u.Name is { } name ? model.GetSymbolInfo(name).Symbol : null).OfType<INamespaceSymbol>().ToList();
-            _names = root.DescendantTokens().Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText).Distinct()
-                .Where(name => compilation.GlobalNamespace.GetMembers(name).Any()
-                    || imported.Any(n => n.GetTypeMembers(name).Any(t => t.DeclaredAccessibility == Accessibility.Public)))
-                .ToHashSet(StringComparer.Ordinal);
-        }
-
-        /// <summary>Whether <paramref name="program"/> declares one of the names that the runtime looks up outside its classes. Where
-        /// the two are one file, the runtime then means the program's (GH #644), so such a program is compiled whole.</summary>
-        internal bool Mentions(SyntaxTree program) => program.GetRoot()
-            .DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or ClassDeclarationSyntax
-                or FieldDeclarationSyntax or VariableDeclarationSyntax)
-            .Any(n => n switch
-            {
-                BaseTypeDeclarationSyntax type => _names.Contains(type.Identifier.ValueText),
-                MethodDeclarationSyntax function => _names.Contains(function.Identifier.ValueText),
-                VariableDeclaratorSyntax variable => _names.Contains(variable.Identifier.ValueText),
-                UsingDirectiveSyntax { Alias: { } alias } => _names.Contains(alias.Name.Identifier.ValueText),
-                _ => false,
-            });
     }
 }

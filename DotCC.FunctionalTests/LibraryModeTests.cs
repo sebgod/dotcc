@@ -90,9 +90,9 @@ public sealed class LibraryModeTests
             // Quick textual sanity checks before doing the heavier Roslyn compile.
             program.ShouldContain("internal static class DotCcLib");
             program.ShouldContain("public static class DotCcExports");
-            program.ShouldContain("[UnmanagedCallersOnly(EntryPoint = \"add\"");
-            program.ShouldContain("[UnmanagedCallersOnly(EntryPoint = \"scale\"");
-            program.ShouldContain("[UnmanagedCallersOnly(EntryPoint = \"double_it\"");
+            program.ShouldContain("[System.Runtime.InteropServices.UnmanagedCallersOnly(EntryPoint = \"add\"");
+            program.ShouldContain("[System.Runtime.InteropServices.UnmanagedCallersOnly(EntryPoint = \"scale\"");
+            program.ShouldContain("[System.Runtime.InteropServices.UnmanagedCallersOnly(EntryPoint = \"double_it\"");
             // helper is `static` — internal linkage, no export.
             program.ShouldNotContain("EntryPoint = \"helper\"");
 

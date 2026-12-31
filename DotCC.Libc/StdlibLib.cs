@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -20,7 +21,7 @@ namespace DotCC.Libc;
 /// runtime-owned: <c>&lt;stdlib.h&gt;</c> declares the same bodies for the IR
 /// (<c>RuntimeTypeNames.IsRuntimeOwnedAggregate</c>), the backend emits no C#
 /// type for them, and the typedef names resolve here through
-/// <c>using static Libc;</c>. <c>RuntimeOwnedAggregateTests</c> keeps the two in
+/// <c>using static DotCC.Libc.Libc;</c>. <c>RuntimeOwnedAggregateTests</c> keeps the two in
 /// sync. <c>qsort</c> /
 /// <c>bsearch</c> take a C# function pointer (<c>delegate*</c>) for the
 /// comparator — AOT-clean, no delegate allocation — which dotcc produces by
@@ -302,7 +303,7 @@ public static unsafe partial class Libc
     }
 
     private static byte** _environ;
-    private static readonly System.Threading.Lock _environLock = new();   // qualified: a user type may be named `Lock`
+    private static readonly Lock _environLock = new();
 
     /// <summary>POSIX <c>char **environ</c> — the whole process environment as a
     /// NULL-terminated array of NUL-terminated <c>"NAME=value"</c> UTF-8 strings.
@@ -310,7 +311,7 @@ public static unsafe partial class Libc
     /// cached (a one-shot snapshot — dotcc doesn't reflect later <c>setenv</c>
     /// mutations through it, which is enough for the read-only iterators that use
     /// it). SRFI-98's <c>get-environment-variables</c> walks it; surfaced by bare
-    /// name through <c>using static Libc</c> so a program's <c>extern char
+    /// name through <c>using static DotCC.Libc.Libc</c> so a program's <c>extern char
     /// **environ;</c> resolves here. Double-checked lock: concurrent first-callers
     /// build one shared array, not two (parallel tests / a threaded program).</summary>
     public static byte** environ

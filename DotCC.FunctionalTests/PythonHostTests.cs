@@ -57,7 +57,7 @@ public sealed class PythonHostTests
 
         var init = asm.GetType("DotCcLib", throwOnError: true).ShouldNotBeNull()
             .GetMethod("PyInit_spam", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).ShouldNotBeNull();
-        var host = new Host(asm.GetType("Libc", throwOnError: true).ShouldNotBeNull().GetNestedType("PyHost").ShouldNotBeNull());
+        var host = new Host(asm.GetType("DotCC.Libc.Libc", throwOnError: true).ShouldNotBeNull().GetNestedType("PyHost").ShouldNotBeNull());
 
         var spam = host.Import(init.MethodHandle.GetFunctionPointer());
         host.Repr(spam).ShouldBe("<module 'spam'>");

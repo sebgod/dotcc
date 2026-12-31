@@ -112,18 +112,12 @@ public static partial class Compiler
     }
 
     /// <summary>
-    /// Concatenated DotCC.Libc runtime source — the embedded <c>.cs</c>
-    /// files from <c>../DotCC.Libc/*.cs</c> with their file-scope
-    /// artifacts (<c>#nullable enable</c>, <c>using</c> directives,
-    /// <c>namespace DotCC.Libc;</c>) stripped so the contained class +
-    /// struct declarations land cleanly inside the emitted file's
-    /// type-declarations section. <see cref="BuildShell"/> splices this
-    /// block in once per emit. Single source of truth: editing
-    /// <c>../DotCC.Libc/Libc.cs</c> updates BOTH the unit-tested DLL
-    /// AND every emitted program.
+    /// The runtime block for each combination of <see cref="RuntimePieces"/>, built on first use: the embedded
+    /// <c>../DotCC.Libc/*.cs</c> files one after another, each as the namespace block that
+    /// <see cref="AsNamespaceBlock"/> makes of it. <see cref="BuildShell"/> puts it at the end of an emitted program.
+    /// Single source of truth: editing <c>../DotCC.Libc/Libc.cs</c> updates BOTH the unit-tested DLL AND every emitted
+    /// program.
     /// </summary>
-    /// <summary>The runtime block for each combination of <see cref="RuntimePieces"/>, built on
-    /// first use.</summary>
     private static readonly Lazy<string>[] _runtimeBlocks = Enumerable.Range(0, (int)RuntimePieces.All + 1)
         .Select(i => new Lazy<string>(() => LoadRuntimeBlock((RuntimePieces)i))).ToArray();
 
@@ -139,12 +133,9 @@ public static partial class Compiler
     private const string PthreadsPiece = "PthreadLib.cs";
 
     /// <summary>The embedded runtime block, with the optional <paramref name="pieces"/> and
-    /// without the others.</summary>
-    private static string RuntimeBlock(RuntimePieces pieces) => _runtimeBlocks[(int)(pieces & RuntimePieces.All)].Value;
-
-    /// <summary>The runtime with <paramref name="pieces"/> as a C# file of its own, for a host that runs many programs: it
-    /// compiles this once, and each program as <see cref="WithoutRuntime"/> leaves it against the result.</summary>
-    internal static string RuntimeSource(RuntimePieces pieces) => SystemUsings + "\n" + RuntimeBlock(pieces);
+    /// without the others. It is a whole C# file too: a host that runs many programs compiles it once, and each program as
+    /// <see cref="WithoutRuntime"/> leaves it against the result.</summary>
+    internal static string RuntimeBlock(RuntimePieces pieces) => _runtimeBlocks[(int)(pieces & RuntimePieces.All)].Value;
 
     /// <summary><paramref name="program"/>, as <see cref="EmitCSharp"/> returns it, without the runtime at its end, and which
     /// one that is. Null if it carries none: a program linked against a managed library uses the library's.</summary>
@@ -184,10 +175,8 @@ public static partial class Compiler
         foreach (var (fileName, content) in pieces)
         {
             sb.AppendLine($"// ---- {fileName} ----");
-            // The DotCC.Libc sources are all `#nullable enable`, but
-            // StripFileScopeArtifacts removed that file-scope directive (with
-            // the usings/namespace) so the types concatenate cleanly into the
-            // emitted file's type-decls region. Re-establish a per-file
+            // The DotCC.Libc sources are all `#nullable enable`, a directive that
+            // AsNamespaceBlock leaves out. Re-establish a per-file
             // nullable context with an explicit enable/restore pair (push/pop):
             // the original `?`-annotated signatures keep their meaning and the
             // emitted program compiles warning-free even though its project
@@ -196,40 +185,40 @@ public static partial class Compiler
             // #nullable context"). `restore` (not `disable`) is the pop — it
             // returns the context to that project default.
             sb.AppendLine("#nullable enable");
-            sb.AppendLine(StripFileScopeArtifacts(content));
+            sb.AppendLine(AsNamespaceBlock(fileName, content));
             sb.AppendLine("#nullable restore");
         }
         return sb.ToString();
     }
 
     /// <summary>
-    /// Remove file-scope artifacts from a source string so the remaining
-    /// type declarations can be concatenated into a different file's
-    /// type-declaration region. Stripped:
-    /// <list type="bullet">
-    ///   <item><c>#nullable enable</c> / <c>#nullable disable</c></item>
-    ///   <item>top-level <c>using</c> directives (the shell already
-    ///     declares the union it needs)</item>
-    ///   <item><c>namespace DotCC.Libc;</c> (so the contained classes
-    ///     land at file scope in the emitted program)</item>
-    /// </list>
+    /// The runtime source <paramref name="src"/>, which has a file-scoped namespace, with a namespace block instead, so
+    /// that it can follow a program and other sources in one file. Its <c>using</c> directives go inside the block: a name
+    /// in the runtime then means the runtime's own or .NET's before anything the program declares is looked at, and a C
+    /// struct named <c>Path</c> or a function named <c>Math</c> changes nothing here (GH #644). Its <c>#nullable</c>
+    /// directive is left out, since the caller writes a pair.
     /// </summary>
-    private static string StripFileScopeArtifacts(string src)
+    private static string AsNamespaceBlock(string fileName, string src)
     {
         var sb = new StringBuilder(src.Length);
-        foreach (var rawLine in src.Split('\n'))
+        var usings = new StringBuilder();
+        var inNamespace = false;
+        foreach (var line in src.Split('\n'))
         {
-            var trimmed = rawLine.TrimStart();
-            if (trimmed.StartsWith("#nullable", StringComparison.Ordinal)) { continue; }
-            // Strip file-scope `using` DIRECTIVES only — these sit at column 0.
-            // An indented `using ` is a statement (`using var x = …;` /
-            // `using (…)`) inside a method body and must be kept, so match the
-            // raw (un-trimmed) line, not the trimmed one.
-            if (rawLine.StartsWith("using ", StringComparison.Ordinal)) { continue; }
-            if (trimmed.StartsWith("namespace ", StringComparison.Ordinal)) { continue; }
-            sb.Append(rawLine).Append('\n');
+            if (line.StartsWith("#nullable", StringComparison.Ordinal)) { continue; }
+            // Only at the start of a line: an indented `using ` is a statement in a method body.
+            if (!inNamespace && line.StartsWith("using ", StringComparison.Ordinal)) { usings.Append(line).Append('\n'); continue; }
+            if (line.StartsWith("namespace ", StringComparison.Ordinal))
+            {
+                sb.Append(line.TrimEnd().TrimEnd(';')).Append("\n{\n").Append(usings);
+                inNamespace = true;
+                continue;
+            }
+            sb.Append(line).Append('\n');
         }
-        return sb.ToString();
+        return inNamespace
+            ? sb.Append('}').ToString()
+            : throw new InvalidOperationException($"the runtime source {fileName} has no file-scoped namespace");
     }
 
     /// <summary>

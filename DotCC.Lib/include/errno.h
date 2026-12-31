@@ -4,7 +4,7 @@
 /* dotcc's <errno.h> (C11 7.5). `errno` is declared here as `extern int
    errno;` (7.5p2 allows an identifier with external linkage), not as a
    macro, so every use binds to a declared symbol. The C# build prints the
-   bare name, which `using static Libc;` binds to the runtime's thread-local
+   bare name, which `using static DotCC.Libc.Libc;` binds to the runtime's thread-local
    Libc.errno property; the wat backend recognizes the declared symbol and
    gives it a slot of its own. It carries no _Thread_local: the binder needs
    none, since both backends already treat the name specially. */

@@ -88,7 +88,7 @@ public sealed class ManagedLibraryLinkTests : IDisposable
     {
         var (_, manifest) = Compiler.LinkAssembly(Objects(("a.c", LibA), ("b.c", LibB)), "mylib");
         var lines = manifest.Split('\n');
-        lines[0].ShouldStartWith("//!dotcc library 1");
+        lines[0].ShouldStartWith("//!dotcc library 2");
         lines.ShouldContain("//!!dotcc-lib assembly:mylib");
         lines.ShouldContain("//!!dotcc-lib class:DotCcLib_mylib.DotCcLib_mylib_Globals");
         lines.ShouldContain("//!!dotcc-lib class:DotCcLib_mylib.DotCcLib_mylib_Program");
@@ -146,7 +146,7 @@ public sealed class ManagedLibraryLinkTests : IDisposable
             int main_like(void) { return 0; }
             """)), "mylib");
         program.ShouldContain("public static class DotCcLib_mylib_Exports\n");
-        program.ShouldContain("[UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]\n    public static unsafe int __export_twice(int x)");
+        program.ShouldContain("[System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]\n    public static unsafe int __export_twice(int x)");
         // No EntryPoint: dlsym reads the table, and a host that exports entry points (Mono's
         // browser relink) would clash with the C library's own functions of the same name.
         program.ShouldNotContain("UnmanagedCallersOnly(EntryPoint");

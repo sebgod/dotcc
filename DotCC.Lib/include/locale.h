@@ -13,7 +13,7 @@
 
    `struct lconv` is runtime-owned (same pattern as <time.h>'s struct tm): the
    runtime supplies it as Libc.lconv, which the bare tag `lconv` resolves to
-   through `using static Libc;`. The body below is for the IR only (member
+   through `using static DotCC.Libc.Libc;`. The body below is for the IR only (member
    types, sizeof, offsetof); the backend emits no C# struct for it, and it must
    match Libc.lconv field for field (RuntimeOwnedAggregateTests). (And `lconv`
    must NOT be seeded as a type name — that would break the `struct ID`

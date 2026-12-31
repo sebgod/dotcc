@@ -13,8 +13,8 @@ namespace DotCC.Libc;
 /// <c>DotCcImports</c> GOT-style function-pointer table (see <c>Compiler.RenderImportsClass</c>).
 /// </summary>
 /// <remarks>
-/// NOT part of <see cref="Libc"/>: it is a sibling helper the runtime splice lifts into
-/// every emitted program (namespace stripped, referenced by bare name) exactly like
+/// NOT part of <see cref="Libc"/>: it is a sibling helper that every emitted program carries
+/// (and refers to by its simple name, through <c>using DotCC.Libc;</c>) exactly like
 /// <c>Float128</c>. Built on <see cref="NativeLibrary"/>, so it works identically under a
 /// plain <c>dotnet run</c> and a NativeAOT publish — no <c>[DllImport]</c> stub per symbol
 /// (which couldn't attribute a symbol to one of several <c>-l</c> libraries anyway).

@@ -125,7 +125,7 @@ public sealed class GnuAttributeTests
             static int twice(int x) { return 2 * x; }
             int main(void) { return twice(0); }
             """);
-        cs.ShouldMatch(@"\[MethodImpl\(MethodImplOptions\.AggressiveInlining\)\]\s+internal static (unsafe )?int twice\(");
+        cs.ShouldMatch(@"\[System\.Runtime\.CompilerServices\.MethodImpl\(System\.Runtime\.CompilerServices\.MethodImplOptions\.AggressiveInlining\)\]\s+internal static (unsafe )?int twice\(");
     }
 
     [Theory]

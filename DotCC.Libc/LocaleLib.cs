@@ -23,7 +23,7 @@ namespace DotCC.Libc;
 /// <b><c>struct lconv</c> lowering.</b> C code spells the type <c>struct lconv</c>;
 /// dotcc parses it via the usual <c>struct ID</c> rule and emits the bare tag
 /// <c>lconv</c>, which binds to <see cref="lconv"/> here through
-/// <c>using static Libc;</c>. <c>&lt;locale.h&gt;</c> declares the same body for
+/// <c>using static DotCC.Libc.Libc;</c>. <c>&lt;locale.h&gt;</c> declares the same body for
 /// the IR only (runtime-owned, same pattern as <c>&lt;time.h&gt;</c>'s
 /// <c>struct tm</c>): the backend emits no second <c>lconv</c>, and
 /// <c>RuntimeOwnedAggregateTests</c> keeps the two in sync. C <c>char *</c> members lower to <c>byte*</c> (dotcc's
@@ -40,7 +40,7 @@ namespace DotCC.Libc;
 public static unsafe partial class Libc
 {
     // CS8981: the all-lowercase name is deliberate — it must match the C type
-    // `struct lconv` so `using static Libc;` resolves the emitted `lconv`.
+    // `struct lconv` so `using static DotCC.Libc.Libc;` resolves the emitted `lconv`.
 #pragma warning disable CS8981
     public struct lconv
     {
@@ -76,7 +76,7 @@ public static unsafe partial class Libc
     // modify). Native memory so the pointer never moves; the string members
     // point at pinned UTF-8 RVA literals via L(...).
     private static lconv* _lconv;
-    private static readonly System.Threading.Lock _lconvLock = new();   // qualified: a user type may be named `Lock`
+    private static readonly Lock _lconvLock = new();
 
     /// <summary><c>localeconv()</c> — the current locale's numeric/monetary
     /// formatting conventions. dotcc is always the "C" locale: decimal point

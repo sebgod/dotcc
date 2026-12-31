@@ -57,7 +57,7 @@ public sealed class GooseSurfaceTests
             __attribute__((noinline, unused)) static int one(void) { return 1; }
             int main(void) { return twice(one()) - 2; }
             """));
-        cs.ShouldMatch(@"\[MethodImpl\(MethodImplOptions\.AggressiveInlining\)\]\s+internal static (unsafe )?int twice\(");
+        cs.ShouldMatch(@"\[System\.Runtime\.CompilerServices\.MethodImpl\(System\.Runtime\.CompilerServices\.MethodImplOptions\.AggressiveInlining\)\]\s+internal static (unsafe )?int twice\(");
         cs.ShouldNotContain("__attribute__");
     }
 
@@ -80,7 +80,7 @@ public sealed class GooseSurfaceTests
             static __thread int counter;
             int main(void) { return counter; }
             """);
-        cs.ShouldContain("[ThreadStatic]");
+        cs.ShouldContain("[System.ThreadStatic]");
     }
 
     [Fact]

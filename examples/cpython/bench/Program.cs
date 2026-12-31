@@ -65,7 +65,7 @@ public static unsafe class Interpreter
         Environment.SetEnvironmentVariable("PYTHONHOME", Path.GetFullPath(home));
 
         var asm = Assembly.LoadFrom(dll);
-        asm.GetType("Libc")?.GetMethod("EnablePosixPathView")?.Invoke(null, null);
+        asm.GetType("DotCC.Libc.Libc")?.GetMethod("EnablePosixPathView")?.Invoke(null, null);
         _run = Find<RunFn>(asm, "PyRun_SimpleString");
         Find<InitFn>(asm, "Py_InitializeEx")(0);
     }

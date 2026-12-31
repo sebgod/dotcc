@@ -47,6 +47,13 @@ internal static class EmitHelpers
     /// <summary>One parameter of an <see cref="Export"/>: its C# type and its C# name.</summary>
     public readonly record struct ExportParam(string Type, string Name);
 
+    /// <summary>The attribute that gives a method the C calling convention and, given <paramref name="entryPoint"/>, exports it
+    /// under that name.</summary>
+    internal static string NativeEntryAttribute(string? entryPoint = null)
+        => "[System.Runtime.InteropServices.UnmanagedCallersOnly("
+            + (entryPoint is null ? "" : $"EntryPoint = \"{entryPoint}\", ")
+            + "CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]\n";
+
     // ---- C#-keyword escaping --------------------------------------------
     // A C identifier can be a C# reserved keyword (`new`, `lock`, `is`,
     // `string`, `this`, `ref`, …) — all valid C names but illegal as bare C#

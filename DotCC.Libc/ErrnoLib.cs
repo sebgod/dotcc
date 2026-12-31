@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Runtime.CompilerServices;
 
 namespace DotCC.Libc;
@@ -13,7 +14,7 @@ namespace DotCC.Libc;
 /// <para>
 /// <c>errno</c> is a thread-local <c>int</c> exposed as a settable static
 /// property — emitted user code references the bare name <c>errno</c> which
-/// binds to <see cref="errno"/> through <c>using static Libc;</c>, so both
+/// binds to <see cref="errno"/> through <c>using static DotCC.Libc.Libc;</c>, so both
 /// <c>errno = 0;</c> and <c>if (errno == ERANGE)</c> work. Real C makes
 /// <c>errno</c> a macro expanding to a thread-local lvalue; the property is the
 /// idiomatic .NET equivalent (per-thread storage, no shared global).

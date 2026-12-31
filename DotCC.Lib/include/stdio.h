@@ -12,7 +12,7 @@
    through the normal pointer machinery, no special-casing. The `FILE`
    name is pre-registered (Compiler.PredefinedTypeNames) so it needs no
    typedef here. stdin/stdout/stderr are FILE* and resolve through
-   `using static Libc;`; their text routes through Console.In/Out/Error
+   `using static DotCC.Libc.Libc;`; their text routes through Console.In/Out/Error
    (so redirection is honored), while fopen'd streams wrap a real file. */
 
 #ifndef NULL
@@ -57,7 +57,7 @@ typedef long off_t;
 
 /* The standard streams, declared on every target so a use binds to a declared symbol. On the
    wat target (__wasm__) they are the objects its libc defines; the C# build prints the bare
-   name, which `using static Libc;` binds to Libc's properties. */
+   name, which `using static DotCC.Libc.Libc;` binds to Libc's properties. */
 extern FILE *const stdin;
 extern FILE *const stdout;
 extern FILE *const stderr;
