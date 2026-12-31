@@ -430,7 +430,7 @@ internal sealed partial class IrBuilder
         {
             gInit = Owned(sym, () => BuildInitValue(sym.Type, ii));
             if (ComputesWithLiteral(gInit)) { NotConstant(SrcPos.From(ii)); }
-            CheckQualifierDiscard(gInit, sym.Type, SrcPos.From(ii), "initialization");
+            CheckConversion(gInit, sym.Type, SrcPos.From(ii), "initialization");
             (gInit, flexible) = SplitFlexibleInit(gInit, SrcPos.From(ii));
             if (flexible is not null && sym.IsThreadLocal)
             {
@@ -1648,7 +1648,7 @@ internal sealed partial class IrBuilder
             case C.StmtReturn { Arg1: { } retExpr }:
             {
                 var rv = BuildExpr(retExpr);
-                if (_currentRet is { } rt) { CheckQualifierDiscard(rv, rt, pos, "return"); }
+                if (_currentRet is { } rt) { CheckConversion(rv, rt, pos, "return"); }
                 return new Return(rv) { Pos = pos };
             }
             case C.StmtBreak: return new Break { Pos = pos };
@@ -2069,7 +2069,7 @@ internal sealed partial class IrBuilder
             {
                 slInit = BuildInitValue(sym.Type, ii);
                 CheckConstantStorage(slInit, SrcPos.From(ii));
-                CheckQualifierDiscard(slInit, sym.Type, SrcPos.From(ii), "initialization");
+                CheckConversion(slInit, sym.Type, SrcPos.From(ii), "initialization");
                 (slInit, flexible) = SplitFlexibleInit(slInit, SrcPos.From(ii));
             }
             PropagateNativeCallConv(sym, slInit);
@@ -2222,7 +2222,7 @@ internal sealed partial class IrBuilder
             if (d.Init is { } ii)
             {
                 sInit = BuildInitValue(sym.Type, ii);
-                CheckQualifierDiscard(sInit, sym.Type, SrcPos.From(ii), "initialization");
+                CheckConversion(sInit, sym.Type, SrcPos.From(ii), "initialization");
                 CheckNoFlexibleInit(sInit, SrcPos.From(ii));
             }
             PropagateNativeCallConv(sym, sInit);
@@ -2681,7 +2681,7 @@ internal sealed partial class IrBuilder
         // assignment doesn't convert the RHS to the LHS pointer type).
         if (op is not { } o)
         {
-            CheckQualifierDiscard(re, le.Type, SrcPos.From(l), "assignment");
+            CheckConversion(re, le.Type, SrcPos.From(l), "assignment");
             return new Assign(null, le, re) { Type = le.Type, IsLValue = false };
         }
         re = Module.Promoted(re);
@@ -2718,14 +2718,17 @@ internal sealed partial class IrBuilder
         Diagnostics.Add(new Diagnostic(Severity.Error, $"{verb} read-only {what}", pos, _file));
     }
 
-    /// <summary>Warn (gcc <c>-Wdiscarded-qualifiers</c>) when an IMPLICIT conversion
+    /// <summary>Check an IMPLICIT conversion, of a value that is stored, passed or returned as
+    /// <paramref name="context"/> says. Between two structs there is none (<see cref="CheckSameStruct"/>).
+    /// Warn (gcc <c>-Wdiscarded-qualifiers</c>) when it
     /// drops a <c>const</c> from a pointer's pointee — passing a <c>const T*</c>
     /// where a <c>T*</c> is expected, or <c>p = q</c> with <c>p</c> a <c>T*</c> and
     /// <c>q</c> a <c>const T*</c>. An explicit cast is the programmer's deliberate
     /// override and is exempt, as is anything originating in a system header. Adding
     /// const (<c>T*</c> → <c>const T*</c>) is always allowed.</summary>
-    private void CheckQualifierDiscard(CExpr value, CType target, SrcPos pos, string context)
+    private void CheckConversion(CExpr value, CType target, SrcPos pos, string context)
     {
+        CheckSameStruct(value, target, pos, context);
         if ((_warnings & WarningFlags.DiscardedQualifiers) == 0 || pos.IsSystemHeader || Unparen(value) is Cast) { return; }
         if (PointeeOf(value.Type) is { } sp && PointeeOf(target) is { } tp && sp.IsConst && !tp.IsConst)
         {
@@ -2985,7 +2988,7 @@ internal sealed partial class IrBuilder
                 var n = Math.Min(args.Count, ps.Count);
                 for (var i = 0; i < n; i++)
                 {
-                    CheckQualifierDiscard(args[i], ps[i], args[i].Pos, $"passing argument {i + 1} to '{name}'");
+                    CheckConversion(args[i], ps[i], args[i].Pos, $"passing argument {i + 1} to '{name}'");
                 }
             }
             // A fn-ptr VARIABLE / parameter callee rides along too: its field or local

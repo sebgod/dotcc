@@ -162,6 +162,20 @@ public sealed class TagScopeTests
         Members(emitted, "p__1").ShouldBe("byte a;");
     }
 
+    [Theory]
+    [InlineData("struct p x = { 1 }; { struct p { int a; } y = { 2 }; x = y; } return x.a;", "incompatible types when assigning to type 'struct p' from type 'struct p'")]
+    [InlineData("struct p x = { 1 }; struct p { int a; } y = x; return y.a;", "incompatible types when initializing type 'struct p' using type 'struct p'")]
+    [InlineData("struct q y = { 1 }; return take(y);", "incompatible types when passing argument 1 to 'take', 'struct p' from 'struct q'")]
+    [InlineData("take(give()); r y = give(); return y.b;", "incompatible types when initializing type 'r' using type 'struct p'")]
+    public void A_struct_does_not_convert_to_another(string body, string error) =>
+        Error("struct p { int a; }; struct q { int a; }; typedef struct { int b; } r; int take(struct p x); struct p give(void); int f(void) { " + body + " }" + Main)
+            .ShouldContain(error);
+
+    [Fact]
+    public void A_function_returns_the_struct_it_says() =>
+        Error("struct p { int a; }; struct p f(void) { union u { int a; } y = { 1 }; return y; }" + Main)
+            .ShouldContain("incompatible types when returning type 'union u' but 'struct p' was expected");
+
     // ---- the runtime's types ---------------------------------------------
 
     /// <summary>The IR knows a type of the runtime by its C name, so a type of the program's own goes by another.</summary>
