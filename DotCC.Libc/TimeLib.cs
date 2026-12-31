@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Threading;
 
 namespace DotCC.Libc;
 
@@ -48,7 +49,7 @@ public static unsafe partial class Libc
     /// the tag resolves here (<c>RuntimeOwnedAggregateTests</c>). Used by <c>timespec_get</c> and the <c>&lt;threads.h&gt;</c> timed calls
     /// (<c>thrd_sleep</c> / <c>mtx_timedlock</c> / <c>cnd_timedwait</c>).</summary>
     // CS8981: the all-lowercase name is deliberate — it must match the C type
-    // `struct timespec` so `using static Libc;` resolves the emitted `timespec`.
+    // `struct timespec` so `using static DotCC.Libc.Libc;` resolves the emitted `timespec`.
 #pragma warning disable CS8981
     public struct timespec { public long tv_sec; public long tv_nsec; }
 #pragma warning restore CS8981

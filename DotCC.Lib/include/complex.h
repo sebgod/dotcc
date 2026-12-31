@@ -5,7 +5,7 @@
    System.Numerics.Complex (double-backed). The `_Complex` type keyword lowers
    to System.Numerics.Complex; the implementations below live in
    DotCC.Libc.Libc (ComplexLib.cs) and are inlined into every emitted program,
-   surfaced via `using static Libc;`. Arithmetic uses Complex's own operators
+   surfaced via `using static DotCC.Libc.Libc;`. Arithmetic uses Complex's own operators
    (and its implicit conversion from double), so `z + 1.0`, `2.0 * I`, etc.
    work directly with nothing emitted.
 

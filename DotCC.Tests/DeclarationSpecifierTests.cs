@@ -55,8 +55,8 @@ public sealed class DeclarationSpecifierTests
             inline Pair copy(void) { return pairs[0]; }
             int main(void) { return pick()->a + first()->b + copy().a; }
             """);
-        emitted.ShouldContain("[MethodImpl(MethodImplOptions.AggressiveInlining)]\n    internal static unsafe Pair* pick()");
-        emitted.ShouldContain("[MethodImpl(MethodImplOptions.AggressiveInlining)]\n    internal static unsafe Pair* first()");
+        emitted.ShouldContain("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n    internal static unsafe Pair* pick()");
+        emitted.ShouldContain("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n    internal static unsafe Pair* first()");
         emitted.ShouldContain("static unsafe Pair copy()");
     }
 
@@ -79,7 +79,7 @@ public sealed class DeclarationSpecifierTests
             static _Thread_local const S *current;
             int main(void) { return current != 0; }
             """);
-        emitted.ShouldContain("[ThreadStatic]\n    public static unsafe S* current;");
+        emitted.ShouldContain("[System.ThreadStatic]\n    public static unsafe S* current;");
     }
 
     [Fact]
@@ -119,7 +119,7 @@ public sealed class DeclarationSpecifierTests
             int main(void) { int static calls = 0; word w = 1; calls++; return *counter_ptr() + w + calls + later; }
             int later = 7;
             """);
-        emitted.ShouldContain("[MethodImpl(MethodImplOptions.AggressiveInlining)]\n    internal static unsafe int* counter_ptr()");
+        emitted.ShouldContain("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n    internal static unsafe int* counter_ptr()");
         emitted.ShouldContain("public static int calls__s0 = 0;");
         emitted.ShouldContain("int w = 1;");
     }

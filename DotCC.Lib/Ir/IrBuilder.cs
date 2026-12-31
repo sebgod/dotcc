@@ -95,7 +95,7 @@ internal sealed partial class IrBuilder
     /// <summary>
     /// Functions a native import (`-l`) library must resolve: declared by prototype,
     /// defined in NO translation unit, actually called, and NOT from a synthetic
-    /// system header (those are runtime-provided via <c>using static Libc</c>, flagged
+    /// system header (those are runtime-provided via <c>using static DotCC.Libc.Libc</c>, flagged
     /// by the reserved line band). Variadic candidates ARE included — the emit pass
     /// (<c>Compiler.ComputeImportCandidates</c>) warns and skips them, since a varargs
     /// signature can't become a function pointer. Empty unless the program calls an
@@ -3384,7 +3384,7 @@ internal sealed partial class IrBuilder
         // already expanded upstream by the preprocessor.)
         // The imaginary unit — <complex.h> expands `I` → `_Complex_I` →
         // `__dotcc_complex_I`, a Libc static of System.Numerics.Complex surfaced by
-        // `using static Libc`. Type it complex so `a + b*I` propagates correctly.
+        // `using static DotCC.Libc.Libc`. Type it complex so `a + b*I` propagates correctly.
         if (name is "__dotcc_complex_I")
         {
             return new NameRef("__dotcc_complex_I") { Type = CType.Complex };

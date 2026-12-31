@@ -26,6 +26,9 @@
     <IsTrimmable>true</IsTrimmable>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- The emitter writes each source, with its own `using` directives and no others, into every emitted
+         program (Compiler.LoadRuntimeBlock), so one that is missing there has to be missing here. -->
+    <ImplicitUsings>disable</ImplicitUsings>
   </PropertyGroup>
 
   <ItemGroup>

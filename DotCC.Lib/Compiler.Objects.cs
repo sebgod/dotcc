@@ -62,12 +62,13 @@ public static partial class Compiler
     // (A file-based program's `#:property` directives precede it; otherwise it's
     // line 1.) Scan the first few lines for these.
     private const string MagicObject = "//!dotcc object";
-    // The object format this dotcc writes and links: 4 carries the C# signature of each
-    // function a library can export (3 carried none, so a library linked from objects
-    // exported nothing); 3 carries one record per definition, with its linkage, and a
-    // global's storage apart from its initializer (2 had no storage records, 1 had one
-    // section of each kind and no types).
-    private const string ObjectFormat = "4";
+    // The object format this dotcc writes and links: 5 names .NET in full, since the program
+    // it is linked into has no `using System…` (4 wrote `[ThreadStatic]`, GH #644); 4 carries
+    // the C# signature of each function a library can export (3 carried none, so a library
+    // linked from objects exported nothing); 3 carries one record per definition, with its
+    // linkage, and a global's storage apart from its initializer (2 had no storage records,
+    // 1 had one section of each kind and no types).
+    private const string ObjectFormat = "5";
     // `export:<name>TAB<return type>(TAB<parameter type>TAB<parameter name>)*`: a function with
     // external linkage a shared or managed library exports, in its C# spelling (the export
     // wrapper's signature; a C# type has no tab, though it can have `, `). Not variadic (an
@@ -615,9 +616,10 @@ public static partial class Compiler
     // at their one address, its types and its runtime. Its manifest records what it
     // defines, for the link step of a program built against it.
 
-    // The manifest's first line, and its version.
+    // The manifest's first line, and its version: 2 has its runtime in the namespace
+    // DotCC.Libc (1 had it in none, GH #644).
     private const string MagicLibrary = "//!dotcc library";
-    private const string LibraryFormat = "1";
+    private const string LibraryFormat = "2";
     // `assembly:<name>`: the assembly to reference. `class:<name>`: a class whose members
     // the program surfaces by bare name (`using static`). `def:<name>`: a function or object
     // with external linkage the library defines. The types follow as `type:` and `opaque:`

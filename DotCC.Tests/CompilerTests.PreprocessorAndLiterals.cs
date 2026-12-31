@@ -296,7 +296,7 @@ public sealed partial class CompilerTests
     public void Complex_imaginary_unit_and_complex_h_resolve()
     {
         // `I` chains through the <complex.h> macros to the imaginary-unit
-        // property; the functions resolve via `using static Libc`.
+        // property; the functions resolve via `using static DotCC.Libc.Libc`.
         var src = WriteTemp("""
             #include <complex.h>
             int main() {
@@ -768,7 +768,7 @@ public sealed partial class CompilerTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
             emitted.ShouldContain("static unsafe int main()");
-            // The functions resolve via `using static Libc;` in the shell — no
+            // The functions resolve via `using static DotCC.Libc.Libc;` in the shell — no
             // remap to capitalized names, the C-spelled identifiers pass
             // through. Spot-check that the call sites survive.
             emitted.ShouldContain("strlen(");

@@ -552,7 +552,7 @@ public sealed partial class CompilerTests
     // (c99/c11/c17/c23 — the default c17 included). Pre-C99 `inline` stays an
     // ordinary identifier. The specifier marks the shared function symbol
     // (Symbol.IsInline), and the backend emits
-    // [MethodImpl(MethodImplOptions.AggressiveInlining)] on the method.
+    // [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)] on the method.
 
     [Fact]
     public void Inline_function_emits_aggressive_inlining_attribute()
@@ -561,7 +561,7 @@ public sealed partial class CompilerTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src }, dialect: CDialect.Parse("c17"));
-            emitted.ShouldContain("[MethodImpl(MethodImplOptions.AggressiveInlining)]");
+            emitted.ShouldContain("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
             emitted.ShouldContain("internal static int sq(int x)");
         }
         finally { File.Delete(src); }
@@ -579,9 +579,9 @@ public sealed partial class CompilerTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src }, dialect: CDialect.Parse("c17"));
             emitted.ShouldContain(
-                "[MethodImpl(MethodImplOptions.AggressiveInlining)]\n    internal static int cube(int x)");
+                "[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n    internal static int cube(int x)");
             emitted.ShouldContain(
-                "[MethodImpl(MethodImplOptions.AggressiveInlining)]\n    internal static long add(long a, long b)");
+                "[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n    internal static long add(long a, long b)");
         }
         finally { File.Delete(src); }
     }
@@ -595,7 +595,7 @@ public sealed partial class CompilerTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src }, dialect: CDialect.Parse("c17"));
             emitted.ShouldContain("static int plain(int x)");
-            emitted.ShouldNotContain("[MethodImpl(MethodImplOptions.AggressiveInlining)]\n    internal static unsafe int plain");
+            emitted.ShouldNotContain("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n    internal static unsafe int plain");
         }
         finally { File.Delete(src); }
     }
@@ -619,9 +619,9 @@ public sealed partial class CompilerTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src }, dialect: CDialect.Parse("c17"));
             emitted.ShouldContain(
-                "[MethodImpl(MethodImplOptions.AggressiveInlining)]\n    internal static unsafe Cell* bump(Cell* c)");
+                "[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n    internal static unsafe Cell* bump(Cell* c)");
             emitted.ShouldContain(
-                "[MethodImpl(MethodImplOptions.AggressiveInlining)]\n    internal static Cell make(int x)");
+                "[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n    internal static Cell make(int x)");
         }
         finally { File.Delete(src); }
     }

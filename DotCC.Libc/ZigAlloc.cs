@@ -1,5 +1,7 @@
 #nullable enable
 
+using System;
+
 namespace DotCC.Libc;
 
 // A `T` here is any blittable type, a value optional (`Nullable<T>`) included. C#'s `unmanaged` constraint refuses that
@@ -742,8 +744,7 @@ public static unsafe class ZigAlloc
     /// arrays are VALUE types, so the caller must receive a copy that outlives the call (returning
     /// the stackalloc pointer directly would be a dangling pointer). V1: the buffer is NOT freed
     /// (leaked — sound values, unfreed); a caller-allocated result pointer (sret) would avoid the
-    /// leak but rewrites the call ABI. BCL names are fully qualified because the runtime-splice
-    /// strips <c>using</c> directives when this file is embedded into an emitted program.</summary>
+    /// leak but rewrites the call ABI.</summary>
     public static T* CopyArrayResult<T>(T* src, int n)
     {
         nuint bytes = (nuint)n * (nuint)sizeof(T);

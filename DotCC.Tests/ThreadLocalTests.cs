@@ -41,8 +41,8 @@ public sealed class ThreadLocalTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("[ThreadStatic]\n    public static int tls_count;");
-            emitted.ShouldContain("[ThreadStatic]\n    public static long tls_static;");
+            emitted.ShouldContain("[System.ThreadStatic]\n    public static int tls_count;");
+            emitted.ShouldContain("[System.ThreadStatic]\n    public static long tls_static;");
         }
         finally { File.Delete(src); }
     }
@@ -61,8 +61,8 @@ public sealed class ThreadLocalTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("[ThreadStatic]\n    public static int a = 0;");
-            emitted.ShouldContain("[ThreadStatic]\n    public static unsafe int* p = null;");
+            emitted.ShouldContain("[System.ThreadStatic]\n    public static int a = 0;");
+            emitted.ShouldContain("[System.ThreadStatic]\n    public static unsafe int* p = null;");
         }
         finally { File.Delete(src); }
     }
@@ -76,8 +76,8 @@ public sealed class ThreadLocalTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("[ThreadStatic] private static unsafe int __tls_b;");
-            emitted.ShouldContain("[ThreadStatic] private static bool __tls_b_set;");
+            emitted.ShouldContain("[System.ThreadStatic] private static unsafe int __tls_b;");
+            emitted.ShouldContain("[System.ThreadStatic] private static bool __tls_b_set;");
             emitted.ShouldContain("public static unsafe ref int b");
             emitted.ShouldContain("if (!__tls_b_set) { __tls_b = 7; __tls_b_set = true; }");
         }
@@ -114,7 +114,7 @@ public sealed class ThreadLocalTests
             foreach (var std in new[] { "c11", "c17", "c23" })
             {
                 Compiler.EmitCSharp(new[] { src }, dialect: CDialect.Parse(std))
-                    .ShouldContain("[ThreadStatic]\n    public static int tls_v;");
+                    .ShouldContain("[System.ThreadStatic]\n    public static int tls_v;");
             }
         }
         finally { File.Delete(src); }
@@ -142,7 +142,7 @@ public sealed class ThreadLocalTests
         try
         {
             Compiler.EmitCSharp(new[] { src })
-                .ShouldContain("[ThreadStatic]\n    public static int tl = 0;");
+                .ShouldContain("[System.ThreadStatic]\n    public static int tl = 0;");
         }
         finally { File.Delete(src); }
     }

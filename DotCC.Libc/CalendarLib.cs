@@ -18,7 +18,7 @@ namespace DotCC.Libc;
 /// <b><c>struct tm</c> lowering.</b> C code spells the type <c>struct tm</c>;
 /// dotcc parses <c>struct ID</c> as a type reference (<c>typeStruct</c>) and
 /// emits just the tag (<c>tm</c>), which resolves to this <see cref="tm"/>
-/// struct via <c>using static Libc;</c> — exactly like a user-defined struct,
+/// struct via <c>using static DotCC.Libc.Libc;</c> — exactly like a user-defined struct,
 /// but defined here in the runtime. <c>&lt;time.h&gt;</c> declares the same body
 /// so the IR knows its layout; it is runtime-owned
 /// (<c>RuntimeTypeNames.IsRuntimeOwnedAggregate</c>), so the backend emits no
@@ -46,7 +46,7 @@ public static unsafe partial class Libc
     /// <c>tm_year</c> is years since 1900, <c>tm_wday</c> 0..6 (Sunday=0),
     /// <c>tm_yday</c> 0..365.</summary>
     // CS8981: the all-lowercase name is deliberate — it must match the C type
-    // `struct tm` so `using static Libc;` resolves the emitted `tm`.
+    // `struct tm` so `using static DotCC.Libc.Libc;` resolves the emitted `tm`.
 #pragma warning disable CS8981
     public struct tm
     {

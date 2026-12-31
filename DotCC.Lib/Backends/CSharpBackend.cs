@@ -229,8 +229,8 @@ internal sealed partial class CSharpBackend
             if (g.PerThreadInit && initText is not null)
             {
                 var slot = "__tls_" + g.Sym.TargetName;
-                globals.Append($"    [ThreadStatic] private static unsafe {fieldType} {slot};\n");
-                globals.Append($"    [ThreadStatic] private static bool {slot}_set;\n");
+                globals.Append($"    [System.ThreadStatic] private static unsafe {fieldType} {slot};\n");
+                globals.Append($"    [System.ThreadStatic] private static bool {slot}_set;\n");
                 globals.Append($"    public static unsafe ref {fieldType} {g.Sym.TargetName}\n    {{\n        get\n        {{\n");
                 globals.Append($"            if (!{slot}_set) {{ {slot} = {initText}; {slot}_set = true; }}\n");
                 globals.Append($"            return ref {slot};\n        }}\n    }}\n");
@@ -278,7 +278,7 @@ internal sealed partial class CSharpBackend
                 cg.InPlaceStructInit(g.Sym.TargetName, fieldType, si, globals);
                 return;
             }
-            if (g.Sym.IsThreadLocal) { globals.Append("    [ThreadStatic]\n"); }
+            if (g.Sym.IsThreadLocal) { globals.Append("    [System.ThreadStatic]\n"); }
             var init = initText is null ? "" : " = " + initText;
             // `unsafe` only on a field whose type or initializer needs it (`static int LIMIT = 5;` has none).
             var modifier = nint || g.Init is { } gi && !cg.IsSafeExpr(gi) ? "unsafe " : UnsafeFor(g.Sym.Type);
@@ -837,12 +837,11 @@ internal sealed partial class CSharpBackend
         // program has no `using System.Diagnostics.CodeAnalysis`.
         if (fn.Sym.IsNoReturn) { sb.Append("[System.Diagnostics.CodeAnalysis.DoesNotReturn]\n"); }
         // `inline` (C99) → [MethodImpl(AggressiveInlining)] — a real JIT hint, the
-        // faithful lowering of C's "please inline this". Short spelling: the shell's
-        // usings include System.Runtime.CompilerServices.
-        if (fn.Sym.IsInline) { sb.Append("[MethodImpl(MethodImplOptions.AggressiveInlining)]\n"); }
+        // faithful lowering of C's "please inline this".
+        if (fn.Sym.IsInline) { sb.Append("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n"); }
         if (fn.IsUnmanagedCdecl)
         {
-            sb.Append("[System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]\n");
+            sb.Append(DotCC.EmitHelpers.NativeEntryAttribute());
         }
         // `unsafe` only where the function needs it (NeedsUnsafe): a function over plain values is safe C#.
         sb.Append(NeedsUnsafe(fn) ? "static unsafe " : "static ").Append($"{Cs(retTy)} {fn.Sym.TargetName}({ps})\n");

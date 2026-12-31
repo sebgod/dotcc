@@ -85,7 +85,7 @@ public sealed class Symbol
     /// <summary>True when this symbol was declared in one of dotcc's synthetic system
     /// headers (detected via the reserved line band — see <see cref="SrcPos.SyntheticLineBase"/>).
     /// A proto-only function with this set is runtime-provided (libc, surfaced by
-    /// <c>using static Libc</c>), so import mode never treats it as an <c>-l</c> candidate;
+    /// <c>using static DotCC.Libc.Libc</c>), so import mode never treats it as an <c>-l</c> candidate;
     /// a user-declared proto (band-free) IS importable.</summary>
     public bool FromSystemHeader { get; init; }
 

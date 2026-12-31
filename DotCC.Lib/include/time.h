@@ -9,7 +9,7 @@
 
    `struct tm` and `struct timespec` are runtime-owned: the runtime supplies
    them as Libc.tm / Libc.timespec, and the bare tags resolve there through
-   `using static Libc;`. The bodies below exist so the IR knows every field's
+   `using static DotCC.Libc.Libc;`. The bodies below exist so the IR knows every field's
    type and layout (sizeof, offsetof, initializers); the backend emits no
    C# struct for a runtime-owned body declared in a synthetic header
    (RuntimeTypeNames.IsRuntimeOwnedAggregate). They must match the C# types

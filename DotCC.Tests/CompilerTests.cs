@@ -1,6 +1,7 @@
 #nullable enable
 
 using System.IO;
+using System.Text.RegularExpressions;
 using DotCC;
 using Shouldly;
 using Xunit;
@@ -48,6 +49,27 @@ public sealed partial class CompilerTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src }, emit: EmitMode.Csproj);
             emitted.ShouldNotContain("#:property");
+        }
+        finally { File.Delete(src); }
+    }
+
+    /// <summary>What dotcc writes into a program names .NET in full, so the program imports the runtime and nothing else: any
+    /// type of .NET could mean the same as a name of the program, and there are thousands (GH #644).</summary>
+    [Theory]
+    [InlineData(EmitMode.File)]
+    [InlineData(EmitMode.Csproj)]
+    [InlineData(EmitMode.SharedLib)]
+    public void EmitCSharp_imports_nothing_of_NET_around_a_program(EmitMode mode)
+    {
+        var src = WriteTemp("static int twice(int x) { return 2 * x; }\nint main(void) { return twice(21); }");
+        try
+        {
+            var emitted = Compiler.EmitCSharp(new[] { src }, emit: mode).ReplaceLineEndings("\n");
+            // The SDK imports some for a file-based program, but not for a project.
+            if (mode == EmitMode.File) { emitted.ShouldStartWith("#:property AllowUnsafeBlocks=true\n#:property ImplicitUsings=disable\n"); }
+            var program = emitted[..emitted.IndexOf("\nnamespace DotCC.Libc\n", StringComparison.Ordinal)];
+            Regex.Matches(program, @"^\s*using (?!(?:static )?DotCc)([^;]*);", RegexOptions.Multiline).Select(m => m.Groups[1].Value)
+                .ShouldBe(["DotCC.Libc", "static DotCC.Libc.Libc"]);
         }
         finally { File.Delete(src); }
     }
@@ -200,7 +222,7 @@ public sealed partial class CompilerTests
             emitted.ShouldContain("internal static int bump(");
             emitted.ShouldContain("static class DotCcGlobals");
             emitted.ShouldNotContain("#:property");
-            emitted.ShouldNotContain("using static Libc;");
+            emitted.ShouldNotContain("using static DotCC.Libc.Libc;");
             emitted.ShouldNotContain("__DotCcEntry");
             emitted.ShouldNotContain("class Libc");
             emitted.ShouldNotContain("class Cond");

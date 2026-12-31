@@ -1,6 +1,6 @@
 /* A user type may share a name with a type the runtime uses: `Lock` is also System.Threading.Lock,
-   which the runtime's file, environ and locale tables lock on. The runtime spells it qualified, so the
-   user's struct shadows nothing. */
+   which the runtime's file, environ and locale tables lock on. The runtime has a namespace of its own,
+   with its own imports, so the user's struct shadows nothing. */
 #include <stdio.h>
 
 typedef struct Lock { int held; int owner; } Lock;

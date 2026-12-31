@@ -19,7 +19,7 @@ namespace DotCC;
 public enum EmitMode
 {
     /// <summary>A single .NET 10 file-based program carrying the
-    /// <c>#:property AllowUnsafeBlocks=true</c> header (the default; <c>--emit=file</c>).</summary>
+    /// <c>#:property</c> lines it needs, <c>AllowUnsafeBlocks=true</c> first (the default; <c>--emit=file</c>).</summary>
     File,
 
     /// <summary><c>Program.cs</c> paired with a generated csproj (<c>--emit=csproj</c> /

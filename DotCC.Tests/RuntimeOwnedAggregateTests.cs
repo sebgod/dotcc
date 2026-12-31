@@ -169,7 +169,7 @@ public sealed class RuntimeOwnedAggregateTests
     public void A_program_that_defines_its_own_struct_tm_emits_it()
     {
         // Only a body in a synthetic header is runtime-owned. Without <time.h> a program may define its own
-        // `struct tm`, which is emitted like any other type (a top-level type wins over `using static Libc;`).
+        // `struct tm`, which is emitted like any other type (a top-level type wins over `using static DotCC.Libc.Libc;`).
         const string source = "struct tm { int x; };\nint main(void) { struct tm t = { 7 }; return t.x; }\n";
         var path = WriteTemp(source);
         IrModule ir;

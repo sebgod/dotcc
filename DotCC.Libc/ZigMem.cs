@@ -1,5 +1,7 @@
 #nullable enable
 
+using System;
+
 namespace DotCC.Libc;
 
 // A `T` here is any blittable type, a value optional (`Nullable<T>`) included. C#'s `unmanaged` constraint refuses that

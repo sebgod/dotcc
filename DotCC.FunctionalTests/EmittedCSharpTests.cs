@@ -46,14 +46,4 @@ public sealed class EmittedCSharpTests
         var first = FixtureRunner.CompileAndRun(program, []);
         FixtureRunner.CompileAndRun(program, []).ShouldBe(first);
     }
-
-    /// <summary>In one file, the runtime takes the program's <c>Path</c> for <c>System.IO.Path</c>, and that C# does not compile
-    /// (GH #644). Compiled apart it would, and the tests would miss what a user sees.</summary>
-    [Theory]
-    [InlineData("struct Path { int x; }; int main(void) { struct Path p = { 0 }; return p.x; }")]
-    [InlineData("int Math(int x) { return x; } int main(void) { return Math(0); }")]
-    [InlineData("int Console; int main(void) { return Console; }")]
-    public void A_program_with_a_name_that_the_runtime_looks_up_is_compiled_whole(string source) =>
-        Should.Throw<InvalidOperationException>(() => FixtureRunner.CompileAndRun(Emit(source), []))
-            .Message.ShouldStartWith("Roslyn rejected emitted C#, compiled whole:");
 }

@@ -158,16 +158,16 @@ public static partial class Compiler
         {
             // Escape the display name for a C# string literal in the emitted runner.
             var lit = name.Replace("\\", "\\\\").Replace("\"", "\\\"");
-            sb.Append($"            Console.Out.Write(\"test \\\"{lit}\\\" ... \");\n");
+            sb.Append($"            System.Console.Out.Write(\"test \\\"{lit}\\\" ... \");\n");
             sb.Append("            try\n");
             sb.Append("            {\n");
             sb.Append($"                var __r = {fn}();\n");
-            sb.Append($"                if (__r.IsErr) {{ Console.Out.WriteLine(\"FAIL (\" + {error} + \")\"); __failed++; }}\n");
-            sb.Append("                else { Console.Out.WriteLine(\"OK\"); __passed++; }\n");
+            sb.Append($"                if (__r.IsErr) {{ System.Console.Out.WriteLine(\"FAIL (\" + {error} + \")\"); __failed++; }}\n");
+            sb.Append("                else { System.Console.Out.WriteLine(\"OK\"); __passed++; }\n");
             sb.Append("            }\n");
-            sb.Append("            catch (Exception __e) { Console.Out.WriteLine(\"FAIL (\" + __e.GetType().Name + \")\"); __failed++; }\n");
+            sb.Append("            catch (System.Exception __e) { System.Console.Out.WriteLine(\"FAIL (\" + __e.GetType().Name + \")\"); __failed++; }\n");
         }
-        sb.Append("            Console.Out.WriteLine(__failed == 0\n");
+        sb.Append("            System.Console.Out.WriteLine(__failed == 0\n");
         sb.Append("                ? \"All \" + __passed + \" test(s) passed.\"\n");
         sb.Append($"                : __failed + \" of {tests.Count} test(s) failed, \" + __passed + \" passed.\");\n");
         sb.Append("            return __failed == 0 ? 0 : 1;");
@@ -184,24 +184,15 @@ public static partial class Compiler
 
     /// <summary>The namespace a program's own classes (<c>DotCcProgram</c>…, <c>DotCcGlobals</c>)
     /// are declared in, with their <c>using static</c> imports inside it, so a name the program
-    /// defines is found before the runtime's (<c>using static Libc;</c> is outside).</summary>
+    /// defines is found before the runtime's (<c>using static DotCC.Libc.Libc;</c> is outside).</summary>
     internal const string UserNamespace = "DotCcUser";
 
-    /// <summary>The .NET namespaces that every shell imports, for the code the backend prints and for the runtime spliced in
-    /// after it.</summary>
-    private const string SystemUsings = """
-        using System;
-        using System.Globalization;
-        using System.Numerics;
-        using System.IO;
-        using System.Runtime.InteropServices;
-        using System.Runtime.CompilerServices;
-        using System.Threading;
-        using System.Collections.Generic;
-        using System.Collections.Concurrent;
-        using System.Text;
-        using System.Net;
-        using System.Net.Sockets;
+    /// <summary>What every shell imports: the runtime's types by their simple names, and the members of its <c>Libc</c> class
+    /// by theirs. Nothing of .NET: what dotcc writes into a program names .NET in full, so no name of the program is
+    /// ambiguous with one of the thousands there (GH #644).</summary>
+    private const string RuntimeUsings = """
+        using DotCC.Libc;
+        using static DotCC.Libc.Libc;
         """;
 
     /// <summary>The user functions as the static classes that hold them: <c>DotCcProgram</c>, and past
@@ -285,7 +276,11 @@ public static partial class Compiler
         var libraryUsings = libraryClasses is { Count: > 0 } libs
             ? "\n" + string.Join("\n", libs.Select(c => $"using static {c};"))
             : "";
-        var header = emit == EmitMode.File ? "#:property AllowUnsafeBlocks=true\n\n" : string.Empty;
+        // A file-based program imports `System`, `System.IO`, `System.Linq` and more unless told not to; the generated project
+        // does not. Neither needs them (RuntimeUsings).
+        var header = emit == EmitMode.File
+            ? "#:property AllowUnsafeBlocks=true\n#:property ImplicitUsings=disable\n\n"
+            : string.Empty;
         // -fsanitize=address: flip the checked debug heap on before any user
         // code (or the embedded runtime) allocates, so every malloc/free
         // downstream carries the header + redzone the checked `free` validates.
@@ -330,7 +325,7 @@ public static partial class Compiler
             if (mainReturnsErrUnion)
             {
                 var exit = mainErrPayloadIsVoid ? "0" : "(int)__mr.Value";
-                return $"var __mr = {call}; if (__mr.IsErr) {{ Console.Error.WriteLine(\"dotcc: error: code \" + __mr.Code); return 1; }} return {exit};";
+                return $"var __mr = {call}; if (__mr.IsErr) {{ System.Console.Error.WriteLine(\"dotcc: error: code \" + __mr.Code); return 1; }} return {exit};";
             }
             return isVoid ? $"{call}; return 0;" : $"return {call};";
         }
@@ -353,11 +348,11 @@ public static partial class Compiler
                     // running assembly to match clang's vector layout.
                     int argc = args.Length + 1;
                     // +1 for the C-standard NULL sentinel at argv[argc]
-                    byte** argv = (byte**)NativeMemory.Alloc((nuint)(argc + 1) * (nuint)sizeof(byte*));
+                    byte** argv = (byte**)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)(argc + 1) * (nuint)sizeof(byte*));
                     static byte* EncodeUtf8Nul(string s)
                     {
                         var bytes = System.Text.Encoding.UTF8.GetBytes(s);
-                        var slot = (byte*)NativeMemory.Alloc((nuint)(bytes.Length + 1));
+                        var slot = (byte*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)(bytes.Length + 1));
                         for (int k = 0; k < bytes.Length; k++) { slot[k] = bytes[k]; }
                         slot[bytes.Length] = 0;
                         return slot;
@@ -389,16 +384,17 @@ public static partial class Compiler
             // <auto-generated>
             // Emitted by dotcc from c.lalr.yaml + the input translation units.
             // </auto-generated>
-            {{SystemUsings}}
             // ---- DotCC.Libc runtime (embedded source) ----------------
-            // The Libc class (declared at file end, spliced in from the
-            // ../DotCC.Libc/*.cs sources) holds every libc function +
-            // every <math.h> entry: an unsuffixed function is double only
-            // and the f-suffixed one is single precision, as in C. Importing
-            // it statically here means `sin(x)` / `printf("…")` / `malloc(n)`
-            // in user code resolve by bare name to the matching method.
-            // <tgmath.h> picks the form by C11 _Generic, resolved at lowering.
-            using static Libc;
+            // The Libc class (declared at file end in the runtime's own
+            // namespace, spliced in from the ../DotCC.Libc/*.cs sources)
+            // holds every libc function + every <math.h> entry: an unsuffixed
+            // function is double only and the f-suffixed one is single
+            // precision, as in C. Importing it statically here means
+            // `sin(x)` / `printf("…")` / `malloc(n)` in user code resolve by
+            // bare name to the matching method. <tgmath.h> picks the form by
+            // C11 _Generic, resolved at lowering. .NET is not imported: what
+            // dotcc writes names it in full.
+            {{RuntimeUsings}}
             // ---- File-scope variables + user functions ----------------
             // C globals are static fields of `DotCcGlobals`; user functions are
             // static methods of `DotCcProgram` (both declared at file end, in the
@@ -562,7 +558,7 @@ public static partial class Compiler
             var args = string.Join(", ", e.Params.Select(p => NativeForm(p.Type) == p.Type ? p.Name : $"({p.Type}){p.Name}"));
             var call = $"{csName}({args})";
             if (native.ReturnType != e.ReturnType) { call = $"({native.ReturnType}){call}"; }
-            exportsBlock.Append("    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]\n");
+            exportsBlock.Append("    ").Append(EmitHelpers.NativeEntryAttribute());
             exportsBlock.Append($"    public static unsafe {native.ReturnType} __export_{e.Name}({native.ParamList}) => {call};\n");
             table.Append($"        (\"{e.Name}\", (nint)({native.PointerType(native: true)})&__export_{e.Name}, (nint)({e.PointerType(native: false)})&{csName}),\n");
         }
@@ -590,8 +586,7 @@ public static partial class Compiler
             // A managed library: the assemblies linked against it reference its
             // functions, objects, types and runtime.
             // </auto-generated>
-            {{SystemUsings}}
-            using static Libc;
+            {{RuntimeUsings}}
             {{usings}}
 
             namespace {{prefix}}
@@ -672,7 +667,7 @@ public static partial class Compiler
             // EntryPoint keeps the raw C name (the exported C-ABI symbol); the
             // C# wrapper method + the DotCcLib call escape any C#-keyword name.
             var csName = EmitHelpers.Id(e.Name);
-            exportsBlock.Append($"    [UnmanagedCallersOnly(EntryPoint = \"{e.Name}\", CallConvs = new[] {{ typeof(CallConvCdecl) }})]\n");
+            exportsBlock.Append("    ").Append(EmitHelpers.NativeEntryAttribute(e.Name));
             exportsBlock.Append($"    public static unsafe {e.ReturnType} {csName}({e.ParamList}) => DotCcLib.{csName}({e.ArgList});\n\n");
         }
 
@@ -683,8 +678,7 @@ public static partial class Compiler
             // Library mode (-shared) — NativeAOT-publishable shared lib with
             // C-ABI exports via [UnmanagedCallersOnly].
             // </auto-generated>
-            {{SystemUsings}}
-            using static Libc;
+            {{RuntimeUsings}}
             using static DotCcGlobals;
             // A global initializer can name a user function (`&fn` in a C function
             // table), and DotCcGlobals sits outside DotCcLib, so surface DotCcLib by
