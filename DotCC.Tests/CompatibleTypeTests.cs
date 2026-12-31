@@ -11,7 +11,7 @@ namespace DotCC.Tests;
 /// <summary>
 /// Compatible types and their composite type (C11 6.2.7). An array of unknown size is compatible with one of any size, which
 /// <c>_Generic</c> goes by, and what two declarations of one thing or the two arms of a conditional say of a type holds together
-/// (GH #663). End-to-end in <c>open-arrays/</c> (gcc-matched).
+/// (GH #663). End-to-end in <c>open-arrays/</c> and <c>conditional-pointers/</c> (gcc-matched).
 /// </summary>
 [Collection("Console")]
 public sealed class CompatibleTypeTests
@@ -125,7 +125,35 @@ public sealed class CompatibleTypeTests
 
     // ---- the arms of a conditional ------------------------------------------
 
-    private const string Objects = "extern int open[]; int sized[4]; int yes;";
+    private const string Objects = """
+        extern int open[]; int sized[4]; int *ip; const int *cip; volatile int *vip; void *vp; const void *cvp; int **ipp;
+        int function(int); int (*pointer)(int); int yes;
+        """;
+
+    [Theory]
+    [InlineData("ip", "vp", "void *")]
+    [InlineData("cip", "vp", "const void *")]
+    [InlineData("vip", "cvp", "const volatile void *")]
+    [InlineData("ipp", "vp", "void *")]
+    [InlineData("ip", "cip", "const int *")]
+    [InlineData("cip", "vip", "const volatile int *")]
+    [InlineData("sized", "cip", "const int *")]
+    [InlineData("&open", "&sized", "int (*)[4]")]
+    [InlineData("function", "pointer", "int (*)(int)")]
+    [InlineData("0", "ip", "int *")]
+    [InlineData("(void *)0", "ip", "int *")]
+    [InlineData("((void *)0)", "cip", "const int *")]
+    [InlineData("nullptr", "ip", "int *")]
+    [InlineData("(void *)0", "sized", "int *")]
+    [InlineData("(void *)0", "function", "int (*)(int)")]
+    [InlineData("0", "(void *)0", "void *")]
+    [InlineData("(const void *)0", "ip", "const void *")]
+    [InlineData("(void *)ip", "ip", "void *")]
+    public void Both_arms_say_what_a_conditional_points_to(string one, string other, string type)
+    {
+        Holds(Objects, $"_Generic(yes ? {one} : {other}, {type}: 1, default: 0)");
+        Holds(Objects, $"_Generic(yes ? {other} : {one}, {type}: 1, default: 0)");
+    }
 
     [Fact]
     public void A_conditional_of_two_arrays_has_the_size_that_one_of_them_says()
@@ -133,4 +161,11 @@ public sealed class CompatibleTypeTests
         Holds(Objects, "sizeof *(yes ? &open : &sized) == 16");
         Holds(Objects, "_Generic(yes ? &open : &sized, int (*)[3]: 0, default: 1)");
     }
+
+    [Theory]
+    [InlineData("int *r = yes ? ip : vp;", "int* r = (int*)((yes != 0 ? ip : vp));")]
+    [InlineData("int *r = yes ? vp : ip;", "int* r = (int*)((yes != 0 ? vp : ip));")]
+    [InlineData("int *r = yes ? (void *)0 : ip;", "int* r = (yes != 0 ? null : ip);")]
+    public void A_void_pointer_among_the_arms_is_converted_where_it_is_stored(string declaration, string emitted)
+        => Emit($"{Objects}\nint f(void) {{ {declaration} return *r; }}").ShouldContain(emitted);
 }

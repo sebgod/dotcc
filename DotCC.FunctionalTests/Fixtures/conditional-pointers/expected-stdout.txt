@@ -1,0 +1,10 @@
+void *, void *
+const void *, const volatile void *
+const int *, const volatile int *
+const int *, int (*)[4]
+int *, const int *, int *
+int (*)(int), int (*)(int)
+10 6 6 11
+6 1
+6 6
+8 2

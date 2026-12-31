@@ -30,4 +30,14 @@ public abstract partial record CType
         },
         _ => this,
     };
+
+    /// <summary>The type of a conditional whose arms are the pointers <paramref name="a"/> and <paramref name="b"/> (C11 6.5.15p6):
+    /// a pointer to <c>void</c> if either is one, and else to the composite of what they point to, with the qualifiers that either
+    /// one has there.</summary>
+    internal static CType OfPointerArms(CType a, CType b)
+    {
+        if (a is not Pointer { Pointee: var x } || b is not Pointer { Pointee: var y }) { return a.CompositeWith(b); }
+        var pointee = x.Unqualified is VoidType ? x : y.Unqualified is VoidType ? y : x.Unqualified.CompositeWith(y.Unqualified);
+        return new Pointer(pointee.WithQuals(x.Quals | y.Quals));
+    }
 }

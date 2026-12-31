@@ -76,6 +76,7 @@ compound-assign-conversions
 compound-literals
 comptime-const-fold
 cond-int-types
+conditional-pointers
 console-utf8
 const-cast-unchecked
 const-qualifiers
