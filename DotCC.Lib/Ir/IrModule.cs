@@ -121,8 +121,8 @@ internal sealed partial class IrModule
     /// has a prototype for, and C90's implicit declarations) or a zig <c>extern fn</c>.</summary>
     internal HashSet<string> UnresolvedNames { get; } = new(StringComparer.Ordinal);
 
-    /// <summary>The emitted names of the parameters and locals of the C units' functions.</summary>
-    internal IReadOnlySet<string> BlockNames { get; set; } = new HashSet<string>(StringComparer.Ordinal);
+    /// <summary>The emitted names of every function's parameters and locals (<see cref="SymbolTable"/>).</summary>
+    internal HashSet<string> BlockNames { get; } = new(StringComparer.Ordinal);
 
     /// <summary>The optional pieces of the runtime the program links, by the synthetic headers
     /// its units included (see <see cref="RuntimePieces"/>): <c>&lt;Python.h&gt;</c> brings the abi3

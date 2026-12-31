@@ -68,12 +68,7 @@ internal sealed partial class CSharpBackend
     {
         var cg = new CSharpBackend { _convGate = convGate, _module = unit };
         cg._target.Module = unit;
-        // C tag namespace vs ordinary namespace: collect globals whose name an
-        // emitted struct/enum type will shadow, so reads qualify (GlobalName).
-        var typeNames = new HashSet<string>(unit.Types.Where(t => !t.IsRuntimeOwned).Select(t => CSharpTarget.TypeName(t.Name)), StringComparer.Ordinal);
-        typeNames.UnionWith(unit.Enums.Select(e => CSharpTarget.TypeName(e.Name)));
-        cg._typeShadowedGlobals = new HashSet<string>(
-            unit.Globals.Select(g => g.Sym.TargetName).Where(typeNames.Contains), StringComparer.Ordinal);
+        cg._otherNames = OtherNames(unit);
         cg._laidOutTypes = new HashSet<string>(unit.Types.Select(t => t.Name).Concat(unit.Enums.Select(e => e.Name)), StringComparer.Ordinal);
         var fns = new List<string>();
         var exports = new List<DotCC.EmitHelpers.Export>();
@@ -2163,32 +2158,6 @@ internal sealed partial class CSharpBackend
         return field.Append(".Item").Append(at + 1).ToString();
     }
 
-    // Global field names shadowed by an emitted TYPE name — C keeps tags and
-    // ordinary identifiers in separate namespaces (`enum sexp_number_types` +
-    // `static int sexp_number_types[]` coexist; chibi bignum.c), but in C# the
-    // unqualified name resolves to the type (CS0119). Qualifying the field
-    // restores the ordinary-namespace reading.
-    private HashSet<string> _typeShadowedGlobals = new(StringComparer.Ordinal);
-
-    /// <summary>The spelling of a variable reference: the bare TargetName, or
-    /// <c>DotCcGlobals.</c>-qualified when an emitted type name shadows it.</summary>
-    private string GlobalName(Symbol s)
-    {
-        if (s.IsCompilersOwn) { return OwnName(s); }
-        if (s.IsGlobal && _module is { } unit && unit.ConstStatics.Contains(s)) { _namedConstStatics.Add(s); }
-        return s.IsGlobal && _typeShadowedGlobals.Contains(s.TargetName)
-            ? "DotCcGlobals." + s.TargetName
-            : s.TargetName;
-    }
-
-    /// <summary>The spelling of a function or an object by its own name. What dotcc itself uses of the C library
-    /// (<see cref="Symbol.IsCompilersOwn"/>) is said to be the runtime's, since by the bare name C# finds the program's
-    /// first.</summary>
-    private static string OwnName(Symbol s) => s.IsCompilersOwn ? "Libc." + s.TargetName : s.TargetName;
-
-    /// <summary>The constant statics (<see cref="IrModule.ConstStatics"/>) the emitted text names so far.</summary>
-    private readonly HashSet<Symbol> _namedConstStatics = new(ReferenceEqualityComparer.Instance);
-
     /// <summary>Render <paramref name="value"/> for storage into a
     /// <paramref name="target"/>-typed sink, inserting any cast C# needs.</summary>
     private string Coerced(CExpr value, CType target) =>
@@ -2884,19 +2853,8 @@ internal sealed partial class CSharpBackend
             // A bare unresolved identifier: the backend escapes the raw name.
             case NameRef nr: return (DotCC.EmitHelpers.Id(nr.RawName), PPrimary);
             case PointerCapture pc: return ($"Libc.EvalOnce({Sub(pc.Pointer, PAssign)}, out var {pc.Name})", PPrimary);
-            // An enumerator of a real enum: EnumName.Member (member access). If a
-            // global variable shadows the enum TYPE name (C keeps `enum E` in the
-            // tag namespace and a variable `E` in the ordinary namespace; `using
-            // static DotCcGlobals` then binds the bare name to the variable —
-            // chibi's `enum sexp_opcode_names` vs its `const char** sexp_opcode_names`
-            // table), force the top-level type with `global::` so the enumerator
-            // resolves against the enum, not the field.
-            case EnumConstRef ec:
-            {
-                var enumTy = Cs(ec.Sym.Type.Unqualified);
-                if (_typeShadowedGlobals.Contains(enumTy)) { enumTy = "global::" + enumTy; }
-                return ($"{enumTy}.{DotCC.EmitHelpers.Id(ec.Sym.Name)}", PPostfix);
-            }
+            // An enumerator of a real enum: EnumName.Member (member access).
+            case EnumConstRef ec: return ($"{TypeInExpression(ec.Sym.Type)}.{DotCC.EmitHelpers.Id(ec.Sym.Name)}", PPostfix);
             // A bare function name used as a value decays to its address — C#
             // needs the explicit `&` to form a delegate* (C allows the bare name).
             // A pointer global stored as `nint` (its address was taken): a value read
@@ -4011,7 +3969,7 @@ internal sealed partial class CSharpBackend
         if (arrays.Count == 0) { return obj; }
         if (si.Type.Unqualified is CType.Named named) { _arrayInitTypes.Add(named.Name); }
         var spans = arrays.Select(m => $"{DotCC.EmitHelpers.Id(m.Name)}: {ArrayMemberSpan(m)}");
-        return $"{Cs(si.Type)}.{ArrayInitHelper}({obj}, {string.Join(", ", spans)})";
+        return $"{TypeInExpression(si.Type)}.{ArrayInitHelper}({obj}, {string.Join(", ", spans)})";
     }
 
     /// <summary>The value the setter of a left-out field takes: the value itself, or for an array the elements, each
@@ -4934,7 +4892,7 @@ internal sealed partial class CSharpBackend
         // unit's (IrModule.LinkNames). Falls back to the escaped raw name
         // for libc builtins / unresolved callees. A fn-ptr variable callee spells
         // like any other reference to it (a static local's mangled field, a
-        // type-shadowed global's DotCcGlobals qualification). One stored as an nint slot
+        // constant static's that is noted as named). One stored as an nint slot
         // (an external fn-pointer global in an object, CPython's PyOS_InputHook) is read
         // back to its pointer type first.
         var target = c.CalleeSym is { Kind: SymKind.Var or SymKind.Param } v

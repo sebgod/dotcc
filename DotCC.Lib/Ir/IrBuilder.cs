@@ -91,21 +91,11 @@ internal sealed partial class IrBuilder
     private CType? _currentRet;
 
 
-    /// <summary>
-    /// Functions a native import (`-l`) library must resolve: declared by prototype,
-    /// defined in NO translation unit, actually called, and NOT from a synthetic
-    /// system header (those are runtime-provided via <c>using static DotCC.Libc.Libc</c>, flagged
-    /// by the reserved line band). Variadic candidates ARE included — the emit pass
-    /// (<c>Compiler.ComputeImportCandidates</c>) warns and skips them, since a varargs
-    /// signature can't become a function pointer. Empty unless the program calls an
-    /// undefined non-system prototype; computed on demand (cheap, post-build).
-    /// </summary>
     /// <summary>What only the whole program tells, once every unit is added: the facts that units share about external
     /// objects, and the import-mode analysis, published onto <see cref="Module"/> where the emit pass reads it.</summary>
     internal void Finish()
     {
         LinkExternSymbols();
-        Module.BlockNames = _symbols.BlockNames;
         Module.CFunctionCount = Functions.Count;
         Module.ProtoOnlyReferenced = ProtoOnlyReferenced;
         Module.ExternDataReferenced = ExternDataReferenced;
@@ -116,6 +106,15 @@ internal sealed partial class IrBuilder
     /// them, so import mode's unsupported-data-import warning skips them.</summary>
     private readonly HashSet<string> _systemExternData = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Functions a native import (`-l`) library must resolve: declared by prototype,
+    /// defined in NO translation unit, actually called, and NOT from a synthetic
+    /// system header (those are runtime-provided via <c>using static DotCC.Libc.Libc</c>, flagged
+    /// by the reserved line band). Variadic candidates ARE included — the emit pass
+    /// (<c>Compiler.ComputeImportCandidates</c>) warns and skips them, since a varargs
+    /// signature can't become a function pointer. Empty unless the program calls an
+    /// undefined non-system prototype; computed on demand (cheap, post-build).
+    /// </summary>
     public IReadOnlyDictionary<string, Symbol> ProtoOnlyReferenced
     {
         get
@@ -184,7 +183,7 @@ internal sealed partial class IrBuilder
         IReadOnlyDictionary<string, byte[]>? embeds = null, WarningFlags warnings = WarningFlags.Default)
     {
         _gate = gate;
-        _symbols = new SymbolTable(names);
+        _symbols = new SymbolTable(names, Module.BlockNames);
         _embeds = embeds ?? new Dictionary<string, byte[]>();
         _warnings = warnings;
         // <uchar.h> char16_t is a pre-registered type name (Compiler.PredefinedTypeNames)

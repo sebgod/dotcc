@@ -78,10 +78,10 @@ public sealed class TypeNameEscapeTests
     }
 
     [Fact]
-    public void global_named_like_its_tag_stays_qualified()
+    public void global_named_like_its_tag_is_escaped_too()
     {
         var e = Emit("struct object { int x; };\nint object = 3;\nint main(void) { struct object o = { 1 }; return object + o.x; }");
-        e.ShouldContain("DotCcGlobals.@object");
+        e.ShouldContain("return @object + o.x;");
     }
 
     [Theory]
