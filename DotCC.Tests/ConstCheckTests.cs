@@ -144,6 +144,18 @@ public sealed class ConstCheckTests
     }
 
     [Fact]
+    public void an_array_in_a_const_struct_decays_to_a_pointer_to_const()
+    {
+        var (_, stderr) = EmitWithStderr("""
+            struct s { int cells[3]; };
+            static int sink(int *p) { return p[0]; }
+            int main(void) { const struct s c = { { 1 } }; return sink(c.cells); }
+            """);
+        stderr.ShouldContain("discards 'const' qualifier");
+        stderr.ShouldContain("sink");
+    }
+
+    [Fact]
     public void a_host_can_send_the_warnings_to_its_own_writer_instead_of_stderr()
     {
         // Compiler.DiagnosticsWriter (the functional suite sets it, so a parallel compile's warning cannot land in a

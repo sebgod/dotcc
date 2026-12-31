@@ -127,12 +127,12 @@ internal sealed partial class IrBuilder
     /// and are accepted.</summary>
     private static CType PointerOver(CType t, Item? pointer)
     {
-        static CType Qualified(CType p, Item? quals) => QualsHaveConst(quals) ? p.WithQuals(TypeQual.Const) : p;
+        static CType Star(CType pointee, Item? quals) => QualsHaveConst(quals) ? PointerTo(pointee).WithQuals(TypeQual.Const) : PointerTo(pointee);
         return pointer?.Content switch
         {
             null => t,
-            C.Pointer p => Qualified(PointerTo(t), p.Arg1),
-            C.PointerCons p => Qualified(PointerTo(PointerOver(t, p.Arg0)), p.Arg2),
+            C.Pointer p => Star(t, p.Arg1),
+            C.PointerCons p => Star(PointerOver(t, p.Arg0), p.Arg2),
             { } other => throw new IrUnsupportedException(TypeName(other)),
         };
     }

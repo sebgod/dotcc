@@ -22,6 +22,7 @@ array-member-constexpr
 array-of-array-pointers
 array-param-decay
 array-pointer-arithmetic
+array-qualifiers
 array-sum
 array-typedef
 assert-basic

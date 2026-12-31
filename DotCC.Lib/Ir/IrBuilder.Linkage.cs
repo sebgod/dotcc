@@ -192,7 +192,7 @@ internal sealed partial class IrBuilder
                 return;
             }
         }
-        var type = _sawConstexprSpec ? d.Type.WithQuals(TypeQual.Const) : d.Type;   // C23 6.7.1p5
+        var type = _sawConstexprSpec ? Qualified(d.Type, TypeQual.Const) : d.Type;   // C23 6.7.1p5
         Symbol sym;
         if (here is not null)
         {
