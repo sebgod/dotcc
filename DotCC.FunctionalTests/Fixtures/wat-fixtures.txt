@@ -200,6 +200,7 @@ null-pointer-constant
 octal-binary-literals
 offsetof
 offsetof-path
+open-arrays
 own-library-names
 paren-fn-name
 plain-char-unsigned

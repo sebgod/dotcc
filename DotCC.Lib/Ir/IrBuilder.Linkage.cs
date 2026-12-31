@@ -51,7 +51,11 @@ internal sealed partial class IrBuilder
     /// 6.2.2p4 and p5), or for one with external linkage the program's one of that name. Any other is a new one.</summary>
     private Symbol DeclareFunc(FnSig sig, bool fromSystemHeader = false)
     {
-        if (_symbols.Resolve(sig.Name) is { Kind: SymKind.Func } visible) { return visible; }
+        if (_symbols.Resolve(sig.Name) is { Kind: SymKind.Func } visible)
+        {
+            visible.Type = visible.Type.CompositeWith(SignatureType(sig));   // C11 6.2.7p4
+            return visible;
+        }
         if (_symbols.AtFile(sig.Name) is { Kind: SymKind.Func } hidden) { return _symbols.DeclareAlias(hidden); }
         if (!sig.IsStatic && _externalFunctions.TryGetValue(sig.Name, out var external))
         {
@@ -101,7 +105,7 @@ internal sealed partial class IrBuilder
         }
         var sym = DeclareFunc(sig, fromSystemHeader: pos.IsSystemHeader);
         // The definition says what the parameters are, which a declaration `int f();` before it need not (C11 6.7.6.3p14).
-        sym.Type = SignatureType(sig);
+        sym.Type = SignatureType(sig).CompositeWith(sym.Type);
         _signaturesHere.Remove(sym);
         _unitDefinitions.Add(sym);
         if (!sym.IsTuLocal)
@@ -140,14 +144,17 @@ internal sealed partial class IrBuilder
     {
         if (_symbols.AtFile(d.Name) is { Kind: SymKind.Var } known && (known.IsTuLocal || _unitObjects.ContainsKey(d.Name)))
         {
-            if (!_symbols.AtFileScope) { _symbols.DeclareAlias(known); }
+            if (_symbols.AtFileScope) { known.Type = known.Type.CompositeWith(d.Type); }
+            else { _symbols.DeclareAlias(known); }
             return;
         }
         if (d.At.Position.Line >= SrcPos.SyntheticLineBase) { _systemExternData.Add(d.Name); }
+        // With what the declaration in scope says (C11 6.2.7p4): `extern int a[4]; extern int a[];` has a size.
+        var before = _symbols.Resolve(d.Name) is { Kind: SymKind.Var, IsGlobal: true } visible ? visible.Type : d.Type;
         var sym = _symbols.DeclareAlias(new Symbol
         {
             Name = d.Name, Kind = SymKind.Var, Storage = Storage.Extern, IsGlobal = true,
-            Type = d.Type,
+            Type = d.Type.CompositeWith(before),
             IsThreadLocal = _symbols.AtFileScope && _sawThreadLocalSpec,
             TargetName = _symbols.Escape(d.Name),
         });
@@ -174,7 +181,11 @@ internal sealed partial class IrBuilder
         }
         if (here is not null)
         {
-            if (d.Init is null) { return; }
+            if (d.Init is null)
+            {
+                here.Global.Sym.Type = here.Global.Sym.Type.CompositeWith(d.Type);
+                return;
+            }
             if (!here.Tentative)
             {
                 Diagnostics.Add(new Diagnostic(Severity.Error, $"redefinition of '{name}'", pos, _file));
@@ -192,13 +203,19 @@ internal sealed partial class IrBuilder
         }
         else
         {
+            if (d.Init is null && _symbols.AtFile(name) is { Kind: SymKind.Var } known) { type = type.CompositeWith(known.Type); }
             sym = _symbols.Declare(new Symbol
             {
                 Name = name, Kind = SymKind.Var, Storage = Storage.Static, IsGlobal = true, IsTuLocal = isStatic, Type = type,
                 IsThreadLocal = _sawThreadLocalSpec, IsConstexpr = _sawConstexprSpec,
             });
         }
-        var global = type.Unqualified is CType.Array array ? StaticArray(sym, d, array, inFunction: false) : StaticObject(sym, d, typeItem);
+        var global = type.Unqualified switch
+        {
+            CType.Array { Count: null } when d is { Init: null, VlaDims: null } => OpenArray(sym, d),
+            CType.Array array => StaticArray(sym, d, array, inFunction: false),
+            _ => StaticObject(sym, d, typeItem),
+        };
         Globals.Add(global);
         var definition = new ObjectDefinition(global, Tentative: d.Init is null, print, _file, pos);
         _unitObjects[name] = definition;

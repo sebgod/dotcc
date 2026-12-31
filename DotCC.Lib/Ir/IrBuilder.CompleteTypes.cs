@@ -1,12 +1,14 @@
 #nullable enable
 
+using System.Collections.Generic;
 using Item = global::LALR.CC.LexicalGrammar.Item;
 
 namespace DotCC.Ir;
 
 /// <summary>
-/// A struct or union that has been declared and not defined is an incomplete type (C11 6.2.5p22). A program can point to it and
-/// pass the pointer on. What needs its size or its members is an error, reported here in gcc's words.
+/// A struct or union that has been declared and not defined is an incomplete type (C11 6.2.5p22), and so is an array of unknown
+/// size. A program can point to it and pass the pointer on. What needs its size or its members is an error, reported here in gcc's
+/// words.
 /// </summary>
 internal sealed partial class IrBuilder
 {
@@ -73,10 +75,43 @@ internal sealed partial class IrBuilder
         return place;
     }
 
+    /// <summary>The arrays that this unit defines at file scope with <c>int a[];</c>, which says no size, and where. Each keeps its
+    /// place among the globals.</summary>
+    private readonly List<(GlobalVar Place, Declarator Declared, SrcPos Pos)> _openArrays = [];
+
+    /// <summary>An array without a size at file scope. A later declaration in the file may say it, by itself or with its
+    /// initializer (C11 6.9.2p2). ISO C has none with internal linkage (6.9.2p3), which gcc takes all the same.</summary>
+    private GlobalVar OpenArray(Symbol sym, Declarator d)
+    {
+        if (sym.IsTuLocal) { _gate?.Report($"array size missing in '{d.Name}'", d.At.Position.Line); }
+        var place = new GlobalVar(sym, null);
+        _openArrays.Add((place, d, SrcPos.From(d.At)));
+        return place;
+    }
+
+    /// <summary>Give the unit's open arrays their storage. One that no declaration has said the size of has one element (C11
+    /// 6.9.2p5); gcc's warning.</summary>
+    private void CompleteArrays()
+    {
+        foreach (var (place, d, pos) in _openArrays)
+        {
+            var at = Globals.FindIndex(g => ReferenceEquals(g, place));
+            if (at < 0 || place.Sym.Type is not CType.Array array) { continue; }   // defined with an initializer after all
+            if (array.Count is null)
+            {
+                Diagnostics.Add(new Diagnostic(Severity.Warning, $"array '{d.Name}' assumed to have one element", pos, _file));
+                array = array with { Count = 1 };
+            }
+            Globals[at] = StaticArray(place.Sym, d, array, inFunction: false);
+        }
+        _openArrays.Clear();
+    }
+
     /// <summary>An object at file scope may get its complete type after its declaration, but in the same file (C11 6.9.2p3,
     /// 6.9.2p5).</summary>
     private void CheckFileScopeObjects()
     {
+        CompleteArrays();
         foreach (var (name, definition) in _unitObjects)
         {
             if (definition.File == _file) { CheckObjectType(name, definition.Global.Sym.Type, definition.Pos); }

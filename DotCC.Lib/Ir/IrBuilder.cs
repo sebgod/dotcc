@@ -1310,13 +1310,12 @@ internal sealed partial class IrBuilder
         }
         Walk(g.Arg4);
 
-        // §6.5.1.1p2: no two associations may specify compatible types. With
-        // structural compatibility that's plain CType equality.
+        // §6.5.1.1p2: no two associations may specify compatible types.
         for (var i = 0; i < typed.Count; i++)
         {
             for (var j = i + 1; j < typed.Count; j++)
             {
-                if (typed[i].Type.Equals(typed[j].Type))
+                if (typed[i].Type.IsCompatibleWith(typed[j].Type))
                 {
                     // gcc-verbatim (it names no type here either).
                     Diagnostics.Add(new Diagnostic(Severity.Error,
@@ -1326,9 +1325,16 @@ internal sealed partial class IrBuilder
             }
         }
 
-        foreach (var (t, expr, _) in typed)
+        var chosen = typed.FindAll(a => ctrl.IsCompatibleWith(a.Type));
+        if (chosen.Count > 0)
         {
-            if (ctrl.Equals(t)) { return expr; }
+            // The address of an array of unknown size is compatible with `int (*)[3]` and with `int (*)[4]`.
+            if (chosen.Count > 1 && !chosen.Exists(a => a.Type.Equals(ctrl)))
+            {
+                Diagnostics.Add(new Diagnostic(Severity.Error,
+                    "'_Generic' selector matches multiple associations", SrcPos.From(it), _file));
+            }
+            return chosen[0].Expr;
         }
         // Enum fallback: `_Generic(color, int: …)` — the enum's backing integer.
         if (ctrl is CType.Enum en)
@@ -2215,7 +2221,7 @@ internal sealed partial class IrBuilder
         static bool IsPtrish(CType t) => t.Unqualified is CType.Pointer or CType.Array or CType.Func;
         if (then.Type.IsArithmetic && els.Type.IsArithmetic) { (then, els) = (Module.Promoted(then), Module.Promoted(els)); }
         var ty = then.Type.IsArithmetic && els.Type.IsArithmetic ? CType.UsualArithmetic(then.Type, els.Type)
-               : IsPtrish(then.Type) ? Decayed(then.Type)
+               : IsPtrish(then.Type) ? Decayed(then.Type).CompositeWith(Decayed(els.Type))   // C11 6.5.15p6
                : IsPtrish(els.Type) ? Decayed(els.Type)
                : then.Type;
         // A null pointer constant arm opposite a pointer is that pointer type's null (C11

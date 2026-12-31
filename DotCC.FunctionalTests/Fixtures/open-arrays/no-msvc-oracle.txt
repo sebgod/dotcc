@@ -1,0 +1,1 @@
+MSVC takes neither `int (*row(int))[]` and `int (*row(int))[4]` for declarations of one function (C11 6.2.7p2) nor the composite type of two arms (6.5.15p6).
