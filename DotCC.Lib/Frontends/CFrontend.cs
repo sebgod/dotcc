@@ -128,7 +128,7 @@ internal sealed class CFrontend : IFrontend
         // retired bottom-up string emitter is gone — its shared identifier /
         // string-literal / export helpers live on in EmitHelpers, and the last
         // cross-cutting concern it owned (malloc→stack promotion) now runs as an
-        // IR pass (IrBuilder.MallocPromote).
+        // IR pass (MallocPromotion).
         //
         // -pedantic dialect gating: collect features that postdate -std= during
         // parse (preprocessor-era) and IR build (emit-pass), then flush as warnings

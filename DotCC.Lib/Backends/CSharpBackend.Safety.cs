@@ -114,7 +114,7 @@ internal sealed partial class CSharpBackend
         // `printf("…", x, "s")`: the literal format and any literal string argument go over as spans
         // (Libc.printf(ReadOnlySpan<byte>), PrintfBuilder.Arg(ReadOnlySpan<byte>)); the other arguments are safe when
         // their values are.
-        Call { Callee: "printf" } pc when LiteralFormat(pc) is not null
+        Call { Callee: "printf" } pc when CallsLibrary(pc) && LiteralFormat(pc) is not null
             => pc.Args.Skip(1).All(arg => LiteralString(arg) is not null || IsSafeExpr(arg)),
         // A function the program only declares (`int add(int, int);`, no body anywhere in it) may be bound at link time to
         // a native import, a `delegate* unmanaged` field of DotCcImports (`-l`), whose call needs an unsafe context.

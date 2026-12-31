@@ -4863,11 +4863,15 @@ internal sealed partial class CSharpBackend
         return _programTypes.Contains(name);
     }
 
+    /// <summary>Whether <paramref name="c"/> calls the library's function of that name, and not the program's
+    /// (<see cref="IrModule.CallsLibrary"/>).</summary>
+    private bool CallsLibrary(Call c) => _module?.CallsLibrary(c) ?? true;
+
     /// <summary>A call's text, before any cast of its result.</summary>
     private string RuntimeCallText(Call c)
     {
-        if (LowerAtomicCall(c) is { } atomic) { return atomic; }
-        if (LowerVaCall(c) is { } va) { return va; }
+        var library = CallsLibrary(c);
+        if (library && (LowerAtomicCall(c) ?? LowerVaCall(c)) is { } macro) { return macro; }
         if (c.ElementArg is { } element) { return AllocHelperText(c, element); }
         // Coerce each argument to its parameter type (C's implicit conversion at
         // a call C# requires explicit) when the callee's signature is known; the
@@ -4878,8 +4882,9 @@ internal sealed partial class CSharpBackend
         {
             // malloc's size arg: a bare `sizeof(T)` is already a C# int, so emit it
             // directly — `malloc(sizeof(T))` — not the size_t-wrapped form
-            // `malloc((int)((ulong)(sizeof(T))))` the generic int-param coercion gives.
-            if (c.Callee == "malloc" && c.Args[i] is SizeOfExpr so)
+            // `malloc((int)((ulong)(sizeof(T))))` the generic int-param coercion gives. In an
+            // object it may turn out to be another object's function, with its own parameter type.
+            if (library && c.Callee == "malloc" && c.Args[i] is SizeOfExpr so && _module is not { IsObject: true })
             {
                 a.Add(SizeofText(so.Of));
                 continue;
@@ -4895,35 +4900,21 @@ internal sealed partial class CSharpBackend
                 : c.Args[i].Type.Unqualified is CType.Func ? CoercedArg(c.Args[i], new CType.Pointer(CType.Void))
                 : Sub(DecayEnum(c.Args[i]), PAssign));
         }
-        if (IsPrintfFamily(c.Callee) || IsScanfFamily(c.Callee))
+        if (library && PrintfFormat.Parameters(c.Callee) is { } fixedCount)
         {
             // Format-family fluent lowering — matches the runtime contract:
             // printf(fmt).Arg(x).Arg(y).Done()  /  fprintf(stream, fmt)…  /
             // sscanf(src, fmt).Read(p).Read(q).Done()  etc.
-            var (fixedCount, head) = c.Callee switch
-            {
-                // A string-literal format goes over as its `"…\0"u8` span (Libc.printf(ReadOnlySpan<byte>)): no
-                // pointer, so the call needs no unsafe context (NeedsUnsafe).
-                "printf" when LiteralFormat(c) is { } lit => (1, $"printf({DotCC.EmitHelpers.EncodeStringSpan(lit.Segments, out _)})"),
-                "printf" => (1, $"printf({Arg(a, 0)})"),
-                "fprintf" => (2, $"{(c.CalleeSym is { } print ? OwnName(print) : c.Callee)}({Arg(a, 0)}, {Arg(a, 1)})"),
-                "sprintf" => (2, $"sprintf({Arg(a, 0)}, {Arg(a, 1)})"),
-                "snprintf" => (3, $"snprintf({Arg(a, 0)}, {Arg(a, 1)}, {Arg(a, 2)})"),
-                "scanf" => (1, $"scanf({Arg(a, 0)})"),
-                "fscanf" => (2, $"fscanf({Arg(a, 0)}, {Arg(a, 1)})"),
-                "sscanf" => (2, $"sscanf({Arg(a, 0)}, {Arg(a, 1)})"),
-                // Wide formatted I/O — the same fluent lowering into the same
-                // PrintfBuilder/ScanfReader, which read a wide format as it
-                // stands (a wide %s/%c arg is a char*).
-                "wprintf" => (1, $"wprintf({Arg(a, 0)})"),
-                "fwprintf" => (2, $"fwprintf({Arg(a, 0)}, {Arg(a, 1)})"),
-                "swprintf" => (3, $"swprintf({Arg(a, 0)}, {Arg(a, 1)}, {Arg(a, 2)})"),
-                "wscanf" => (1, $"wscanf({Arg(a, 0)})"),
-                "fwscanf" => (2, $"fwscanf({Arg(a, 0)}, {Arg(a, 1)})"),
-                "swscanf" => (2, $"swscanf({Arg(a, 0)}, {Arg(a, 1)})"),
-                _ => (a.Count, $"{c.Callee}({string.Join(", ", a)})"),
-            };
-            var chain = IsScanfFamily(c.Callee) ? ".Read(" : ".Arg(";
+            // The library's function is spelled as the symbol says: what dotcc itself calls names its class.
+            var name = c.CalleeSym is { } function ? OwnName(function) : c.Callee;
+            if (c.CalleeSym is not { IsCompilersOwn: true }) { _module?.LibraryCallsInPlace.Add(c.Callee); }
+            // A string-literal format goes over as its `"…\0"u8` span (Libc.printf(ReadOnlySpan<byte>)): no
+            // pointer, so the call needs no unsafe context (NeedsUnsafe). The wide functions feed the same
+            // PrintfBuilder/ScanfReader, which read a wide format as it stands (a wide %s/%c arg is a char*).
+            var head = c.Callee == "printf" && LiteralFormat(c) is { } lit
+                ? $"{name}({DotCC.EmitHelpers.EncodeStringSpan(lit.Segments, out _)})"
+                : $"{name}({string.Join(", ", a.Take(fixedCount))})";
+            var chain = c.Callee.EndsWith("scanf", StringComparison.Ordinal) ? ".Read(" : ".Arg(";
             var sb = new StringBuilder(head);
             for (var i = fixedCount; i < a.Count; i++)
             {
@@ -4939,8 +4930,8 @@ internal sealed partial class CSharpBackend
         }
         // Emit the resolved symbol's TargetName when known — identical to
         // Id(Callee) for every normal function (the C# legalizer's Escape IS
-        // EmitHelpers.Id), differing only for a static renamed out of the way of a
-        // same-named external (BuildFuncDef). Falls back to the escaped raw name
+        // EmitHelpers.Id), differing only for a static renamed out of the way of another
+        // unit's (IrModule.LinkNames). Falls back to the escaped raw name
         // for libc builtins / unresolved callees. A fn-ptr variable callee spells
         // like any other reference to it (a static local's mangled field, a
         // type-shadowed global's DotCcGlobals qualification). One stored as an nint slot
@@ -5240,19 +5231,6 @@ internal sealed partial class CSharpBackend
         while (e is Paren p) { e = p.Inner; }
         return e as LitStr;
     }
-
-    private static bool IsPrintfFamily(string callee) =>
-        callee is "printf" or "fprintf" or "sprintf" or "snprintf"
-               or "wprintf" or "fwprintf" or "swprintf";
-
-    /// <summary>The scanf side of the same lowering — fluent
-    /// <c>.Read(ptr)</c> chain into <c>ScanfReader</c> — narrow plus the wide
-    /// <c>w*scanf</c> family.</summary>
-    private static bool IsScanfFamily(string callee) =>
-        callee is "scanf" or "fscanf" or "sscanf"
-               or "wscanf" or "fwscanf" or "swscanf";
-
-    private static string Arg(List<string> a, int i) => i < a.Count ? a[i] : "";
 
     /// <summary>The C precedence of a binary operator (see the P* constants).</summary>
     private static int Prec(BinOp op) => op switch

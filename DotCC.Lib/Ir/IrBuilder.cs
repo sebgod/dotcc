@@ -106,6 +106,7 @@ internal sealed partial class IrBuilder
     {
         LinkExternSymbols();
         Module.BlockNames = _symbols.BlockNames;
+        Module.CFunctionCount = Functions.Count;
         Module.ProtoOnlyReferenced = ProtoOnlyReferenced;
         Module.ExternDataReferenced = ExternDataReferenced;
         Module.ExternDataFromSystemHeader = _systemExternData;
@@ -681,13 +682,10 @@ internal sealed partial class IrBuilder
             }));
         }
         var built = Owned(funcSym, () => BuildBlock(block));
-        // Reject a setjmp in an unmodeled position BEFORE malloc-promote — it may re-clone
-        // a stray call's containing expression and orphan the tracked reference.
         RejectStraySetjmp();
-        var body = PromoteMallocs(built);
         _symbols.ExitScope();
 
-        Functions.Add(new FuncDef(funcSym, paramSyms, body, sig.Variadic));
+        Functions.Add(new FuncDef(funcSym, paramSyms, built, sig.Variadic));
         return funcSym;
     }
 
@@ -2151,11 +2149,10 @@ internal sealed partial class IrBuilder
         return null;
     }
 
-    /// <summary>True when the name <c>setjmp</c> is shadowed by a local variable/parameter in
-    /// the current scope — then a <c>setjmp(...)</c> call is an ordinary indirect call through
-    /// that variable (e.g. a function pointer named <c>setjmp</c>, chibi/Lua-style), NOT the libc
-    /// <c>setjmp</c>, so none of the setjmp recognition/rejection applies to it.</summary>
-    private bool SetjmpShadowed() => _symbols.Resolve("setjmp") is { Kind: SymKind.Var or SymKind.Param };
+    /// <summary>True when <c>setjmp</c> is not <c>&lt;setjmp.h&gt;</c>'s in the current scope but the program's own: a variable
+    /// (a function pointer named <c>setjmp</c>, chibi/Lua-style) or a function. A <c>setjmp(...)</c> call is an ordinary one
+    /// then, and none of the setjmp recognition/rejection applies to it.</summary>
+    private bool SetjmpShadowed() => _symbols.Resolve("setjmp") is { } own && own is not { Kind: SymKind.Func, FromSystemHeader: true };
 
     /// <summary>True when <paramref name="e"/> is a direct call to the libc <c>setjmp</c>
     /// (parens peeled, and not shadowed by a local of that name); yields the env-token argument
@@ -2841,7 +2838,7 @@ internal sealed partial class IrBuilder
     private bool IsDlsymCall(Item it) => it.Content switch
     {
         C.Paren p => IsDlsymCall(p.Arg1),
-        C.Call call => TryCalleeName(call.Arg0, out var n) && n == "dlsym",
+        C.Call call => TryCalleeName(call.Arg0, out var n) && n == "dlsym" && DlfcnInScope,
         _ => false,
     };
 
@@ -2849,7 +2846,7 @@ internal sealed partial class IrBuilder
     /// <c>dlsym</c> prototype being registered (the synthetic header declares it).
     /// Gates the void*→fn-ptr "cannot verify native" warning so the legitimate
     /// managed void*-context fn-ptr idiom in non-dlfcn code stays silent.</summary>
-    private bool DlfcnInScope => _symbols.Resolve("dlsym") is { Kind: SymKind.Func };
+    private bool DlfcnInScope => _symbols.Resolve("dlsym") is { Kind: SymKind.Func, FromSystemHeader: true };
 
     /// <summary>The value-context comma operator (<c>Expr → Expr ',' E</c>,
     /// left-associative). Flatten nested commas into a single ordered operand
@@ -3108,7 +3105,7 @@ internal sealed partial class IrBuilder
     }
 
     /// <summary>Peel redundant <see cref="Paren"/> wrappers to reach the inner expr.</summary>
-    private static CExpr Unparen(CExpr e) => e is Paren p ? Unparen(p.Inner) : e;
+    internal static CExpr Unparen(CExpr e) => e is Paren p ? Unparen(p.Inner) : e;
 
     private CExpr BuildVar(C.Var v)
     {

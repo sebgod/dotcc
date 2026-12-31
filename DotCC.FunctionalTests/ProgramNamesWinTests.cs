@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using DotCC;
 using Microsoft.CodeAnalysis;
@@ -98,6 +99,34 @@ public sealed class ProgramNamesWinTests
             });
         }
         Run(Emit(".zig", $"{declarations}pub fn main() u8 {{\n    var good: u32 = 0;\n{checks}    return if (good == {names.Count}) 42 else 1;\n}}\n"));
+    }
+
+    /// <summary>What the compiler calls by name of the library's without a method behind it: C11's generic functions, the macros of
+    /// <c>&lt;stdarg.h&gt;</c>, <c>setjmp</c>.</summary>
+    private static readonly string[] Macros =
+    [
+        "atomic_load", "atomic_store", "atomic_init", "atomic_exchange", "atomic_fetch_add", "atomic_fetch_sub", "atomic_fetch_or",
+        "atomic_fetch_and", "atomic_fetch_xor", "atomic_compare_exchange_strong", "atomic_compare_exchange_weak",
+        "atomic_flag_test_and_set", "atomic_flag_clear", "atomic_thread_fence", "atomic_signal_fence", "atomic_is_lock_free",
+        "atomic_load_explicit", "va_start", "va_end", "va_copy", "setjmp",
+    ];
+
+    /// <summary>A program without a header has its own function of every name that the library has one of, some 700, and each call
+    /// is of that one (GH #656). External ones and <c>static</c> ones in turn.</summary>
+    [Fact]
+    public void A_c_program_may_define_every_function_of_the_library_itself()
+    {
+        var names = typeof(DotCC.Libc.Libc).GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Select(m => m.Name)
+            .Where(name => !name.Contains('<')).Concat(Macros).Distinct().Order(StringComparer.Ordinal).ToList();
+        names.Count.ShouldBeGreaterThan(700);
+        var (functions, calls) = (new StringBuilder(), new StringBuilder());
+        for (var i = 0; i < names.Count; i++)
+        {
+            functions.Append($"{(i % 2 == 0 ? "static " : "")}int {names[i]}(int x) {{ return x + {i}; }}\n");
+            calls.Append($"good += {names[i]}({i % 7}) == {i % 7 + i};\n");
+        }
+        FixtureRunner.CompileAndRunCapturingStreams(Emit(".c", $"{functions}int main(void) {{ int good = 0;\n{calls}return good == {names.Count} ? 42 : 1; }}\n"), [])
+            .ShouldBe(("", "", 42));
     }
 
     private static void Run(string program) =>

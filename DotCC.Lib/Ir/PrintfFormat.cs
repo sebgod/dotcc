@@ -18,6 +18,16 @@ namespace DotCC.Ir;
 /// </summary>
 internal static class PrintfFormat
 {
+    /// <summary>How many parameters the library's function <paramref name="name"/> has before its <c>...</c>, the format being
+    /// the last of them, or null for one that is not of the <c>printf</c> or <c>scanf</c> family.</summary>
+    internal static int? Parameters(string name) => name switch
+    {
+        "printf" or "scanf" or "wprintf" or "wscanf" => 1,
+        "fprintf" or "fscanf" or "sprintf" or "sscanf" or "fwprintf" or "fwscanf" or "swscanf" => 2,
+        "snprintf" or "swprintf" => 3,
+        _ => null,
+    };
+
     /// <summary>A parsed conversion spec — <c>%[flags][width][.precision][length]conv</c>.
     /// <see cref="Width"/>/<see cref="Precision"/> are -1 when unspecified;
     /// <see cref="Length"/> is <c>'\0'</c> when no length modifier was present, <c>'H'</c> for <c>hh</c>.

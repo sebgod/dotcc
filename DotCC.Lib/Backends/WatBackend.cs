@@ -94,6 +94,7 @@ internal sealed partial class WatBackend
     private readonly List<string> _breakTargets = new();
     private readonly List<string> _contTargets = new();
     private int _labelSeq;
+    /// <summary>The functions the module defines, by their emitted names (<see cref="TargetOf"/>).</summary>
     private readonly HashSet<string> _defined = new(StringComparer.Ordinal);
     private CType _currentRet = CType.Int;
 
@@ -146,7 +147,7 @@ internal sealed partial class WatBackend
         {
             foreach (var s in fn.Body.Stmts)
             {
-                StmtTree.ForEachExpr(s, e => found |= e is Call c && ThreadPrimitives.Contains(c.Callee) && !_defined.Contains(c.Callee));
+                StmtTree.ForEachExpr(s, e => found |= e is Call c && ThreadPrimitives.Contains(c.Callee) && !_defined.Contains(TargetOf(c)));
             }
         }
         return found;
@@ -485,7 +486,8 @@ internal sealed partial class WatBackend
         var ret = (main.Sym.Type as CType.Func)?.Return ?? CType.Int;
         if (ret.Unqualified is CType.VoidType) { sb.Append("    i32.const 0\n"); }
         else if (_wat.RenderType(ret) == "i64") { sb.Append("    i32.wrap_i64\n"); }
-        if (Unit.Functions.FirstOrDefault(f => f.Sym.Name == "exit") is { } exit)
+        // Not a function that the program calls `exit`.
+        if (Unit.LibraryFunctions.Contains("exit") && Unit.Functions.FirstOrDefault(f => f.Sym is { Name: "exit", IsTuLocal: false }) is { } exit)
         {
             sb.Append($"    call ${exit.Sym.TargetName}\n");
         }
@@ -643,7 +645,7 @@ internal sealed partial class WatBackend
         // A static function nothing reaches is left out (IrModule.UnreachedTuLocals).
         var unreached = unit.UnreachedTuLocals();
         var functions = unit.Functions.Where(fn => !unreached.Contains(fn.Sym)).ToList();
-        foreach (var fn in functions) { _defined.Add(fn.Sym.Name); }
+        foreach (var fn in functions) { _defined.Add(fn.Sym.TargetName); }
         _threaded = UsesThreads(unit);
         PlaceGlobals(unit);
 
@@ -656,12 +658,12 @@ internal sealed partial class WatBackend
             var start = _sb.Length;
             EmitFunc(fn);
             bodies.Add((fn.Sym.TargetName, _sb.ToString(start, _sb.Length - start), TakeNeeds()));
-            if (fn.Sym.Name == "main") { hasMain = true; }
+            if (fn.Sym is { Name: "main", IsTuLocal: false }) { hasMain = true; }
         }
         // A program is a WASI command: the host runs it through _start. One unit on its own
         // (--emit=obj) is not a program, and exports its main as it is.
         var hasStart = hasMain && !_unitMode;
-        if (hasStart) { bodies.Add(("_start", StartFunc(unit.Functions.First(f => f.Sym.Name == "main")), TakeNeeds())); }
+        if (hasStart) { bodies.Add(("_start", StartFunc(unit.Functions.First(f => f.Sym is { Name: "main", IsTuLocal: false })), TakeNeeds())); }
         var inits = GlobalInits(unit);
         AddNeeds(moduleNeeds);
         var reached = hasMain ? Reachable(bodies, inits, moduleNeeds) : default;
@@ -1077,7 +1079,7 @@ internal sealed partial class WatBackend
             RestoreSp();
             return;
         }
-        if (fn.Sym.Name == "main")
+        if (fn.Sym is { Name: "main", IsTuLocal: false })
         {
             RestoreSp();
             Line($"{_wat.RenderType(ret)}.const 0");
@@ -2583,7 +2585,7 @@ internal sealed partial class WatBackend
     private int TableIndex(Symbol fn)
     {
         var name = fn.TargetName;
-        if (!_defined.Contains(fn.Name))
+        if (!_defined.Contains(name))
         {
             if (!_unitMode)
             {
@@ -3417,10 +3419,12 @@ internal sealed partial class WatBackend
         }
         // The printf family with a string-literal format the expansion lays out is expanded
         // inline; the libc's (compiled from C, formatting at run time) serves the rest, a format
-        // that is not a literal or a stream that is not a standard one. A program's own printf
-        // wins and routes through the generic path below.
-        if (c.Callee is "printf" or "fprintf" or "sprintf" or "snprintf" && !UserDefines(c)
-            && (ExpandsInline(c) || !_defined.Contains(c.Callee)))
+        // that is not a literal or a stream that is not a standard one. A program's own printf,
+        // as any function of its own that is named like one the backend lowers its own way,
+        // routes through the generic path below.
+        var library = Unit.CallsLibrary(c);
+        var target = TargetOf(c);
+        if (library && c.Callee is "printf" or "fprintf" or "sprintf" or "snprintf" && (ExpandsInline(c) || !_defined.Contains(target)))
         {
             switch (c.Callee)
             {
@@ -3430,16 +3434,14 @@ internal sealed partial class WatBackend
             }
             return;
         }
-        if (!UserDefines(c.Callee) && EmitAtomic(c)) { return; }
-        if (!UserDefines(c.Callee) && EmitThreadIntrinsic(c)) { return; }
-        if (!UserDefines(c.Callee) && EmitFormatIntrinsic(c)) { return; }
-        if (c.Callee is "va_start" or "va_end" or "va_copy" && !UserDefines(c.Callee)) { EmitVaMacro(c); return; }
-        if (c.Callee == "longjmp" && !UserDefines("longjmp") && c.Args.Count == 2) { EmitLongjmp(c); return; }
+        if (library && EmitAtomic(c)) { return; }
+        if (library && EmitThreadIntrinsic(c)) { return; }
+        if (library && EmitFormatIntrinsic(c)) { return; }
+        if (library && c.Callee is "va_start" or "va_end" or "va_copy") { EmitVaMacro(c); return; }
+        if (library && c.Callee == "longjmp" && c.Args.Count == 2) { EmitLongjmp(c); return; }
 
-        // The heap allocators lower to calls into the hand-written bump allocator;
-        // free is a no-op drop. A user-defined one wins and routes through below.
         // The libc's malloc (compiled from C) moves the heap's break through this.
-        if (c.Callee == "__builtin_dotcc_sbrk" && !UserDefines(c.Callee) && c.Args.Count == 1)
+        if (library && c.Callee == "__builtin_dotcc_sbrk" && c.Args.Count == 1)
         {
             NeedRuntime("__sbrk");
             EmitExpr(c.Args[0]);
@@ -3451,11 +3453,11 @@ internal sealed partial class WatBackend
 
         // What a wasm instruction does is not a library call: the bulk-memory copies and
         // fill, and the program's end (WASI proc_exit; abort traps).
-        if (c.Callee is "memcpy" or "memmove" && !UserDefines(c)) { EmitBulkMemory(c, "memory.copy"); return; }
-        if (c.Callee == "memset" && !UserDefines("memset")) { EmitBulkMemory(c, "memory.fill"); return; }
+        if (library && c.Callee is "memcpy" or "memmove") { EmitBulkMemory(c, "memory.copy"); return; }
+        if (library && c.Callee == "memset") { EmitBulkMemory(c, "memory.fill"); return; }
         // The libc's exit (WatLibc/exit.c), when the program has it, runs the atexit functions
         // and flushes the streams first, then ends in _Exit.
-        if (c.Callee is "exit" or "_Exit" && !_defined.Contains(c.Callee))
+        if (library && c.Callee is "exit" or "_Exit" && !_defined.Contains(target))
         {
             _usesProcExit = true;
             EmitExpr(c.Args[0]);
@@ -3464,10 +3466,10 @@ internal sealed partial class WatBackend
             Line("unreachable");
             return;
         }
-        if (c.Callee == "abort" && !UserDefines("abort")) { Line("unreachable"); return; }
+        if (library && c.Callee == "abort") { Line("unreachable"); return; }
         // <assert.h>'s assert(e) is __dotcc_assert(e): e is tested by its own type (a pointer
         // or a double as well as an int) and a false one traps; unreachable() traps.
-        if (c.Callee == "__dotcc_assert" && !UserDefines(c.Callee) && c.Args.Count == 1)
+        if (library && c.Callee == "__dotcc_assert" && c.Args.Count == 1)
         {
             EmitBool(c.Args[0]);
             Line("i32.eqz");
@@ -3476,9 +3478,9 @@ internal sealed partial class WatBackend
             Line("end");
             return;
         }
-        if (c.Callee is "__dotcc_unreachable" or "__builtin_unreachable" && !UserDefines(c.Callee)) { Line("unreachable"); return; }
+        if (library && c.Callee is "__dotcc_unreachable" or "__builtin_unreachable") { Line("unreachable"); return; }
         // <math.h> functions that are one wasm instruction.
-        if (MathInstr(c.Callee) is { } math && !UserDefines(c.Callee) && c.Args.Count == math.Arity)
+        if (library && MathInstr(c.Callee) is { } math && c.Args.Count == math.Arity)
         {
             var operand = math.Instr.StartsWith("f32", StringComparison.Ordinal) ? CType.Float : CType.Double;
             foreach (var arg in c.Args)
@@ -3491,11 +3493,11 @@ internal sealed partial class WatBackend
             return;
         }
 
-        if (!_defined.Contains(c.Callee))
+        if (!_defined.Contains(target))
         {
             // A handful of libc names are backed by the hand-written wat I/O runtime
             // (emitted on demand from RuntimeFuncDefs); the rest still fail loud.
-            if (RuntimeFns.Contains(c.Callee)) { NeedRuntime(c.Callee); }
+            if (library && RuntimeFns.Contains(c.Callee)) { NeedRuntime(c.Callee); }
             else if (c.Callee.StartsWith(WasiPrefix, StringComparison.Ordinal) && c.ParamTypes is { } wasiParams)
             {
                 var result = c.Type.Unqualified is CType.VoidType ? "" : $" (result {ValType(c.Type)})";
@@ -3503,7 +3505,7 @@ internal sealed partial class WatBackend
             }
             else if (_unitMode)
             {
-                ImportUnitFunction(c.CalleeSym is { Kind: SymKind.Func } us ? us.TargetName : c.Callee, c.Callee, CalleeFunc(c), c);
+                ImportUnitFunction(target, c.Callee, CalleeFunc(c), c);
             }
             else
             {
@@ -3514,11 +3516,12 @@ internal sealed partial class WatBackend
             }
         }
         EmitCallArgs(c, c.Args, c.ParamTypes);
-        // A user function is called by the name its definition is emitted under: a static
-        // renamed out of the way of a same-named external one (BuildFuncDef) differs from
-        // the C name.
-        Line($"call ${(c.CalleeSym is { Kind: SymKind.Func } fs ? fs.TargetName : c.Callee)}");
+        Line($"call ${target}");
     }
+
+    /// <summary>The emitted name of the function that <paramref name="c"/> calls. A static one's can differ from its C name
+    /// (<see cref="IrModule.LinkNames"/>).</summary>
+    private static string TargetOf(Call c) => c.CalleeSym is { Kind: SymKind.Func } callee ? callee.TargetName : c.Callee;
 
     /// <summary>Expand a <c>printf</c> with a string-literal format at compile time — the
     /// common case. Output goes to fd 1 (the sink's default mode), and the expression is C's
@@ -3575,13 +3578,11 @@ internal sealed partial class WatBackend
         while (stream is Cast cast) { stream = cast.Operand; }
         // Zig's std.debug.print builds a VarRef to a synthesized `stderr` symbol; C's
         // stdout/stderr are declared in <stdio.h>, so they bind to a VarRef too; an
-        // undeclared stream name is rejected by the binder and never reaches here.
-        return stream switch
-        {
-            VarRef { Sym.Name: "stdout" } => 1,
-            VarRef { Sym.Name: "stderr" } => 2,
-            _ => -1,
-        };
+        // undeclared stream name is rejected by the binder and never reaches here. A
+        // parameter or an object of the program's named `stderr` is any stream.
+        return stream is VarRef { Sym: { Storage: Storage.Extern } or { IsCompilersOwn: true } } std
+            ? std.Sym.Name switch { "stdout" => 1, "stderr" => 2, _ => -1 }
+            : -1;
     }
 
     /// <summary>Expand <c>sprintf</c>/<c>snprintf</c> with a string-literal format:
@@ -3718,16 +3719,6 @@ internal sealed partial class WatBackend
         Cast cast => IsPlainOperand(cast.Operand),
         _ => false,
     };
-
-    /// <summary>True when the program itself defines <paramref name="name"/>, which then wins
-    /// over every lowering of its own the backend has for a libc name. A library unit's
-    /// definition (<see cref="IrModule.LibraryFunctions"/>) does not: a call the backend
-    /// lowers its own way never reaches it, and one nothing else reaches is left out.</summary>
-    private bool UserDefines(string name) => _defined.Contains(name) && !Unit.LibraryFunctions.Contains(name);
-
-    /// <summary>True when the program itself defines the function that <paramref name="c"/> calls. What dotcc itself calls
-    /// (<see cref="Symbol.IsCompilersOwn"/>) is the C library's, whatever the program defines.</summary>
-    private bool UserDefines(Call c) => c.CalleeSym is not { IsCompilersOwn: true } && UserDefines(c.Callee);
 
     /// <summary>True when the backend expands the printf-family call <paramref name="c"/> at
     /// compile time: its format is a string literal whose every conversion the expansion lays

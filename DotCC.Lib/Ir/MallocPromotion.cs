@@ -2,13 +2,15 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using static DotCC.Ir.IrBuilder;
 
 namespace DotCC.Ir;
 
-internal sealed partial class IrBuilder
+/// <summary>Demotes a <c>malloc</c> that does not outlive its function to the stack, in the C units' functions. It runs when
+/// every unit is bound: only then is it known whether <c>malloc</c> and <c>free</c> are the library's
+/// (<see cref="IrModule.CallsLibrary"/>), as a program with its own counts on every call.</summary>
+internal sealed class MallocPromotion(IrModule module)
 {
-    // ---- malloc/free → stack peephole --------------------------------------
-    //
     // Two shapes of a non-escaping, freed `malloc` are demoted to the stack:
     //
     //   * STRUCT:  `T* p = (T*)malloc(sizeof(T))` used ONLY via `p->field` and
@@ -54,9 +56,27 @@ internal sealed partial class IrBuilder
         public bool IsFreeable(Symbol sym) => Struct.Contains(sym) || Buffer.Contains(sym);
     }
 
-    /// <summary>Run the malloc→stack peephole over a function body, returning the
+    /// <summary>Run the malloc→stack peephole over every function of a C unit.</summary>
+    internal void Run()
+    {
+        for (var i = 0; i < module.CFunctionCount; i++)
+        {
+            var function = module.Functions[i];
+            var body = Promote(function.Body);
+            if (ReferenceEquals(body, function.Body)) { continue; }
+            module.Functions[i] = function with { Body = body };
+            module.LibraryCallsInPlace.UnionWith(["malloc", "free"]);
+        }
+    }
+
+    /// <summary>The operand of <paramref name="e"/> when it is a call, in parentheses or not, of the library's
+    /// <paramref name="name"/> with one argument.</summary>
+    private CExpr? ArgumentOf(string name, CExpr e) =>
+        Unparen(e) is Call { Args: [var argument] } call && call.Callee == name && module.CallsLibrary(call) ? argument : null;
+
+    /// <summary>Run the peephole over a function body, returning the
     /// rewritten block (or the original when nothing is promotable).</summary>
-    private Block PromoteMallocs(Block body)
+    private Block Promote(Block body)
     {
         var structCands = new Dictionary<Symbol, CType>();   // sym → pointee struct type
         CollectMallocDecls(body, structCands);
@@ -93,15 +113,13 @@ internal sealed partial class IrBuilder
 
     /// <summary>Does <paramref name="init"/> match <c>[(T*)] malloc(sizeof(T))</c>
     /// for the declared pointer's struct pointee? Returns the pointee type.</summary>
-    private static bool IsMallocOfStruct(Symbol sym, CExpr? init, out CType pointee)
+    private bool IsMallocOfStruct(Symbol sym, CExpr? init, out CType pointee)
     {
         pointee = CType.Void;
         if (sym.Type.Unqualified is not CType.Pointer { Pointee: var pt } || pt.Unqualified is not CType.Named) { return false; }
         if (init is null) { return false; }
-        var call = Unparen(init);
-        if (call is Cast c) { call = Unparen(c.Operand); }
-        if (call is not Call { Callee: "malloc", Args: { Count: 1 } args }) { return false; }
-        var arg = Unparen(args[0]);
+        if (ArgumentOf("malloc", Unparen(init) is Cast c ? c.Operand : init) is not { } size) { return false; }
+        var arg = Unparen(size);
         if (arg is Cast ac) { arg = Unparen(ac.Operand); }
         if (arg is not SizeOfExpr so || !so.Of.Unqualified.Equals(pt.Unqualified)) { return false; }
         pointee = pt;
@@ -142,7 +160,7 @@ internal sealed partial class IrBuilder
     /// no division, no "is it a clean multiple of sizeof(elem)" question. Wider
     /// elements (`int* = malloc(40)`) and computed sizes (`n * sizeof(T)`) are a
     /// follow-up.</summary>
-    private static bool IsMallocOfByteBuffer(Symbol sym, CExpr? init, out CType elem, out long count)
+    private bool IsMallocOfByteBuffer(Symbol sym, CExpr? init, out CType elem, out long count)
     {
         elem = CType.Char;
         count = 0;
@@ -151,10 +169,8 @@ internal sealed partial class IrBuilder
         // `byte`. `_Bool` is also 1 byte but lowers to CBool, so exclude it by name.
         if (pt.Unqualified is not CType.Prim { Bytes: 1, Integer: true, Name: "char" or "signed char" or "unsigned char" }) { return false; }
         if (init is null) { return false; }
-        var call = Unparen(init);
-        if (call is Cast c) { call = Unparen(c.Operand); }
-        if (call is not Call { Callee: "malloc", Args: { Count: 1 } args }) { return false; }
-        var arg = Unparen(args[0]);
+        if (ArgumentOf("malloc", Unparen(init) is Cast c ? c.Operand : init) is not { } size) { return false; }
+        var arg = Unparen(size);
         if (arg is Cast ac) { arg = Unparen(ac.Operand); }
         if (arg is not LitInt { Value: { } n }) { return false; }
         if (n <= 0 || n > MaxStackPromoteBytes) { return false; }
@@ -241,7 +257,7 @@ internal sealed partial class IrBuilder
         _ => false,   // an unmodeled node: conservatively unsafe
     };
 
-    private static bool UsesAreSafe(CStmt s, Symbol sym, bool buffer = false) => s switch
+    private bool UsesAreSafe(CStmt s, Symbol sym, bool buffer = false) => s switch
     {
         Block b => b.Stmts.All(x => UsesAreSafe(x, sym, buffer)),
         Seq q => q.Stmts.All(x => UsesAreSafe(x, sym, buffer)),
@@ -266,16 +282,15 @@ internal sealed partial class IrBuilder
         _ => false,
     };
 
-    private static bool IsFreeOf(CExpr e, Symbol sym) =>
-        Unparen(e) is Call { Callee: "free", Args: { Count: 1 } a } && Unparen(a[0]) is VarRef v && v.Sym == sym;
+    /// <summary>Whether <paramref name="e"/> is <c>free(sym)</c>.</summary>
+    private bool IsFreeOf(CExpr e, Symbol sym) => FreedSymbol(e) == sym;
 
     /// <summary>The symbol passed to <c>free(p)</c> when <paramref name="e"/> is
     /// exactly that call (else null) — lets the rewrite ask <see cref="PromoteCtx.IsFreeable"/>
     /// directly instead of scanning both promotion sets.</summary>
-    private static Symbol? FreedSymbol(CExpr e) =>
-        Unparen(e) is Call { Callee: "free", Args: { Count: 1 } a } && Unparen(a[0]) is VarRef v ? v.Sym : null;
+    private Symbol? FreedSymbol(CExpr e) => ArgumentOf("free", e) is { } freed && Unparen(freed) is VarRef v ? v.Sym : null;
 
-    private static int CountFrees(CStmt s, Symbol sym)
+    private int CountFrees(CStmt s, Symbol sym)
     {
         var n = 0;
         void E(CExpr? e) { if (e is not null && IsFreeOf(e, sym)) { n++; } }
@@ -350,7 +365,7 @@ internal sealed partial class IrBuilder
 
     /// <summary>Is <paramref name="s"/> the <c>free(p);</c> of a promoted pointer, which has
     /// nothing left to free?</summary>
-    private static bool IsPromotedFree(CStmt s, PromoteCtx ctx) =>
+    private bool IsPromotedFree(CStmt s, PromoteCtx ctx) =>
         s is ExprStmt es && FreedSymbol(es.Expr) is { } freed && ctx.IsFreeable(freed);
 
     /// <summary>Rewrite a list of statements, without the <see cref="IsPromotedFree"/>
