@@ -2213,17 +2213,11 @@ internal sealed partial class IrBuilder
         var cond = BuildExpr(t.Arg0);
         var then = BuildExpr(t.Arg2);
         var els = BuildExpr(t.Arg4);
-        // Result type: arithmetic arms reconcile per the usual conversions; if either
-        // arm is a pointer/array/function the result is THAT (C: `cond ? ptr : NULL`
-        // is the pointer type, not the null constant's int) — else the then-arm's type. An
-        // array arm is a pointer to its element (C11 6.3.2.1p3), so `c ? "text" : 0` has a
-        // null pointer in its other arm and `sizeof` of either is a pointer's.
-        static bool IsPtrish(CType t) => t.Unqualified is CType.Pointer or CType.Array or CType.Func;
+        // Result type: arithmetic arms reconcile per the usual conversions, pointer arms by a
+        // rule of their own, and else it is the then-arm's.
         if (then.Type.IsArithmetic && els.Type.IsArithmetic) { (then, els) = (Module.Promoted(then), Module.Promoted(els)); }
         var ty = then.Type.IsArithmetic && els.Type.IsArithmetic ? CType.UsualArithmetic(then.Type, els.Type)
-               : IsPtrish(then.Type) ? Decayed(then.Type).CompositeWith(Decayed(els.Type))   // C11 6.5.15p6
-               : IsPtrish(els.Type) ? Decayed(els.Type)
-               : then.Type;
+               : PointerOfArms(then, els) ?? then.Type;
         // A null pointer constant arm opposite a pointer is that pointer type's null (C11
         // 6.5.15p6), as for == (Rel): dlmalloc's `m->top == 0 ? 0 : segment_holding(...)`.
         if (IsPointerOperand(ty))
@@ -2232,6 +2226,16 @@ internal sealed partial class IrBuilder
             if (IsNullPointerConstant(els)) { els = new NullPtr { Type = ty }; }
         }
         return new CondExpr(cond, then, els) { Type = ty, UsualConversions = true };
+    }
+
+    /// <summary>The pointer type of a conditional with a pointer in either arm, or null. An array arm is a pointer to its element
+    /// (C11 6.3.2.1p3), and beside a null pointer constant, <c>0</c> or <c>NULL</c>, the other arm has the say (6.5.15p6).</summary>
+    private CType? PointerOfArms(CExpr then, CExpr els)
+    {
+        var (a, b) = (Decayed(then.Type), Decayed(els.Type));
+        static bool IsNull(CExpr e) => Unparen(e) is NullPtr { Type: CType.Pointer { Pointee.Quals: TypeQual.None } };
+        if (!IsPointerOperand(a)) { return IsPointerOperand(b) ? b : null; }
+        return !IsPointerOperand(b) || IsNull(els) ? a : IsNull(then) ? b : CType.OfPointerArms(a, b);
     }
 
     private CExpr BuildIndex(C.Subscript s)
