@@ -567,6 +567,7 @@ internal sealed partial class IrBuilder
                 var length = _symbols.Declare(new Symbol { Name = "__vla_" + d.Name, Kind = SymKind.Var, Type = CType.SizeT, Storage = Storage.Auto });
                 stmts.Add(new DeclStmt(new[] { new LocalDecl(length, count) }) { Pos = count.Pos });
                 count = new VarRef(length) { Type = CType.SizeT, IsLValue = true };
+                EnterVlaScope();
             }
             var vsym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = new CType.Pointer(arr.Element), Storage = storage, VlaCount = count });
             stmts.Add(new ArrayDecl(vsym, arr.Element, count, null));

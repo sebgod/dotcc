@@ -13,7 +13,10 @@ internal sealed partial class IrBuilder
     private CStmt BuildControlStmt(Item it, SrcPos pos)
     {
         _symbols.EnterScope();
+        var around = _around;
+        _around = Inside(it);
         var built = Build();
+        _around = around;
         _symbols.ExitScope();
         return built;
 
