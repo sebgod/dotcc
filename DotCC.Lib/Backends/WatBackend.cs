@@ -246,11 +246,6 @@ internal sealed partial class WatBackend
     /// address it is on the stack and a 64-bit integer as an i64, as WASI's ABI has them.</summary>
     private const string WasiPrefix = "__wasi_";
 
-    /// <summary>True once the program uses <c>setjmp</c> or <c>longjmp</c>, which need the
-    /// <c>$__longjmp</c> exception tag and the <c>$__jmpseq</c> token counter (see
-    /// <see cref="EmitSetjmpGuard"/>).</summary>
-    private bool _usesLongjmp;
-
     /// <summary>True when the program runs threads: it calls one of <see cref="ThreadPrimitives"/>.
     /// Its memory is then a shared memory the host provides and every thread an instance of the
     /// module over it (wasi-threads): the data segments are passive and copied in once, the heap's
@@ -742,13 +737,7 @@ internal sealed partial class WatBackend
         if (_threaded) { m.Append("  (export \"memory\" (memory 0))\n"); }
         else { m.Append(usesIo || _wasiImports.Count > 0 ? $"  (memory (export \"memory\") {pages})\n" : $"  (memory {pages})\n"); }
         foreach (var (sig, name) in _sigTypes) { m.Append($"  (type {name} (func{sig}))\n"); }
-        if (_usesLongjmp)
-        {
-            // longjmp throws the jmp_buf's token and the value; each setjmp arms its jmp_buf
-            // with a token of its own from the counter.
-            m.Append("  (tag $__longjmp (param i64 i32))\n");
-            m.Append("  (global $__jmpseq (mut i64) (i64.const 0))\n");
-        }
+        if (_usesLongjmp) { m.Append(SetjmpDeclarations); }
         if (_tableUsed.Count > 0 || funcs.Contains("call_indirect", StringComparison.Ordinal))
         {
             // The slots before FirstTableSlot stay empty, and so does the slot of a function only
@@ -1136,12 +1125,8 @@ internal sealed partial class WatBackend
             case CaseLabelStmt cl:
                 CollectLocals(cl.Body, acc);
                 break;
-            case SetjmpGuard sj:
-                if (sj.TryBody is { } tb) { CollectLocals(tb, acc); }
-                if (sj.CatchBody is { } cb) { CollectLocals(cb, acc); }
-                break;
-            case SetjmpCapture sc:
-                CollectLocals(sc.Body, acc);
+            case SetjmpRegion r:
+                CollectLocals(r.Body, acc);
                 break;
             default:
                 break;
@@ -1164,11 +1149,8 @@ internal sealed partial class WatBackend
             case Seq q:
                 foreach (var inner in q.Stmts) { EmitStmt(inner); }
                 break;
-            case SetjmpGuard sj:
-                EmitSetjmpGuard(sj);
-                break;
-            case SetjmpCapture sc:
-                EmitSetjmpCapture(sc);
+            case SetjmpRegion r:
+                EmitSetjmpRegion(r);
                 break;
 
             case DeclStmt d:
@@ -1853,122 +1835,6 @@ internal sealed partial class WatBackend
         }
     }
 
-    /// <summary>Arm the <c>jmp_buf</c> <paramref name="env"/> for a <c>setjmp</c>: a fresh token
-    /// from the counter, which a <c>longjmp</c> through it throws and only this setjmp's handler
-    /// matches, so a nested setjmp on another buffer passes it on. Returns the scratch local that
-    /// keeps the token for the handler: <paramref name="env"/> is evaluated once, since it may
-    /// have an effect, or mean another buffer later.</summary>
-    private string EmitArmJmpBuf(CExpr env)
-    {
-        _usesLongjmp = true;
-        var token = AcquireScratch("i64");
-        EmitExpr(env);
-        Line("global.get $__jmpseq");
-        Line("i64.const 1");
-        Line("i64.add");
-        Line($"local.tee {token}");
-        Line("global.set $__jmpseq");
-        Line($"local.get {token}");
-        Line("i64.store");
-        return token;
-    }
-
-    /// <summary>The start of a <c>setjmp</c> handler, inside <c>catch $__longjmp</c> with the
-    /// thrown token and value on the stack: a token that is not <paramref name="token"/>, the
-    /// one this setjmp armed its buffer with, is another setjmp's, so it is thrown on; otherwise
-    /// the value goes to <paramref name="value"/> and the stack pointer comes back to this
-    /// frame's, which the frames the throw unwound never restored.</summary>
-    private void EmitSetjmpCatch(string token, string value, string sp)
-    {
-        Line($"local.set {value}");
-        Line($"local.get {token}");
-        Line("i64.ne");
-        Line("if");
-        Line("  rethrow 1");
-        Line("end");
-        Line($"local.get {sp}");
-        Line("global.set $__sp");
-    }
-
-    /// <summary><c>if (setjmp(env) [== 0]) …</c>, which the IR has as a guard: the direct
-    /// return's path (<see cref="SetjmpGuard.TryBody"/>) in a wasm <c>try</c>, and the path a
-    /// <c>longjmp(env, v)</c> resumes on (<see cref="SetjmpGuard.CatchBody"/>, or nothing) in
-    /// its <c>catch</c>, on wasm's exception handling.</summary>
-    private void EmitSetjmpGuard(SetjmpGuard sj)
-    {
-        var sp = AcquireScratch("addr");
-        var value = AcquireScratch("i32");
-        var token = EmitArmJmpBuf(sj.Env);
-        Line("global.get $__sp");
-        Line($"local.set {sp}");
-        Line("try");
-        _indent++;
-        if (sj.TryBody is { } tb) { EmitStmt(tb); }
-        _indent--;
-        Line("catch $__longjmp");
-        _indent++;
-        EmitSetjmpCatch(token, value, sp);
-        if (sj.CatchBody is { } cb) { EmitStmt(cb); }
-        _indent--;
-        Line("end");
-        ReleaseScratch("i64");
-        ReleaseScratch("i32");
-        ReleaseScratch("addr");
-    }
-
-    /// <summary>A <c>setjmp</c> whose value the program keeps (<c>r = setjmp(env);</c> and what
-    /// follows, or <c>switch (setjmp(env))</c>): its region runs in a <c>try</c> inside a
-    /// <c>loop</c>, and a <c>longjmp(env, v)</c> stores <c>v</c> in the target and runs the
-    /// region again, as C's setjmp returns a second time with the value.</summary>
-    private void EmitSetjmpCapture(SetjmpCapture sc)
-    {
-        var sp = AcquireScratch("addr");
-        var value = new Symbol
-        {
-            Name = $"__sjv{sc.Id}", Kind = SymKind.Var, Type = CType.Int, TargetName = $"__sjv{sc.Id}",
-        };
-        _syntheticLocals.Add(value);
-        var token = EmitArmJmpBuf(sc.Env);
-        Line("global.get $__sp");
-        Line($"local.set {sp}");
-        Line($"loop $__sj{sc.Id}");
-        _indent++;
-        Line("try");
-        _indent++;
-        EmitStmt(sc.Body);
-        _indent--;
-        Line("catch $__longjmp");
-        _indent++;
-        EmitSetjmpCatch(token, "$" + value.TargetName, sp);
-        EmitDiscarded(new Assign(null, sc.Target, new VarRef(value) { Type = CType.Int }) { Type = sc.Target.Type });
-        Line($"br $__sj{sc.Id}");
-        _indent--;
-        Line("end");
-        _indent--;
-        Line("end");
-        ReleaseScratch("i64");
-        ReleaseScratch("addr");
-    }
-
-    /// <summary><c>longjmp(env, value)</c>: throw <c>env</c>'s token with the value, which C
-    /// makes 1 when it is 0 (7.13.2.1p4), so the setjmp it resumes never returns 0 twice.</summary>
-    private void EmitLongjmp(Call c)
-    {
-        _usesLongjmp = true;
-        var value = AcquireScratch("i32");
-        EmitExpr(c.Args[0]);
-        Line("i64.load");
-        EmitExpr(c.Args[1]);
-        EmitConvert(c.Args[1].Type, CType.Int);
-        Line($"local.tee {value}");
-        Line($"local.get {value}");
-        Line("i32.eqz");
-        Line("i32.add");
-        Line("throw $__longjmp");
-        ReleaseScratch("i32");
-        if (c.Type.Unqualified is not CType.VoidType) { Line($"{ValType(c.Type)}.const 0"); }
-    }
-
     /// <summary><c>&lt;stdarg.h&gt;</c>'s <c>va_start(ap, last)</c>, <c>va_end(ap)</c> and
     /// <c>va_copy(dst, src)</c>. A <c>va_list</c> is an 8-byte object holding a cursor, the
     /// address of the next variadic argument's slot: <c>va_start</c> points it at the
@@ -2381,8 +2247,7 @@ internal sealed partial class WatBackend
                 case Switch sw: foreach (var sec in sw.Sections) { foreach (var x in sec.Body) { Walk(x); } } break;
                 case Labeled lab: Walk(lab.Body); break;
                 case CaseLabelStmt cl: Walk(cl.Body); break;
-                case SetjmpGuard sj: Walk(sj.TryBody); Walk(sj.CatchBody); break;
-                case SetjmpCapture sc: Walk(sc.Body); break;
+                case SetjmpRegion r: Walk(r.Body); break;
             }
         }
         Walk(s);
@@ -3440,7 +3305,7 @@ internal sealed partial class WatBackend
         if (library && EmitThreadIntrinsic(c)) { return; }
         if (library && EmitFormatIntrinsic(c)) { return; }
         if (library && c.Callee is "va_start" or "va_end" or "va_copy") { EmitVaMacro(c); return; }
-        if (library && c.Callee == "longjmp" && c.Args.Count == 2) { EmitLongjmp(c); return; }
+        if (library && c.Callee is "longjmp" or "setjmp" or "__setjmp_frame") { EmitSetjmpCall(c); return; }
 
         // The libc's malloc (compiled from C) moves the heap's break through this.
         if (library && c.Callee == "__builtin_dotcc_sbrk" && c.Args.Count == 1)

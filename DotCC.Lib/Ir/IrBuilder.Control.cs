@@ -24,28 +24,28 @@ internal sealed partial class IrBuilder
                 case C.StmtIf s:
                 {
                     var cond = BuildExpr(s.Arg2);
-                    var then = BuildControlled(s.Arg4);
-                    return SetjmpGuardOf(cond, then, null, pos) ?? new If(cond, then, null) { Pos = pos };
+                    var point = TakeSetjmp(ref cond);
+                    return After(point, new If(cond, BuildControlled(s.Arg4), null) { Pos = pos });
                 }
                 case C.StmtIfElse s:
                 {
                     var cond = BuildExpr(s.Arg2);
+                    var point = TakeSetjmp(ref cond);
                     var then = BuildControlled(s.Arg4);
-                    var els = BuildControlled(s.Arg6);
-                    return SetjmpGuardOf(cond, then, els, pos) ?? new If(cond, then, els) { Pos = pos };
+                    return After(point, new If(cond, then, BuildControlled(s.Arg6)) { Pos = pos });
                 }
-                case C.StmtWhile s: return new While(BuildExpr(s.Arg2), BuildControlled(s.Arg4)) { Pos = pos };
-                case C.StmtDoWhile s: return new DoWhile(BuildControlled(s.Arg1), BuildExpr(s.Arg4)) { Pos = pos };
+                case C.StmtWhile s: return BuildWhile(BuildExpr(s.Arg2), BuildControlled(s.Arg4)) with { Pos = pos };
+                case C.StmtDoWhile s: return BuildDoWhile(BuildControlled(s.Arg1), BuildExpr(s.Arg4)) with { Pos = pos };
                 // for ( <decl> ; <cond>? ; <post>? ) <body>: Arg2 is the ScopeEnter epsilon;
                 // Decl=Arg3, cond=Arg5, post=Arg7 (each null when absent), body=Arg9.
                 case C.StmtForDecl s:
                     Gate(1999, "for-loop initializer declaration", s.Arg3);
-                    return new For(BuildForInitDecl(s.Arg3), BuildForCond(s.Arg5), BuildForClause(s.Arg7), BuildControlled(s.Arg9)) { Pos = pos };
+                    return BuildFor(BuildForInitDecl(s.Arg3), BuildForCond(s.Arg5), BuildForClause(s.Arg7), BuildControlled(s.Arg9)) with { Pos = pos };
                 // for ( init? ; cond? ; post? ) body: Arg2, Arg4, Arg6, each null when absent.
                 case C.StmtForExpr s:
                 {
                     var init = BuildForClause(s.Arg2) is { } initExpr ? new ExprStmt(initExpr) : null;
-                    return new For(init, BuildForCond(s.Arg4), BuildForClause(s.Arg6), BuildControlled(s.Arg8)) { Pos = pos };
+                    return BuildFor(init, BuildForCond(s.Arg4), BuildForClause(s.Arg6), BuildControlled(s.Arg8)) with { Pos = pos };
                 }
                 case C.StmtSwitch s: return BuildSwitch(s, pos);
                 default: throw new IrUnsupportedException(TypeName(it.Content));

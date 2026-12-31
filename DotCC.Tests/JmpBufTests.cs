@@ -28,13 +28,13 @@ public sealed class JmpBufTests
         => Emit("""
             struct task { int id; jmp_buf back; };
             int main(void) { return sizeof(struct task) == sizeof(int) * 2 + sizeof(jmp_buf); }
-            """).ShouldContain("public unsafe fixed long back[1];");
+            """).ShouldContain("public unsafe fixed long back[2];");
 
     [Fact]
     public void Several_buffers_are_one_array()
         => Emit("""
             int main(void) { jmp_buf two[2]; if (setjmp(two[1]) == 0) { longjmp(two[1], 1); } else { return 3; } return 0; }
-            """).ShouldContain("long* two = stackalloc long[2];");
+            """).ShouldContain("long* two = stackalloc long[4];");
 
     [Fact]
     public void A_function_that_is_given_a_buffer_arms_its_caller_s()
@@ -46,7 +46,7 @@ public sealed class JmpBufTests
             int main(void) { return guarded(shared, fails); }
             """);
         emitted.ShouldContain("int guarded(long* back, ");
-        emitted.ShouldContain("Libc.__setjmp_arm(back)");
+        emitted.ShouldContain("Libc.setjmp(back, ");
     }
 
     [Fact]

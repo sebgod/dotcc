@@ -148,6 +148,7 @@ goto-into-block-decl
 goto-into-loop
 goto-into-switch
 goto-nested-switch
+goto-setjmp-switch
 goto-switch-handler
 hello
 hex-float-literals
@@ -225,6 +226,7 @@ setjmp-arrays
 setjmp-buffers
 setjmp-capture-if
 setjmp-cleanup
+setjmp-comes-back
 setjmp-nested
 setjmp-no-else
 setjmp-switch-value
