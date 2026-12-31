@@ -30,9 +30,6 @@ internal static class RuntimeTypeNames
     /// <summary>What <c>&lt;stdarg.h&gt;</c> makes C's <c>va_list</c> of, by the name gcc and clang give it.</summary>
     internal const string VaList = "__builtin_va_list";
 
-    /// <summary>What <c>&lt;setjmp.h&gt;</c> makes C's <c>jmp_buf</c> of.</summary>
-    internal const string JmpBuf = "__dotcc_jmp_buf";
-
     /// <summary>The C aggregates the runtime OWNS: C# structs nested in <c>Libc</c> (<c>Libc.tm</c>,
     /// <c>Libc.div_t</c>, ...) that the runtime's own functions take and return. The synthetic headers
     /// declare their bodies so the IR knows every field's type and the layout model covers them

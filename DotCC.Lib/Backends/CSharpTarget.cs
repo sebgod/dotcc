@@ -103,7 +103,6 @@ internal sealed class CSharpTarget : ITarget
         [RuntimeTypeNames.AllocatorVTable] = "AllocatorVTable",
         [RuntimeTypeNames.Alignment] = "Alignment",
         [RuntimeTypeNames.VaList] = "VaList",
-        [RuntimeTypeNames.JmpBuf] = "LongJmpToken",
     };
 
     /// <summary>Prefix of the spelling a C tag gets when its name is taken, or a contextual keyword the emitted program or the

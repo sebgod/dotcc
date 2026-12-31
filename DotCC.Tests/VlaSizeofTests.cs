@@ -133,10 +133,10 @@ public sealed class VlaSizeofTests
     {
         var method = Emitted("""
             static int f(int n) {
-                char b[sizeof(jmp_buf)];
+                char b[sizeof(va_list)];
                 return (int)sizeof b + n;
             }
-            """, "#include <setjmp.h>\n");
+            """, "#include <stdarg.h>\n");
         method.ShouldNotContain("__vla_");
         method.ShouldContain("sizeof(byte)");
     }
@@ -167,12 +167,12 @@ public sealed class VlaSizeofTests
 
     [Theory]
     [InlineData("n")]
-    [InlineData("sizeof(jmp_buf)")]
+    [InlineData("sizeof(va_list)")]
     public void An_element_that_is_itself_an_array_is_refused(string bound)
     {
         var error = Should.Throw<IrUnsupportedException>(() => Emitted(
             "typedef int Row[16];\nstatic int f(int n) { Row a[" + bound + "]; return (int)sizeof a; }",
-            "#include <setjmp.h>\n"));
+            "#include <stdarg.h>\n"));
         error.Message.ShouldContain("multi-dimensional array with a non-constant dimension");
     }
 

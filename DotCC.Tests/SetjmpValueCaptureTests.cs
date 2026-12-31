@@ -57,9 +57,9 @@ public sealed class SetjmpValueCaptureTests
             }
             """);
         emitted.ShouldContain("int r = 0;");
-        emitted.ShouldContain("env = new Libc.LongJmpToken();");
+        emitted.ShouldContain("var __sj0 = Libc.__setjmp_arm(env);");
         emitted.ShouldContain("__setjmp_0:");
-        emitted.ShouldContain("catch (Libc.LongJmpException __jmp) when (__jmp.Token == env)");
+        emitted.ShouldContain("catch (Libc.LongJmpException __jmp) when (__jmp.Token == __sj0)");
         emitted.ShouldContain("r = (int)__jmp.Value;");
         emitted.ShouldContain("goto __setjmp_0;");
     }
@@ -128,7 +128,7 @@ public sealed class SetjmpValueCaptureTests
                 return 0;
             }
             """);
-        emitted.ShouldContain("catch (Libc.LongJmpException __jmp) when (__jmp.Token == env)");
+        emitted.ShouldContain("catch (Libc.LongJmpException __jmp) when (__jmp.Token == __sj0)");
         emitted.ShouldNotContain("__setjmp_0:");
         emitted.ShouldNotContain("goto __setjmp_0;");
     }

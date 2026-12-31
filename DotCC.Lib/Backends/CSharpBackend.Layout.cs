@@ -43,7 +43,7 @@ internal sealed partial class CSharpBackend
         var involved = !gnu.IsDefault || def.Fields.Any(f =>
             f.Packed || f.Align > 0 || Element(f.Type) is CType.Named held && GnuPlan(held.Name) is not null);
         var named = new CType.Named(name);
-        // Offsets past a type only C# sizes (`mtx_t`, `jmp_buf`) would overlap it.
+        // Offsets past a type only C# sizes (`va_list`) would overlap it.
         if (!involved || module.UnsizedTypeIn(def.Fields) is not null
             || module.FieldPlaces(name) is not { } places || module.SizeOfConst(named) is not long size) { return null; }
 

@@ -239,9 +239,9 @@ public sealed class GnuLayoutAttributeTests
     }
 
     [Theory]
-    [InlineData("struct W { char c; int v __attribute__((aligned(64))); jmp_buf m; int x; };", "'jmp_buf'")]
-    [InlineData("struct W { char c; jmp_buf m; int x; } __attribute__((packed));", "'jmp_buf'")]
-    [InlineData("struct V { jmp_buf m; }; struct W { struct V v; int x __attribute__((aligned(32))); };", "'jmp_buf'")]
+    [InlineData("struct W { char c; int v __attribute__((aligned(64))); va_list m; int x; };", "'va_list'")]
+    [InlineData("struct W { char c; va_list m; int x; } __attribute__((packed));", "'va_list'")]
+    [InlineData("struct V { va_list m; }; struct W { struct V v; int x __attribute__((aligned(32))); };", "'va_list'")]
     [InlineData("struct V { int v __attribute__((aligned(16))); }; struct W { va_list a; struct V v; int x; };", "'va_list'")]
     public void A_layout_past_a_type_of_unknown_size_is_not_applied(string declaration, string what)
     {
@@ -257,7 +257,7 @@ public sealed class GnuLayoutAttributeTests
 
     [Fact]
     public void A_type_of_unknown_size_alone_warns_of_nothing()
-        => Compile("#include <setjmp.h>\nstruct W { jmp_buf m; int x; };\nint main(void) { return 0; }")
+        => Compile("#include <stdarg.h>\nstruct W { va_list m; int x; };\nint main(void) { return 0; }")
             .Stderr.ShouldNotContain("warning");
 
     [Theory]

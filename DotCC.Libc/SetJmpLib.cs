@@ -2,6 +2,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace DotCC.Libc;
 
@@ -41,29 +42,33 @@ namespace DotCC.Libc;
 public static unsafe partial class Libc
 {
     /// <summary>
-    /// Opaque token identifying a particular <c>setjmp</c> site. User
-    /// code declares <c>jmp_buf env;</c>; the synthetic header
-    /// typedefs <c>jmp_buf</c> to this class, so the C-level type
-    /// stays opaque while the C# side has a real identity.
-    /// </summary>
-    public sealed class LongJmpToken { }
-
-    /// <summary>
     /// Exception carrying a non-local jump's target + value. Thrown
-    /// by <see cref="longjmp(LongJmpToken, int)"/>; caught by the
-    /// emitter-generated <c>catch when (__jmp.Token == env)</c>.
+    /// by <see cref="longjmp(long*, int)"/>; caught by the
+    /// emitter-generated <c>catch when (__jmp.Token == …)</c>.
     /// </summary>
     public sealed class LongJmpException : Exception
     {
-        public LongJmpToken Token { get; }
+        /// <summary>The number that <see cref="__setjmp_arm"/> gave the buffer.</summary>
+        public long Token { get; }
         public int Value { get; }
-        public LongJmpException(LongJmpToken token, int value)
+        public LongJmpException(long token, int value)
             : base($"longjmp(value={value})")
         {
             Token = token;
             Value = value;
         }
     }
+
+    /// <summary>The last number that <see cref="__setjmp_arm"/> gave out.</summary>
+    private static long _setjmpTokens;
+
+    /// <summary>
+    /// What an emitted <c>setjmp(env)</c> does: give <paramref name="env"/> a number that no
+    /// other has, and return it, for the handler to know its own <c>longjmp</c> by. A number,
+    /// since a <c>jmp_buf</c> is C's to keep: in a struct that <c>malloc</c> made, the garbage
+    /// collector sees no reference to an object.
+    /// </summary>
+    public static long __setjmp_arm(long* env) => env[0] = Interlocked.Increment(ref _setjmpTokens);
 
     /// <summary>
     /// <c>setjmp(env)</c>. The function ALWAYS returns 0 on its
@@ -73,16 +78,16 @@ public static unsafe partial class Libc
     /// 0 vs non-zero gets the right behaviour after the rewrite.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int setjmp(LongJmpToken env) => 0;
+    public static int setjmp(long* env) => 0;
 
     /// <summary>
     /// <c>longjmp(env, value)</c>. Throws a
-    /// <see cref="LongJmpException"/> tagged with <paramref name="env"/>.
-    /// The emitter-generated <c>catch when (__jmp.Token == env)</c>
+    /// <see cref="LongJmpException"/> with the number of <paramref name="env"/>.
+    /// The emitter-generated <c>catch when (__jmp.Token == …)</c>
     /// at the matching <c>setjmp</c> site catches it, exposes the
     /// value, and resumes execution in the recovery branch.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void longjmp(LongJmpToken env, int value)
-        => throw new LongJmpException(env, value == 0 ? 1 : value);
+    public static void longjmp(long* env, int value)
+        => throw new LongJmpException(env[0], value == 0 ? 1 : value);
 }

@@ -655,7 +655,7 @@ internal static class GotoScopeNormalizer
     }
 
     /// <summary>The count of an array whose storage moves, with the value of every <c>constexpr</c> variable it names in
-    /// place of the name (<c>char b[sizeof(jmp_buf) * k]</c>), since the variable may stay behind. It looks into what
+    /// place of the name (<c>char b[sizeof(va_list) * k]</c>), since the variable may stay behind. It looks into what
     /// <see cref="ArrayDecl.IsVariableLength"/> takes for a constant.</summary>
     private static CExpr? FoldConstexprs(CExpr? e) => e switch
     {

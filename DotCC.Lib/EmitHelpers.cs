@@ -110,7 +110,7 @@ internal static class EmitHelpers
         "ZigListOptionals", "ZigMath", "ZigMem", "ZigTesting", "ZigVec",
         // The types nested in its class Libc that dotcc writes for itself, and the parameter that holds the arguments of a
         // variadic function.
-        "LongJmpToken", "VaArg", "VaList", "_va",
+        "VaArg", "VaList", "_va",
         // The shell's classes, beside those that start with DotCc, and the one C# makes for the statements of the file.
         "Cond", "Program",
         // What every class and struct has from System.Object.

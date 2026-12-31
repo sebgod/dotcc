@@ -127,24 +127,24 @@ public sealed unsafe class LibcSystemTests
     // =================================================================
 
     [Fact]
-    public void setjmp_returns_zero_on_direct_call() => setjmp(new LongJmpToken()).ShouldBe(0);
-
-    [Fact]
-    public void longjmp_throws_tagged_exception_carrying_value()
+    public unsafe void longjmp_throws_the_number_its_buffer_was_armed_with_and_the_value()
     {
-        var env = new LongJmpToken();
+        long* env = stackalloc long[1], other = stackalloc long[1];
+        var token = __setjmp_arm(env);
+        __setjmp_arm(other).ShouldNotBe(token);
         var ex = Should.Throw<LongJmpException>(() => longjmp(env, 5));
-        ex.Token.ShouldBeSameAs(env);
+        ex.Token.ShouldBe(token);
         ex.Value.ShouldBe(5);
         ex.Message.ShouldContain("value=5");
     }
 
     [Fact]
-    public void longjmp_normalizes_zero_value_to_one()
+    public unsafe void longjmp_normalizes_zero_value_to_one()
     {
         // longjmp(env, 0) must arrive as 1 — a setjmp can never "return" 0
         // from the jump path, so the value is bumped per C99 §7.13.2.1.
-        var ex = Should.Throw<LongJmpException>(() => longjmp(new LongJmpToken(), 0));
+        long* env = stackalloc long[1];
+        var ex = Should.Throw<LongJmpException>(() => longjmp(env, 0));
         ex.Value.ShouldBe(1);
     }
 

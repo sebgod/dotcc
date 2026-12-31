@@ -273,8 +273,8 @@ internal sealed partial class IrModule
     /// <summary>The (size, alignment) of the objects a header names and the target's runtime
     /// defines, which have no fields here: the C# runtime's <c>&lt;threads.h&gt;</c> handles (one
     /// <c>int</c> each, <c>Libc.mtx_t</c> and its siblings) unless the target gives its own
-    /// (<see cref="DotCC.Backends.WatBackend.RuntimeObjects"/>). The rest (<c>jmp_buf</c> and
-    /// <c>va_list</c>, which hold managed references) only C# sizes.</summary>
+    /// (<see cref="DotCC.Backends.WatBackend.RuntimeObjects"/>). Only C# sizes a <c>va_list</c>, which holds
+    /// a managed reference.</summary>
     internal IReadOnlyDictionary<string, (int Size, int Align)> OpaqueObjects { get; set; } = CSharpRuntimeObjects;
 
     private static readonly Dictionary<string, (int Size, int Align)> CSharpRuntimeObjects = new(StringComparer.Ordinal)

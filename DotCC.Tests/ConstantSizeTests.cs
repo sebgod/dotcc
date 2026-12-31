@@ -59,9 +59,9 @@ public sealed class ConstantSizeTests
     [Fact]
     public void A_size_only_the_runtime_knows_is_left_to_it()
         => Emit("""
-            #include <setjmp.h>
-            int main(void) { char room[sizeof(jmp_buf)]; return room[0]; }
-            """).ShouldContain("byte* room = stackalloc byte[unchecked((int)(((ulong)(sizeof(LongJmpToken)))))];");
+            #include <stdarg.h>
+            int main(void) { char room[sizeof(va_list)]; return room[0]; }
+            """).ShouldContain("byte* room = stackalloc byte[unchecked((int)(((ulong)(sizeof(VaList)))))];");
 
     [Fact]
     public void A_zig_struct_with_a_slice_or_an_optional_has_its_size()

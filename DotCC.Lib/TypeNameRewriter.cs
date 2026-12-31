@@ -296,9 +296,9 @@ internal sealed class TypeNameRewriter : RewritingTokenStream
     /// pre-populated with <paramref name="seedTypeNames"/> — identifiers
     /// the user code can reference as types without first seeing a
     /// <c>typedef</c> definition. Used to expose C#-side libc types
-    /// (e.g. <c>__dotcc_jmp_buf</c> for <c>&lt;setjmp.h&gt;</c>) so a
+    /// (e.g. <c>__builtin_va_list</c> for <c>&lt;stdarg.h&gt;</c>) so a
     /// synthetic header can write
-    /// <c>typedef __dotcc_jmp_buf jmp_buf;</c> and have it parse —
+    /// <c>typedef __builtin_va_list va_list;</c> and have it parse —
     /// without introducing non-C keywords into the grammar.
     /// </summary>
     public TypeNameRewriter(

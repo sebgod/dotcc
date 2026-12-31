@@ -225,15 +225,14 @@ public static partial class Compiler
     /// C#-side type names that the parser should recognise as type
     /// identifiers from the start — without first seeing them on the
     /// LHS of a <c>typedef</c>. Used to expose opaque libc-class types
-    /// (mainly through synthetic headers like <c>&lt;setjmp.h&gt;</c>
-    /// which writes <c>typedef __dotcc_jmp_buf jmp_buf;</c>). dotcc
+    /// (mainly through synthetic headers like <c>&lt;stdarg.h&gt;</c>
+    /// which writes <c>typedef __builtin_va_list va_list;</c>). dotcc
     /// deliberately avoids inventing new C keywords for these — the
     /// grammar stays a pure C subset, and the seed mechanism here is
     /// what lets typedef-chain a C-side alias to a C#-side class.
     /// </summary>
     internal static readonly string[] PredefinedTypeNames =
     {
-        Ir.RuntimeTypeNames.JmpBuf, // <setjmp.h> — opaque jmp_buf target (Libc.LongJmpToken)
         Ir.RuntimeTypeNames.VaList, // <stdarg.h> — va_list cursor (Libc.VaList value type)
         "thrd_t",       // <threads.h> — opaque thread handle (Libc.thrd_t struct)
         "mtx_t",        // <threads.h> — opaque mutex handle (Libc.mtx_t struct)
