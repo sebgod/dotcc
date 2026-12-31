@@ -229,17 +229,14 @@ public abstract partial record CType
         /// function. Like <see cref="IsNativeCallConv"/> it is excluded from equality.</summary>
         public bool IsFunctionType { get; init; }
 
-        /// <summary>Equality excludes <see cref="IsNativeCallConv"/> (a .NET ABI
-        /// annotation, not C type identity) and otherwise replicates the synthesized
-        /// record behavior this replaces: <see cref="Params"/> compares structurally
-        /// via the default comparer (reference equality for a <c>List&lt;CType&gt;</c>),
-        /// plus <see cref="Return"/>, <see cref="Variadic"/> and the base
-        /// <see cref="CType.Quals"/>.</summary>
+        /// <summary>Two function types are the same when their return types, their parameters' types and
+        /// <see cref="Variadic"/> are (and the base <see cref="CType.Quals"/>), whichever declaration each comes from.
+        /// <see cref="IsNativeCallConv"/> is a .NET ABI annotation, no part of the C type.</summary>
         public bool Equals(Func? other) =>
             other is not null
             && Quals == other.Quals
             && Variadic == other.Variadic
-            && EqualityComparer<IReadOnlyList<CType>>.Default.Equals(Params, other.Params)
+            && Params.SequenceEqual(other.Params)
             && EqualityComparer<CType>.Default.Equals(Return, other.Return);
 
         public override int GetHashCode() => HashCode.Combine(Quals, Variadic, Return);
