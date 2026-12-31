@@ -2697,10 +2697,13 @@ internal sealed partial class WatBackend
             case VarRef v:
                 EmitVarRead(v);
                 break;
+            case ScratchRead held:
+                Line($"local.get {held.Local}");
+                break;
             case Index ix:
                 EmitAddress(ix);
                 // A nested array decays, an aggregate element is its address.
-                if (!IsAddressValued(e.Type)) { Line(LoadInstr(e.Type)); }
+                if (!IsAddressValued(e.Type)) { EmitLoad(e.Type); }
                 break;
             case Member m:
                 EmitAddress(m);
@@ -2709,7 +2712,7 @@ internal sealed partial class WatBackend
                     Line(LoadInstr(BitUnitType(bitField)));
                     EmitBitFieldExtract(bitField, bitField.BitOffset);
                 }
-                else if (!IsAddressValued(e.Type)) { Line(LoadInstr(e.Type)); }
+                else if (!IsAddressValued(e.Type)) { EmitLoad(e.Type); }
                 break;
             case IndirectCall ic:
                 EmitCallIndirect(ic.Callee, ic.Args, ic.ParamTypes, ic);
@@ -2849,13 +2852,13 @@ internal sealed partial class WatBackend
         if (v.Sym.IsGlobal)
         {
             EmitGlobalAddr(v.Sym);
-            if (!IsAddressValued(v.Sym.Type) && !IsExternArray(v.Sym)) { Line(LoadInstr(v.Sym.Type)); }
+            if (!IsAddressValued(v.Sym.Type) && !IsExternArray(v.Sym)) { EmitLoad(v.Sym.Type); }
             return;
         }
         if (_frame.TryGetValue(v.Sym, out var off))
         {
             EmitFrameAddr(off);
-            if (!IsAddressValued(v.Sym.Type)) { Line(LoadInstr(v.Sym.Type)); }
+            if (!IsAddressValued(v.Sym.Type)) { EmitLoad(v.Sym.Type); }
             return;
         }
         Line($"local.get ${LocalName(v.Sym)}");
@@ -2911,7 +2914,7 @@ internal sealed partial class WatBackend
                 break;
             case UnOp.Deref:
                 EmitExpr(u.Operand);
-                if (!IsAddressValued(u.Type)) { Line(LoadInstr(u.Type)); }
+                if (!IsAddressValued(u.Type)) { EmitLoad(u.Type); }
                 break;
             case UnOp.PreInc:
             case UnOp.PreDec:
@@ -2952,6 +2955,13 @@ internal sealed partial class WatBackend
         // Memory lvalue: addr (saved), load old, compute new, store, leave old|new.
         EmitAddress(u.Operand);
         var addr = AcquireScratch("addr");
+        if (IsAtomicAccess(u.Operand.Type))
+        {
+            Line($"local.set {addr}");
+            EmitAtomicUpdate(addr, u.Operand.Type, () => EmitStepByOne(u.Op, u.Operand.Type), post);
+            ReleaseScratch("addr");
+            return;
+        }
         var valScratch = AcquireScratch(u.Operand.Type);
         Line($"local.set {addr}");
         Line($"local.get {addr}");
@@ -3116,7 +3126,8 @@ internal sealed partial class WatBackend
 
         // A scratch holds a value or an address while another operand is evaluated; that
         // operand acquires its own (see AcquireScratch), so it cannot overwrite this one.
-        if (a.CompoundOp is { } mop)
+        if (a.CompoundOp is { } atomicOp && IsAtomicAccess(tt)) { EmitAtomicCompound(a, atomicOp); }
+        else if (a.CompoundOp is { } mop)
         {
             // *lv OP= v  — compute the address once, read-modify-write through it.
             EmitAddress(a.Target);
@@ -3142,7 +3153,7 @@ internal sealed partial class WatBackend
             Line($"local.set {scratch}");
             EmitAddress(a.Target);
             Line($"local.get {scratch}");
-            Line(StoreInstr(tt));
+            EmitStore(tt);
             Line($"local.get {scratch}");   // leave the stored value
             ReleaseScratch(tt);
         }
