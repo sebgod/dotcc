@@ -1,0 +1,5 @@
+6 24 60 7 9 2 table 3 2.5 5
+const int, const int, const int, const int, const char, const int
+0 42 5 0 3 15 vw 9 -1 2.5 7 1
+volatile int, volatile int, volatile int
+42 9 const volatile int

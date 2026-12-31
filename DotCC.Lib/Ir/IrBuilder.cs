@@ -882,13 +882,13 @@ internal sealed partial class IrBuilder
         C.TypeFromSpec t => ResolveSpecs(CollectSpecs(t.Arg0), SrcPos.From(it)),
         // `const T` / `T const` — leading or trailing const qualifier. Carries the
         // flag on the type; drives the const-correctness check + read-only-array RVA.
-        C.TypeConstPre t => ResolveType(t.Arg1).WithQuals(TypeQual.Const),
-        C.TypeConstPost t => ResolveType(t.Arg0).WithQuals(TypeQual.Const),
+        C.TypeConstPre t => Qualified(ResolveType(t.Arg1), TypeQual.Const),
+        C.TypeConstPost t => Qualified(ResolveType(t.Arg0), TypeQual.Const),
         // `volatile T` / `T volatile` — leading or trailing qualifier prefix. Carry
         // the flag; codegen fences reads/writes of a volatile scalar lvalue
         // (Volatile.Read/Write).
-        C.TypeVolatile t => ResolveType(t.Arg1).WithQuals(TypeQual.Volatile),
-        C.TypeVolatilePost t => ResolveType(t.Arg0).WithQuals(TypeQual.Volatile),
+        C.TypeVolatile t => Qualified(ResolveType(t.Arg1), TypeQual.Volatile),
+        C.TypeVolatilePost t => Qualified(ResolveType(t.Arg0), TypeQual.Volatile),
         // `_Atomic T` / `_Atomic(T)` (C11). Codegen lowers reads/writes of an atomic
         // scalar lvalue to seq-cst Atomic.Load/Store/*Fetch (Interlocked-backed).
         C.TypeAtomic t => AtomicType(ResolveType(t.Arg1), it),
@@ -928,6 +928,11 @@ internal sealed partial class IrBuilder
         C.TypeofType t => TypeNameType(t.Arg2, TypeNameSite.Typeof),
         _ => throw new IrUnsupportedException(TypeName(it.Content)),
     };
+
+    /// <summary><paramref name="type"/> with <paramref name="quals"/>. An array has none of its own, its elements have them
+    /// (C11 6.7.3p9): <c>typedef int row[3]; const row r;</c> is an array of <c>const int</c>.</summary>
+    private static CType Qualified(CType type, TypeQual quals) =>
+        type is CType.Array a ? a with { Element = Qualified(a.Element, quals) } : type.WithQuals(quals);
 
     /// <summary>Resolve a type-name token: a user/library typedef resolves to its
     /// underlying type; an unknown name (a predefined opaque type like
@@ -1222,11 +1227,6 @@ internal sealed partial class IrBuilder
         _ => throw new IrUnsupportedException(TypeName(spec)),
     };
 
-    /// <summary>Resolve a declaration-specifier multiset to a <see cref="CType"/>.
-    /// Order-insensitive; covers the slice (int/char/short/long/long long with
-    /// signedness, float/double/long double, void, _Bool). Qualifiers
-    /// (<c>const</c>/<c>volatile</c>) are NOT specifiers — they're Type prefix/
-    /// postfix productions that flag the resolved <see cref="CType"/>.</summary>
     /// <summary>Apply the <c>_Atomic</c> qualifier (C11), flagging it under an
     /// older -std=.</summary>
     private CType AtomicType(CType inner, Item it)
@@ -1420,6 +1420,11 @@ internal sealed partial class IrBuilder
         }
     }
 
+    /// <summary>Resolve a declaration-specifier multiset to a <see cref="CType"/>.
+    /// Order-insensitive; covers the slice (int/char/short/long/long long with
+    /// signedness, float/double/long double, void, _Bool). Qualifiers
+    /// (<c>const</c>/<c>volatile</c>) are NOT specifiers — they're Type prefix/
+    /// postfix productions that flag the resolved <see cref="CType"/>.</summary>
     private CType ResolveSpecs(List<string> specs, SrcPos pos)
     {
         int u = 0, s = 0, sh = 0, lng = 0, baseCount = 0;
@@ -2032,7 +2037,7 @@ internal sealed partial class IrBuilder
                 Name = d.Name, Kind = SymKind.Var, Storage = isRegister ? Storage.Register : Storage.Auto,
                 // const-qualified for the same write-to-const coverage as the
                 // file-scope form.
-                Type = _sawConstexprSpec ? d.Type.WithQuals(TypeQual.Const) : d.Type,
+                Type = _sawConstexprSpec ? Qualified(d.Type, TypeQual.Const) : d.Type,
                 IsConstexpr = _sawConstexprSpec,
             });
             CExpr? sInit = null;
@@ -2280,7 +2285,7 @@ internal sealed partial class IrBuilder
             var hidden = new Member(base_, p.Hidden, arrow) { Type = new CType.Named(p.Nested).WithQuals(quals), IsLValue = arrow || base_.IsLValue };
             return BuildMemberAccess(hidden, field, arrow: false);
         }
-        return new Member(base_, field, arrow) { Type = MemberType(owner, field).WithQuals(MemberQuals(base_, owner, arrow)), IsLValue = arrow || base_.IsLValue };
+        return new Member(base_, field, arrow) { Type = Qualified(MemberType(owner, field), MemberQuals(base_, owner, arrow)), IsLValue = arrow || base_.IsLValue };
     }
 
     /// <summary>The qualifiers a member access inherits from its object (C11 6.5.2.3p3, p4): a member
