@@ -43,4 +43,31 @@ internal sealed partial class CSharpBackend
         var name = Cs(type.Unqualified);
         return _otherNames?.Contains(name.TrimStart('@')) == false ? name : "global::" + name;
     }
+
+    /// <summary>The spelling of the field <paramref name="field"/> of the struct or union <paramref name="tag"/>. C has
+    /// <c>struct list { struct list *list; }</c>, while in C# no member can have the name of its type (CS0542), so that field
+    /// gets another one (GH #652). The type keeps its name, and no other declaration has a say: every object that has the type
+    /// spells its fields the same.</summary>
+    private static string FieldName(string? tag, string field) =>
+        field == tag ? DotCC.EmitHelpers.Renamed(field) : DotCC.EmitHelpers.Id(field);
+
+    /// <summary>The spelling of the field <paramref name="field"/> of a <paramref name="owner"/>.</summary>
+    private static string FieldName(CType owner, string field) => FieldName((owner.Unqualified as CType.Named)?.Name, field);
+
+    /// <summary>The spelling of the field that <paramref name="m"/> is an access of.</summary>
+    private static string FieldName(Member m) => FieldName(IrModule.MemberOwner(m)?.Name, m.Field);
+
+    /// <summary>The spelling of a way into a <paramref name="owner"/>, as <c>a.b</c>: each of <paramref name="fields"/> is one of
+    /// what the last one holds.</summary>
+    private string FieldPath(CType owner, IEnumerable<string> fields)
+    {
+        var path = new List<string>();
+        CType? at = owner;
+        foreach (var field in fields)
+        {
+            path.Add(at is null ? DotCC.EmitHelpers.Id(field) : FieldName(at, field));
+            at = at is null ? null : _module?.StructFieldType(at, field);
+        }
+        return string.Join(".", path);
+    }
 }

@@ -418,7 +418,7 @@ internal sealed partial class CSharpBackend
                     else if (_module?.LeavesBitUnitOpen(next) is true) { between.Add(next); }
                     else { break; }
                 }
-                sb.Append(PackBitFieldRun(run, t.IsUnion, ref bitUnitCounter, unitOffsets));
+                sb.Append(PackBitFieldRun(t.Name, run, t.IsUnion, ref bitUnitCounter, unitOffsets));
                 foreach (var zero in between) { AppendZeroSizeField(sb, t.Name, zero); }
                 fi = fj;
                 continue;
@@ -460,7 +460,7 @@ internal sealed partial class CSharpBackend
             {
                 var flat = arr.FlatElement;
                 var count = FlatCount(arr);
-                var fid = DotCC.EmitHelpers.Id(f.Name);
+                var fid = FieldName(t.Name, f.Name);
                 if (IsFixedBufferType(Cs(flat)))
                 {
                     sb.Append("    public unsafe fixed ").Append(Cs(flat)).Append(' ').Append(fid).Append('[').Append(count).Append("];\n");
@@ -475,7 +475,7 @@ internal sealed partial class CSharpBackend
                 fi++;
                 continue;
             }
-            sb.Append("    public ").Append(UnsafeFor(f.Type)).Append(Cs(f.Type)).Append(' ').Append(DotCC.EmitHelpers.Id(f.Name)).Append(";\n");
+            sb.Append("    public ").Append(UnsafeFor(f.Type)).Append(Cs(f.Type)).Append(' ').Append(FieldName(t.Name, f.Name)).Append(";\n");
             fi++;
         }
         if (_arrayInitTypes.Contains(t.Name) || _module is { IsObject: true }) { sb.Append(ArrayMemberInitHelper(t)); }
@@ -491,7 +491,7 @@ internal sealed partial class CSharpBackend
             || f.Type.Unqualified is not CType.VoidType && _module is { IsObject: true })
         {
             var holder = f.Type.Unqualified is CType.Array or CType.VoidType ? CSharpTarget.UnitType : Cs(f.Type);
-            sb.Append("    public ").Append(holder).Append(' ').Append(DotCC.EmitHelpers.Id(f.Name)).Append(" { set { } }\n");
+            sb.Append("    public ").Append(holder).Append(' ').Append(FieldName(structName, f.Name)).Append(" { set { } }\n");
         }
     }
 
@@ -558,7 +558,7 @@ internal sealed partial class CSharpBackend
         {
             var arr = (CType.Array)f.Type.Unqualified;
             var elemCs = Cs(arr.FlatElement);
-            var fid = DotCC.EmitHelpers.Id(f.Name);
+            var fid = FieldName(t.Name, f.Name);
             var viaNint = IsPointerType(arr.FlatElement);
             ps.Add($"System.ReadOnlySpan<{(viaNint ? "nint" : elemCs)}> {fid} = default");
             var src = viaNint ? $"({elemCs}){fid}[__i]" : $"{fid}[__i]";
@@ -650,7 +650,7 @@ internal sealed partial class CSharpBackend
     /// semantics (modular store, signed sign-extension on read). Anonymous members
     /// reserve bits but get no accessor. A union puts every unit at
     /// <c>[FieldOffset(0)]</c> (all members overlay).</summary>
-    private string PackBitFieldRun(IReadOnlyList<StructField> run, bool isUnion, ref int unitCounter,
+    private string PackBitFieldRun(string tag, IReadOnlyList<StructField> run, bool isUnion, ref int unitCounter,
         IReadOnlyList<int>? unitOffsets)
     {
         var units = new List<(int Bytes, List<(StructField F, int Off)> Members)>();
@@ -690,7 +690,7 @@ internal sealed partial class CSharpBackend
             foreach (var (f, off) in members)
             {
                 if (f.Name.Length == 0) { continue; }   // anonymous padding — no accessor
-                sb.Append(BitFieldAccessor(f, id, bytes, off));
+                sb.Append(BitFieldAccessor(tag, f, id, bytes, off));
             }
         }
         return sb.ToString();
@@ -731,11 +731,11 @@ internal sealed partial class CSharpBackend
     /// bytes). The getter extracts the field's bits and (signed) sign-extends through
     /// a same-width-or-wider math type; the setter clears the field's bit window and
     /// ORs in the value truncated to the field width — exactly C's value semantics.</summary>
-    private string BitFieldAccessor(StructField f, string unit, int unitBytes, int off)
+    private string BitFieldAccessor(string tag, StructField f, string unit, int unitBytes, int off)
     {
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         var bt = Cs(f.Type);                          // declared type spelling ("int" / "uint" / …)
-        var fid = DotCC.EmitHelpers.Id(f.Name);
+        var fid = FieldName(tag, f.Name);
         var (ut, ub) = BitStorage(unitBytes);         // unsigned backing type + its bit width
         var w = f.BitWidth!.Value;
         var mw = ub <= 32 ? 32 : 64;                  // shift math is done in int/long (C# promotes < int)
@@ -2140,7 +2140,7 @@ internal sealed partial class CSharpBackend
     {
         Paren p => BareLValue(p.Inner),
         VarRef v => GlobalName(v.Sym),
-        Member m => $"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}{DotCC.EmitHelpers.Id(m.Field)}",
+        Member m => $"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}{FieldName(m)}",
         Index ix => $"{Sub(ix.Base, PPostfix)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]",
         Unary { Op: UnOp.Deref } u => $"*{Sub(u.Operand, PUnary)}",
         TupleIndex ti => TupleField(ti),
@@ -2927,7 +2927,7 @@ internal sealed partial class CSharpBackend
                 {
                     return ($"(ulong){modeled}", PUnary);
                 }
-                var m = string.Join(".", o.Path.Select(DotCC.EmitHelpers.Id));
+                var m = FieldPath(o.StructType, o.Path);
                 // A member that lowers to a C# `fixed` buffer (primitive-element
                 // array) already yields its own address — no `&` (would be CS0211).
                 // A multi-dimensional one is a flat buffer of its innermost element.
@@ -2977,12 +2977,12 @@ internal sealed partial class CSharpBackend
                 // rvalue can't be indexed or decayed (CS1666/CS1612).
                 if (!m.Arrow && m.Type.Unqualified is CType.Array tempArr && !ExprOperands.NamesObject(m.Base) && ObjectOf(m.Base) is { } temp)
                 {
-                    var tdot = $"{temp}.{DotCC.EmitHelpers.Id(m.Field)}";
+                    var tdot = $"{temp}.{FieldName(m)}";
                     return IsFixedBufferType(Cs(tempArr.FlatElement))
                         ? QualifiedRead(m, tdot, PPostfix)
                         : ($"({Cs(m.Type)})&{tdot}", PUnary);
                 }
-                var dot = $"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}{DotCC.EmitHelpers.Id(m.Field)}";
+                var dot = $"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}{FieldName(m)}";
                 // A non-primitive array member is stored as an [InlineArray]; its
                 // access decays to the element pointer `(T*)&field` (C#'s InlineArray
                 // indexer bounds-checks, but a C array over-indexes into the tail),
@@ -3349,7 +3349,7 @@ internal sealed partial class CSharpBackend
             // &global.ptrField — Unsafe.AsPointer cannot take a pointer type argument (CS0306), so the
             // address is the field's through a pointer to the struct that holds it.
             case UnOp.AddrOf when RootsAtGlobal(u.Operand) && IsPointerType(u.Operand.Type) && Unparen(u.Operand) is Member { Arrow: false } pm:
-                return ($"({Cs(u.Type)})&(({Cs(pm.Base.Type)}*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref {BareLValue(pm.Base)}))->{DotCC.EmitHelpers.Id(pm.Field)}", PUnary);
+                return ($"({Cs(u.Type)})&(({Cs(pm.Base.Type)}*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref {BareLValue(pm.Base)}))->{FieldName(pm)}", PUnary);
             case UnOp.AddrOf when RootsAtGlobal(u.Operand):
                 return ($"({Cs(u.Type)})System.Runtime.CompilerServices.Unsafe.AsPointer(ref {BareLValue(u.Operand)})", PUnary);
             // &<rvalue>: a C compound literal `&(T){…}` or a Zig typed struct literal `&T{…}`
@@ -3947,12 +3947,12 @@ internal sealed partial class CSharpBackend
                 if (!HasEffect(m.Value) || si.Type.Unqualified is not CType.Named holder) { continue; }
                 _zeroInitFields.Add((holder.Name, m.Name));
                 if (written++ > 0) { sb.Append(", "); }
-                sb.Append(DotCC.EmitHelpers.Id(m.Name)).Append(" = ").Append(ZeroSizeInitValue(m));
+                sb.Append(FieldName(si.Type, m.Name)).Append(" = ").Append(ZeroSizeInitValue(m));
                 continue;
             }
             if (m.FieldType.Unqualified is CType.Array) { continue; }   // an array member goes through the init helper below
             if (written++ > 0) { sb.Append(", "); }
-            sb.Append(DotCC.EmitHelpers.Id(m.Name)).Append(" = ").Append(Coerced(m.Value, m.FieldType));
+            sb.Append(FieldName(si.Type, m.Name)).Append(" = ").Append(Coerced(m.Value, m.FieldType));
         }
         var obj = sb.Append(" }").ToString();
         // Array members can't be assigned in an object initializer; route their
@@ -3968,7 +3968,7 @@ internal sealed partial class CSharpBackend
         var arrays = si.Members.Where(m => m.FieldType.Unqualified is CType.Array && !IsZeroSize(m.FieldType)).ToList();
         if (arrays.Count == 0) { return obj; }
         if (si.Type.Unqualified is CType.Named named) { _arrayInitTypes.Add(named.Name); }
-        var spans = arrays.Select(m => $"{DotCC.EmitHelpers.Id(m.Name)}: {ArrayMemberSpan(m)}");
+        var spans = arrays.Select(m => $"{FieldName(si.Type, m.Name)}: {ArrayMemberSpan(m)}");
         return $"{TypeInExpression(si.Type)}.{ArrayInitHelper}({obj}, {string.Join(", ", spans)})";
     }
 
@@ -4248,7 +4248,7 @@ internal sealed partial class CSharpBackend
                 }
                 continue;
             }
-            var at = prefix + DotCC.EmitHelpers.Id(m.Name);
+            var at = prefix + FieldName(si.Type, m.Name);
             switch (m.Value)
             {
                 // Not into a packed property: C# gives a copy of its value, so that one is stored whole (the default).

@@ -12635,6 +12635,30 @@ public sealed class ZigOracleTests
             true true 2
             true false true true true true
             """ },
+        // A field with the name of its own struct, union or packed struct (GH #652): 7 + 8 + (3 + 1) + 5 + (2 + 6) + 9 = 41.
+        new object[] { "field_named_like_its_container", """
+            const List = struct { value: u8, List: ?*const List };
+            const Shape = union(enum) { Shape: u8, none: void };
+            const Bits = packed struct { low: u3, Bits: u5 };
+            const Row = struct {
+                Row: [3]u8,
+                fn last(self: *const Row) u8 { return self.Row[2]; }
+            };
+            const Two = struct { Two: u8 = 2, other: u8 };
+            fn Box(comptime T: type) type { return struct { Box: T }; }
+            pub fn main() u8 {
+                const end = List{ .value = 7, .List = null };
+                const list = List{ .value = 1, .List = &end };
+                const shape = Shape{ .Shape = 8 };
+                var bits = Bits{ .low = 1, .Bits = 3 };
+                bits.Bits += 1;
+                const row = Row{ .Row = .{ 1, 2, 5 } };
+                const two: Two = .{ .other = 6 };
+                const box = Box(u8){ .Box = 9 };
+                const s = switch (shape) { .Shape => |x| x, .none => 0 };
+                return list.List.?.value + s + bits.Bits + row.last() + two.Two + two.other + box.Box;
+            }
+            """, 41, "" },
         // Functions with the names of C library functions that dotcc lowers its own way (GH #656): 5 + 10 + 7 + 8 + (3 + 1) + 6 = 40.
         new object[] { "names_of_library_functions", """
             const std = @import("std");
