@@ -841,7 +841,6 @@ internal sealed partial class CSharpBackend
         sb.Append(NeedsUnsafe(fn) ? "static unsafe " : "static ").Append($"{Cs(retTy)} {fn.Sym.TargetName}({ps})\n");
         _callStorage = new StringBuilder();
         _callArrays = 0;
-        _setjmps = 0;
         var bodyStart = sb.Length;
         // C lets a goto jump INTO a nested block; C# scopes labels to their
         // block. Hoist labeled tails until every goto is legal (no-op for the
@@ -962,7 +961,7 @@ internal sealed partial class CSharpBackend
             sb.Append(pad).Append($"    {value} = {value}_new;\n");
             sb.Append(pad).Append("}\n");
         }
-        sb.Append(pad).Append($"{elem}* {a.Sym.TargetName} = {value};\n");
+        sb.Append(pad).Append($"{(a.IsDeclaredAhead ? "" : elem + "* ")}{a.Sym.TargetName} = {value};\n");
     }
 
     /// <summary>An array of <paramref name="count"/> elements, <paramref name="elems"/> and then zeros, in storage the function
@@ -1120,7 +1119,7 @@ internal sealed partial class CSharpBackend
             Stmt(sb, new Block(new[] { first, loop with { Init = null } }) { Pos = s.Pos }, ind);
             return;
         }
-        if (!_perCall && s is While or DoWhile or For or SetjmpCapture)
+        if (!_perCall && s is While or DoWhile or For or SetjmpRegion)
         {
             PerCall(() => Stmt(sb, s, ind));
             return;
@@ -1321,39 +1320,14 @@ internal sealed partial class CSharpBackend
             case Switch sw:
                 RenderSwitch(sb, sw, ind, pad);
                 break;
-            case SetjmpGuard sj:
-            {
-                var token = ArmJmpBuf(sb, sj.Env, pad);
-                sb.Append(pad).Append("try\n");
-                GuardBody(sb, sj.TryBody, ind);
-                sb.Append(pad).Append($"catch (Libc.LongJmpException __jmp) when (__jmp.Token == {token})\n");
-                PerCall(() => GuardBody(sb, sj.CatchBody, ind));
+            case SetjmpRegion r:
+                Region(sb, r, ind);
                 break;
-            }
-            case SetjmpCapture sc:
-            {
-                // Value-capturing setjmp — real C's "returns twice" via goto-restart. Arm the
-                // buffer, label the try, and on a matching longjmp write the jump value
-                // into the capture target and re-run the body from the label. The target was
-                // reset to 0 by a preceding decl/assignment (the direct-return value), so the
-                // body's switch/if on it takes the normal path first, the recovery path after.
-                var token = ArmJmpBuf(sb, sc.Env, pad);
-                var label = $"__setjmp_{sc.Id}";
-                sb.Append(pad).Append(label).Append(":\n");
-                sb.Append(pad).Append("try\n");
-                GuardBody(sb, sc.Body, ind);
-                sb.Append(pad).Append($"catch (Libc.LongJmpException __jmp) when (__jmp.Token == {token})\n");
-                sb.Append(pad).Append("{\n");
-                sb.Append(Pad(ind + 1)).Append($"{Expr(sc.Target)} = ({Cs(sc.Target.Type)})__jmp.Value;\n");
-                sb.Append(Pad(ind + 1)).Append($"goto {label};\n");
-                sb.Append(pad).Append("}\n");
-                break;
-            }
             case DeferGuard dg:
             {
                 // `defer` → try/finally (cleanup on every exit); `errdefer` → try/catch that
                 // runs the cleanup only on a propagating error, then re-throws. Mirrors the
-                // SetjmpGuard try precedent; GuardBody braces a braceless body.
+                // SetjmpRegion try precedent; GuardBody braces a braceless body.
                 sb.Append(pad).Append("try\n");
                 GuardBody(sb, dg.Body, ind);
                 if (dg.OnErrorOnly)
@@ -1651,6 +1625,7 @@ internal sealed partial class CSharpBackend
         // A defer/errdefer guard adds no fall-through path of its own: the try/finally
         // (and the errdefer catch, which re-throws) terminate exactly when the body does.
         DeferGuard g => Terminates(g.Body),
+        SetjmpRegion r => Terminates(r.Body),
         _ => false,
     };
 
@@ -1676,20 +1651,7 @@ internal sealed partial class CSharpBackend
         return $"throw new System.Diagnostics.UnreachableException({reason})";
     }
 
-    /// <summary>Arm the <c>jmp_buf</c> <paramref name="env"/> with a number that no other has, and return the variable that
-    /// keeps it. The handler compares with that, so a <c>longjmp</c> to another <c>setjmp</c> passes it by, and
-    /// <paramref name="env"/> is evaluated once: it may have an effect, or mean another buffer later.</summary>
-    private string ArmJmpBuf(StringBuilder sb, CExpr env, string pad)
-    {
-        var token = $"__sj{_setjmps++}";
-        sb.Append(pad).Append($"var {token} = Libc.__setjmp_arm({Coerced(env, new CType.Pointer(CType.LongLong))});\n");
-        return token;
-    }
-
-    /// <summary>How many <c>setjmp</c>s of the current function have been rendered.</summary>
-    private int _setjmps;
-
-    // Render a try/catch body for a SetjmpGuard. C# requires a braced block here
+    // Render a try/catch body for a DeferGuard. C# requires a braced block here
     // (`try stmt;` is invalid), so a single (braceless) C statement is wrapped, and
     // a null body (the no-recovery swallow shape) becomes an empty `{ }`.
     private void GuardBody(StringBuilder sb, CStmt? body, int ind)

@@ -133,12 +133,6 @@ internal sealed partial class ZigLowering
             case Labeled lb: CollectSliceAllocs(lb.Body, into, inLoop); break;
             case CaseLabelStmt cl: CollectSliceAllocs(cl.Body, into, inLoop); break;
             case Switch sw: foreach (var sec in sw.Sections) { foreach (var st in sec.Body) { CollectSliceAllocs(st, into, inLoop); } } break;
-            case SetjmpGuard sj:
-                if (sj.TryBody is { } tb) { CollectSliceAllocs(tb, into, inLoop); }
-                if (sj.CatchBody is { } cb) { CollectSliceAllocs(cb, into, inLoop); }
-                break;
-            // C-only node (Zig never produces it), handled for node-coverage symmetry.
-            case SetjmpCapture sc: CollectSliceAllocs(sc.Body, into, inLoop: true); break;
         }
     }
 
@@ -303,8 +297,6 @@ internal sealed partial class ZigLowering
             case Labeled lb: return lb with { Body = RewriteSliceStmt(lb.Body, promote)! };
             case CaseLabelStmt cl: return cl with { Body = RewriteSliceStmt(cl.Body, promote)! };
             case Switch sw: return sw with { Sections = sw.Sections.Select(sec => sec with { Body = sec.Body.Select(x => RewriteSliceStmt(x, promote)).Where(x => x is not null).Select(x => x!).ToList() }).ToList() };
-            case SetjmpGuard sj: return sj with { TryBody = sj.TryBody is { } tb ? RewriteSliceStmt(tb, promote) : null, CatchBody = sj.CatchBody is { } cb ? RewriteSliceStmt(cb, promote) : null };
-            case SetjmpCapture sc: return sc with { Body = RewriteSliceStmt(sc.Body, promote)! };
             default: return s;
         }
     }

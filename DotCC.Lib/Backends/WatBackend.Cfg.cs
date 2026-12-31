@@ -83,8 +83,7 @@ internal sealed partial class WatBackend
         For f => (f.Init is { } init && StmtHasLabel(init)) || StmtHasLabel(f.Body),
         Switch sw => sw.Sections.Any(sec => sec.Body.Any(StmtHasLabel)),
         CaseLabelStmt cl => StmtHasLabel(cl.Body),
-        SetjmpGuard sj => (sj.TryBody is { } tb && StmtHasLabel(tb)) || (sj.CatchBody is { } cb && StmtHasLabel(cb)),
-        SetjmpCapture sc => StmtHasLabel(sc.Body),
+        SetjmpRegion r => StmtHasLabel(r.Body),
         _ => false,
     };
 
@@ -273,6 +272,16 @@ internal sealed partial class WatBackend
             case CaseLabelStmt:
                 throw new IrUnsupportedException("a case/default label nested inside another statement (Duff's device) is not supported on the wat target");
 
+            case SetjmpRegion r:
+            {
+                var start = NewCfgBlock();
+                LinkGoto(_cfgCur, start);
+                _cfgCur = start;
+                _cfgRegions.Add((r, start));
+                BuildCfg(r.Body);
+                break;
+            }
+
             default:
                 throw new IrUnsupportedException($"the wat target does not yet support the statement {s.GetType().Name} in a function that uses goto/labels");
         }
@@ -287,6 +296,7 @@ internal sealed partial class WatBackend
         _cfgAll = new List<CfgBlock>();
         _cfgLabels.Clear();
         _cfgLoops.Clear();
+        _cfgRegions.Clear();
         var entry = NewCfgBlock();
         _cfgCur = entry;
         foreach (var s in fn.Body.Stmts) { BuildCfg(s); }
@@ -307,11 +317,17 @@ internal sealed partial class WatBackend
                 if (seen.Add(succ)) { queue.Enqueue(succ); }
             }
         }
-        var m = order.Count;
 
         _scratchLbl = true;
         Line($"i32.const {entry.Index}");
         Line("local.set $__lbl");
+        EmitCfgRegions(() => EmitDispatch(order, fn, ret));
+    }
+
+    /// <summary>The dispatch loop over the blocks of <paramref name="order"/>.</summary>
+    private void EmitDispatch(List<CfgBlock> order, FuncDef fn, CType ret)
+    {
+        var m = order.Count;
         Line("loop $__disp");
         _indent++;
         if (m <= FlatDispatchMax)

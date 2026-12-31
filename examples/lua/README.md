@@ -41,7 +41,7 @@ cleanly without it).
 | Bytecode dump | `SizeofFolder` only folds a sizeof of a PURE type, not an expression containing a typename — fixes `dumpVarint` corruption (`string.dump`/`load`, `calls`/`errors`/`db`). |
 | FILE wrong-mode I/O | Reading a write-only / writing a read-only FILE returns EOF/short-count + error indicator instead of throwing (`files.lua`). |
 | `/dev/null`, `/dev/full`, `remove()`, file sharing | Unix device shims, `remove()` ENOENT on missing file, permissive `FileShare` (`files.lua`). |
-| setjmp routing | Arm each setjmp site with a fresh token so a frame-skipping `longjmp` (`luaD_throwbaselevel`, `coroutine.close` on a running coroutine) reaches the right handler (`coroutine.lua`). |
+| setjmp routing | A `jmp_buf` says which call of which function it is for, so a frame-skipping `longjmp` (`luaD_throwbaselevel`, `coroutine.close` on a running coroutine) reaches the right handler (`coroutine.lua`). |
 
 ## The working method (do NOT deviate)
 

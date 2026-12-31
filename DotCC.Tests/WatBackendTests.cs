@@ -1210,13 +1210,13 @@ public sealed class WatBackendTests
     [Fact]
     public void A_setjmp_guard_is_a_try_and_longjmp_a_throw()
     {
-        // setjmp arms the jmp_buf with a fresh token; longjmp throws the token and the value
-        // (0 made 1); the handler throws on any other setjmp's token and restores the stack
-        // pointer the unwound frames left behind.
+        // setjmp fills the jmp_buf with which call of the function it is in and its own number;
+        // longjmp throws those and the value (0 made 1); the handler throws on what is for another
+        // setjmp and restores the stack pointer the unwound frames left behind.
         var wat = Wat("#include <setjmp.h>\nstatic jmp_buf env;\nstatic void fail(void) { longjmp(env, 0); }\n"
             + "int main(void) { if (setjmp(env) == 0) { fail(); return 1; } return 0; }");
-        wat.ShouldContain("(tag $__longjmp (param i64 i32))");
-        wat.ShouldContain("local.tee $__t64\n    global.set $__jmpseq\n    local.get $__t64\n    i64.store");
+        wat.ShouldContain("(tag $__longjmp (param i64 i32 i32))");
+        wat.ShouldContain("local.get $__sjframe\n    i64.store\n    local.get $__taddr\n    i32.const 1\n    i32.store offset=8\n    i32.const 0\n    local.set $__sjval");
         wat.ShouldContain("i32.eqz\n    i32.add\n    throw $__longjmp");
         wat.ShouldContain("catch $__longjmp");
         wat.ShouldContain("rethrow 1");
@@ -1229,7 +1229,7 @@ public sealed class WatBackendTests
         var wat = Wat("#include <setjmp.h>\n#include <stdio.h>\nstatic jmp_buf env;\n"
             + "int main(void) { int r = setjmp(env); if (r < 3) longjmp(env, r + 1); printf(\"%d\", r); return 0; }");
         wat.ShouldContain("loop $__sj");
-        wat.ShouldContain("(local $__sjv");
+        wat.ShouldContain("(local $__sjval i32)");
         wat.ShouldContain("br $__sj");
     }
 

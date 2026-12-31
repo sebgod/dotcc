@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace DotCC.Backends;
 
@@ -65,6 +66,9 @@ internal sealed partial class WatBackend
             {
                 if (isValue.Contains(s) && !(scopeOf.TryGetValue(s, out var id) && isOpen.Contains(id))) { own.Add(s); }
             });
+
+        // A longjmp can come back into a block that was left, whose locals are as they were then.
+        if (body.Any(s => s is SetjmpRegion { Point: not null })) { own.UnionWith(valueLocals); }
 
         var order = new Dictionary<Symbol, int>(ReferenceEqualityComparer.Instance);
         foreach (var s in valueLocals) { order.TryAdd(s, order.Count); }
@@ -159,8 +163,7 @@ internal sealed partial class WatBackend
                     break;
                 case Labeled lab: S(lab.Body); break;
                 case CaseLabelStmt cl: E(cl.CaseExpr); S(cl.Body); break;
-                case SetjmpGuard sj: E(sj.Env); Scoped(() => S(sj.TryBody)); Scoped(() => S(sj.CatchBody)); break;
-                case SetjmpCapture sc: E(sc.Env); E(sc.Target); S(sc.Body); break;
+                case SetjmpRegion r: S(r.Body); break;
             }
         }
         Scoped(() => { foreach (var x in body) { S(x); } });

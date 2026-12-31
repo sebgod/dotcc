@@ -116,10 +116,9 @@ internal static class GotoScopeNormalizer
                 case While w: Walk(w.Body); return;
                 case DoWhile dw: Walk(dw.Body); return;
                 case For fo: Walk(fo.Init); Walk(fo.Body); return;
-                case SetjmpGuard sj: Walk(sj.TryBody); Walk(sj.CatchBody); return;
-                // The capture's own goto-restart label/goto are backend-synthetic (never IR
-                // nodes), so only its body carries user gotos/labels to normalize.
-                case SetjmpCapture sc: Walk(sc.Body); return;
+                // The region's own label and the goto to it are the back end's (never IR
+                // nodes), so only its body carries gotos and labels to normalize.
+                case SetjmpRegion r: Walk(r.Body); return;
                 case CaseLabelStmt cl: Walk(cl.Body); return;
                 case Switch sw:
                     switches.Add(sw);
@@ -330,13 +329,13 @@ internal static class GotoScopeNormalizer
         /// which go before the split statement in the enclosing list.</summary>
         private readonly List<CStmt> _hoisted = new();
 
-        /// <summary>How many setjmp captures are around the statement being rewritten. A capture's body runs again after a
-        /// <c>longjmp</c>, so what a split inside one moves out goes ahead of the capture.</summary>
-        private int _captures;
+        /// <summary>How many regions that a <c>longjmp</c> comes back to are around the statement being rewritten. A region's
+        /// body runs again, so what a split inside one moves out goes ahead of the region.</summary>
+        private int _regions;
 
         /// <summary>The statements a split puts before the split statement: the moved declarations, unless they go ahead of a
-        /// capture around it (<see cref="RewriteCapture"/>).</summary>
-        private List<CStmt> Ahead() => _captures > 0 ? new List<CStmt>() : new List<CStmt>(_hoisted);
+        /// region around it (<see cref="RewriteRegion"/>).</summary>
+        private List<CStmt> Ahead() => _regions > 0 ? new List<CStmt>() : new List<CStmt>(_hoisted);
 
         public Hoister(string label, int step, HashSet<string> skips, HashSet<Symbol> renamed)
         {
@@ -353,7 +352,7 @@ internal static class GotoScopeNormalizer
         private List<CStmt> HoistDecls(IEnumerable<CStmt> head)
         {
             var kept = new List<CStmt>();
-            foreach (var st in head) { SplitDecl(st, _ => _hoisted, kept, Rename); }
+            foreach (var st in head) { SplitDecl(st, _ => _hoisted, kept, Rename, comesBack: _regions > 0); }
             return kept;
         }
 
@@ -559,12 +558,7 @@ internal static class GotoScopeNormalizer
             While w => w with { Body = RewriteBody(w.Body) },
             DoWhile dw => dw with { Body = RewriteBody(dw.Body) },
             For fo => fo with { Body = RewriteBody(fo.Body) },
-            SetjmpGuard sj => sj with
-            {
-                TryBody = sj.TryBody is { } tb ? RewriteBody(tb) : null,
-                CatchBody = sj.CatchBody is { } cb ? RewriteBody(cb) : null,
-            },
-            SetjmpCapture sc => RewriteCapture(sc),
+            SetjmpRegion r => RewriteRegion(r),
             CaseLabelStmt cl => cl with { Body = RewriteBody(cl.Body) },
             Switch sw => sw with
             {
@@ -573,14 +567,14 @@ internal static class GotoScopeNormalizer
             _ => s,
         };
 
-        /// <summary>A setjmp capture. What a split inside it moves out goes ahead of the outermost capture, in a block with
-        /// it: left in the body, its storage would be reset when the body runs again.</summary>
-        private CStmt RewriteCapture(SetjmpCapture sc)
+        /// <summary>What a <c>longjmp</c> comes back to. What a split inside it moves out goes ahead of the outermost region, in
+        /// a block with it: left in the body, its storage would be reset when the body runs again.</summary>
+        private CStmt RewriteRegion(SetjmpRegion r)
         {
-            _captures++;
-            var rewritten = sc with { Body = RewriteBody(sc.Body) };
-            _captures--;
-            return _captures == 0 && _hoisted.Count > 0 ? new Block([.. _hoisted, rewritten]) { Pos = sc.Pos } : rewritten;
+            _regions++;
+            var rewritten = r with { Body = Rewrite(r.Body) };
+            _regions--;
+            return _regions == 0 && _hoisted.Count > 0 ? new Block([.. _hoisted, rewritten]) { Pos = r.Pos } : rewritten;
         }
 
         /// <summary>A case section's body gets the statement-list treatment, so a label nested
@@ -612,10 +606,11 @@ internal static class GotoScopeNormalizer
     /// <paramref name="kept"/> as an assignment (<see cref="ArrayStore"/> for an array's). A <c>constexpr</c> variable is
     /// its value and takes it along, folded: its initializer may name what stays behind (in C, or a zig <c>const</c> whose
     /// value folds). A variable-length array stays where it is, since C forbids a jump into
-    /// its scope (C11 6.8.6.1). Every other statement goes to <paramref name="kept"/>, through <paramref name="other"/> when
+    /// its scope (C11 6.8.6.1), unless a <c>longjmp</c> <paramref name="comesBack"/> there: it finds the array by the pointer to
+    /// it, which moves. Every other statement goes to <paramref name="kept"/>, through <paramref name="other"/> when
     /// given.</summary>
     private static void SplitDecl(CStmt st, Func<Symbol, List<CStmt>?> storageFor, List<CStmt> kept, Action<Symbol>? rename = null,
-        Func<CStmt, CStmt>? other = null)
+        Func<CStmt, CStmt>? other = null, bool comesBack = false)
     {
         switch (st)
         {
@@ -645,8 +640,13 @@ internal static class GotoScopeNormalizer
                     kept.Add(new ArrayStore(ad.Sym, ad.Element, count, elems) { Pos = ad.Pos });
                 }
                 break;
+            case ArrayDecl { IsVariableLength: true } ad when comesBack && storageFor(ad.Sym) is { } ahead:
+                rename?.Invoke(ad.Sym);
+                ahead.Add(new DeclStmt([new LocalDecl(ad.Sym, null)]) { Pos = ad.Pos });
+                kept.Add(ad with { IsDeclaredAhead = true });
+                break;
             case Seq q:
-                foreach (var x in q.Stmts) { SplitDecl(x, storageFor, kept, rename, other); }
+                foreach (var x in q.Stmts) { SplitDecl(x, storageFor, kept, rename, other, comesBack); }
                 break;
             default:
                 kept.Add(other is null ? st : other(st));
@@ -691,12 +691,7 @@ internal static class GotoScopeNormalizer
         DoWhile dw => dw with { Body = Declare(dw.Body, storage) },
         For fo => fo with { Body = Declare(fo.Body, storage) },
         CaseLabelStmt cl => cl with { Body = Declare(cl.Body, storage) },
-        SetjmpGuard sj => sj with
-        {
-            TryBody = sj.TryBody is { } tb ? Declare(tb, storage) : null,
-            CatchBody = sj.CatchBody is { } cb ? Declare(cb, storage) : null,
-        },
-        SetjmpCapture sc => DeclareCapture(sc, storage),
+        SetjmpRegion r => DeclareRegion(r, storage),
         Switch sw => DeclareSwitch(sw, null),
         _ => s,
     };
@@ -710,29 +705,29 @@ internal static class GotoScopeNormalizer
         return b with { Stmts = [.. storage, .. stmts] };
     }
 
-    /// <summary>A setjmp capture's body runs again after a <c>longjmp</c>, and it is no block of its own in C (it is the rest
-    /// of one, or the <c>switch</c> on the value), so its storage goes to the block around it: declared inside, a variable
-    /// would be reset on the second run.</summary>
-    private static CStmt DeclareCapture(SetjmpCapture sc, List<CStmt> storage)
+    /// <summary>What a <c>longjmp</c> comes back to runs again, and it is no block of its own in C (it is the rest of one), so
+    /// its storage goes to the block around it: declared inside, a variable would be reset on the second run. So does that of a
+    /// <c>switch</c> it starts with, which is one on the value: another case finds what the last one left.</summary>
+    private static CStmt DeclareRegion(SetjmpRegion r, List<CStmt> storage)
     {
-        switch (sc.Body)
+        var afterGoto = false;
+        var body = new List<CStmt>();
+        var rest = r.Body.Stmts;
+        if (rest is [Switch onValue, ..])
         {
-            case Block b:
-                var afterGoto = false;
-                var stmts = DeclareList(b.Stmts, storage, ref afterGoto);
-                return sc with { Body = b with { Stmts = stmts } };
-            case Switch sw:
-                return sc with { Body = DeclareSwitch(sw, storage) };
-            default:
-                return sc with { Body = Declare(sc.Body, storage) };
+            body.Add(DeclareSwitch(onValue, storage));
+            afterGoto = ContainsGoto(onValue);
+            rest = rest.Skip(1).ToList();
         }
+        body.AddRange(DeclareList(rest, storage, ref afterGoto, comesBack: r.Point is not null));
+        return r with { Body = r.Body with { Stmts = body } };
     }
 
     /// <summary>One statement list: a declaration that follows a statement holding a <c>goto</c> puts its storage in
     /// <paramref name="storage"/>. <paramref name="alsoAhead"/> names a list for a variable that needs its storage
-    /// elsewhere whether or not a <c>goto</c> precedes it.</summary>
+    /// elsewhere whether or not a <c>goto</c> precedes it. <paramref name="comesBack"/> as for <see cref="SplitDecl"/>.</summary>
     private static List<CStmt> DeclareList(IEnumerable<CStmt> list, List<CStmt> storage, ref bool afterGoto,
-        Func<Symbol, List<CStmt>?>? alsoAhead = null)
+        Func<Symbol, List<CStmt>?>? alsoAhead = null, bool comesBack = false)
     {
         var result = new List<CStmt>();
         foreach (var st in list)
@@ -748,7 +743,7 @@ internal static class GotoScopeNormalizer
             if (next is DeclStmt or ArrayDecl or Seq)
             {
                 SplitDecl(next, sym => alsoAhead?.Invoke(sym) ?? (jumped ? storage : null), result,
-                    other: x => Declare(x, storage));
+                    other: x => Declare(x, storage), comesBack: comesBack);
             }
             else
             {
@@ -935,8 +930,7 @@ internal static class GotoScopeNormalizer
         DoWhile dw => ContainsGoto(dw.Body),
         For fo => ContainsGoto(fo.Body),
         CaseLabelStmt cl => ContainsGoto(cl.Body),
-        SetjmpGuard sj => ContainsGoto(sj.TryBody) || ContainsGoto(sj.CatchBody),
-        SetjmpCapture sc => ContainsGoto(sc.Body),
+        SetjmpRegion r => ContainsGoto(r.Body),
         Switch sw => sw.Sections.Any(sec => sec.Body.Any(ContainsGoto)),
         _ => false,
     };
@@ -1037,12 +1031,7 @@ internal static class GotoScopeNormalizer
             Labeled l => l with { Body = Walk(l.Body, inSwitch) },
             If f => f with { Then = Walk(f.Then, inSwitch), Else = f.Else is { } e ? Walk(e, inSwitch) : null },
             CaseLabelStmt cl => cl with { Body = Walk(cl.Body, inSwitch) },
-            SetjmpGuard sj => sj with
-            {
-                TryBody = sj.TryBody is { } tb ? Walk(tb, inSwitch) : null,
-                CatchBody = sj.CatchBody is { } cb ? Walk(cb, inSwitch) : null,
-            },
-            SetjmpCapture sc => sc with { Body = Walk(sc.Body, inSwitch) },
+            SetjmpRegion r => r with { Body = (Block)Walk(r.Body, inSwitch) },
             Switch sw => sw with
             {
                 Sections = sw.Sections
@@ -1069,8 +1058,7 @@ internal static class GotoScopeNormalizer
         DoWhile dw => JumpsTo(dw.Body, label),
         For fo => JumpsTo(fo.Body, label),
         CaseLabelStmt cl => JumpsTo(cl.Body, label),
-        SetjmpGuard sj => JumpsTo(sj.TryBody, label) || JumpsTo(sj.CatchBody, label),
-        SetjmpCapture sc => JumpsTo(sc.Body, label),
+        SetjmpRegion r => JumpsTo(r.Body, label),
         Switch sw => sw.Sections.Any(sec => sec.Body.Any(x => JumpsTo(x, label))),
         _ => false,
     };

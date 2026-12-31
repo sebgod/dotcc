@@ -564,42 +564,26 @@ public sealed record Goto(string Label) : CStmt;
 /// label name; the backend escapes it for emission).</summary>
 public sealed record Labeled(string Name, CStmt Body) : CStmt;
 
-/// <summary>The desugared form of a recognised <c>setjmp</c>/<c>longjmp</c> guard
-/// (<c>if (setjmp(env) [== 0]) THEN [else ELSE]</c>). Real C's "setjmp returns
-/// twice" has no structured-control-flow equivalent, so codegen lowers this to
-/// <c>token = arm(env); try { TryBody } catch (LongJmpException __jmp)
-/// when (__jmp.Token == token) { CatchBody }</c>. <see cref="TryBody"/> is the path
-/// taken on setjmp's direct (zero) return; <see cref="CatchBody"/> is the longjmp
-/// re-entry path (null for the no-recovery swallow shape — Lua's <c>LUAI_TRY</c>).
-/// <see cref="Env"/> is the <c>jmp_buf</c>, which gets a number that no other has, so
-/// a <c>longjmp</c> to another setjmp passes this one by.</summary>
-public sealed record SetjmpGuard(CExpr Env, CStmt? TryBody, CStmt? CatchBody) : CStmt;
+/// <summary>A call of <c>setjmp</c> with the buffer <see cref="Env"/>, as the place in its function where control comes back: right
+/// before the statement that follows, which reads what <c>setjmp</c> returns from <see cref="Value"/>. The C binder makes these, and
+/// <see cref="SetjmpRegions"/> makes <see cref="SetjmpRegion"/>s of them before a back end sees the function.</summary>
+public sealed record SetjmpPoint(CExpr Env, Symbol Value) : CStmt;
 
-/// <summary>The desugared form of a VALUE-CAPTURING <c>setjmp</c> — <c>T r =
-/// setjmp(env); …rest…</c> / <c>r = setjmp(env); …rest…</c> / <c>switch
-/// (setjmp(env)) {…}</c>. Unlike <see cref="SetjmpGuard"/> (an <c>if</c> that only
-/// tests zero-vs-nonzero), this preserves the actual value <c>longjmp</c> passes,
-/// which the <c>rest</c> (a <c>switch</c>/<c>if</c> on <see cref="Target"/>) branches
-/// on. Real C's "setjmp returns twice" is modeled faithfully with goto-restart —
-/// the backend emits:
+/// <summary>Statements that start over when a <c>longjmp</c> comes back to a <c>setjmp</c> of this call of the function, whose number
+/// <see cref="Frame"/> holds. <see cref="Value"/> has what it passed then. The region is the one behind the <c>setjmp</c> of the number
+/// <see cref="Number"/>, and any other <c>longjmp</c> passes it by; or <see cref="Point"/> gets the number of the <c>setjmp</c>, and
+/// <see cref="Body"/> goes there (<see cref="SetjmpRegions"/>).
 /// <code>
-///   token = arm(Env);
-///   __setjmp_Id:
+///   __setjmp_1:
 ///   try { Body }
-///   catch (LongJmpException __jmp) when (__jmp.Token == token)
-///   { Target = (T)__jmp.Value; goto __setjmp_Id; }
-/// </code>
-/// <see cref="Body"/> runs first with <see cref="Target"/> already reset to 0 (a
-/// preceding decl/assignment the builder emits); a matching <c>longjmp</c> is caught,
-/// <see cref="Target"/> takes the jump value, and the body re-runs from the label —
-/// so its own branch on the value diverges to the recovery path exactly as C resumes
-/// after <c>setjmp</c>. The synthetic label is unique via <see cref="Id"/>.</summary>
-public sealed record SetjmpCapture(CExpr Env, CExpr Target, CStmt Body, int Id) : CStmt;
+///   catch (longjmp to this Frame, and to the setjmp of this Number) { Value = …; goto __setjmp_1; }
+/// </code></summary>
+public sealed record SetjmpRegion(int Number, Symbol Frame, Symbol Value, Symbol? Point, Block Body) : CStmt;
 
 /// <summary>A Zig <c>defer</c> / <c>errdefer</c>-guarded region (Milestone H). Produced
 /// by <c>ZigLowering</c>'s block restructuring: each <c>defer</c>/<c>errdefer</c> wraps the
 /// statements that follow it within its block, so nesting in lexical order yields Zig's LIFO
-/// cleanup. The C# backend renders it via the try-precedent of <see cref="SetjmpGuard"/>:
+/// cleanup. The C# backend renders it via the try-precedent of <see cref="SetjmpRegion"/>:
 /// <c>defer</c> (<see cref="OnErrorOnly"/> = false) → <c>try { Body } finally { Cleanup }</c>
 /// (the finally fires on EVERY exit — fall-through, return, break, continue, throw);
 /// <c>errdefer</c> (<see cref="OnErrorOnly"/> = true) → <c>try { Body } catch (ZigErrorReturn)
@@ -673,8 +657,7 @@ internal static class StmtTree
         Labeled l => [l.Body],
         CaseLabelStmt cl => [cl.Body],
         Switch sw => sw.Sections.SelectMany(section => section.Body),
-        SetjmpGuard sj => new[] { sj.TryBody, sj.CatchBody }.OfType<CStmt>(),
-        SetjmpCapture sc => [sc.Body],
+        SetjmpRegion r => [r.Body],
         DeferGuard dg => [dg.Body, dg.Cleanup],
         _ => [],
     };
@@ -714,8 +697,8 @@ internal static class StmtTree
                 case Switch sw: E(sw.Subject); foreach (var sec in sw.Sections) { foreach (var x in sec.Body) { S(x); } } break;
                 case Labeled lab: S(lab.Body); break;
                 case CaseLabelStmt cl: S(cl.Body); break;
-                case SetjmpGuard sj: E(sj.Env); S(sj.TryBody); S(sj.CatchBody); break;
-                case SetjmpCapture sc: E(sc.Env); E(sc.Target); S(sc.Body); break;
+                case SetjmpPoint sp: E(sp.Env); break;
+                case SetjmpRegion sr: S(sr.Body); break;
                 case Break or Continue or Goto or FallthroughMarker: break;
                 default: unknown?.Invoke(); break;
             }
@@ -766,6 +749,10 @@ public sealed record ArrayDecl(Symbol Sym, CType Element, CExpr? CountExpr, IRea
     /// <summary>Whether this is a variable-length array: its count is no constant expression. A constant need not be a
     /// number here, since only C# knows some sizes (<c>char b[sizeof(va_list)]</c>).</summary>
     public bool IsVariableLength => CountExpr is { } count && IsVariableCount(count);
+
+    /// <summary>Whether the pointer to the array was declared before, so that this only gives it storage. The C# back end sets
+    /// it for a variable-length array in a <see cref="SetjmpRegion"/>.</summary>
+    public bool IsDeclaredAhead { get; init; }
 
     /// <summary>Whether <paramref name="count"/>, an array's number of elements, is no constant expression.</summary>
     public static bool IsVariableCount(CExpr count)
@@ -860,6 +847,9 @@ public sealed record FuncDef(Symbol Sym, IReadOnlyList<Symbol> Params, Block Bod
     /// <summary>Whether native code may call it: C# <c>[UnmanagedCallersOnly]</c> with the C calling convention, which
     /// no managed call reaches by name.</summary>
     public bool IsUnmanagedCdecl { get; init; }
+
+    /// <summary>Whether it calls <c>setjmp</c>, so that <see cref="SetjmpRegions"/> has to see to it.</summary>
+    public bool CallsSetjmp { get; init; }
 }
 
 /// <summary>A file-scope variable.</summary>

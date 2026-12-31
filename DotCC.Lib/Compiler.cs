@@ -96,6 +96,7 @@ public static partial class Compiler
         Frontends.IFrontend frontend = anyZig ? new Frontends.ZigFrontend() : new Frontends.CFrontend();
         var ir = anyZig && anyC ? BuildMixedIr(request) : frontend.BuildIr(request);
         ir.LinkNames(objectKey);
+        Ir.SetjmpRegions.Run(ir);
         new Ir.MallocPromotion(ir).Run();
         return ir;
     }

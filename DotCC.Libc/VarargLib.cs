@@ -2,7 +2,7 @@
 
 namespace DotCC.Libc;
 
-// VaArg / VaList are NESTED in Libc (like LongJmpToken) so the predefined-type
+// VaArg / VaList are NESTED in Libc so the predefined-type
 // alias the emitter writes — `using unsafe va_list = Libc.VaList;` — resolves,
 // while `using static DotCC.Libc.Libc;` still brings them into scope by bare name for the
 // `params VaArg[]` / `new VaList(...)` the emitter generates.
