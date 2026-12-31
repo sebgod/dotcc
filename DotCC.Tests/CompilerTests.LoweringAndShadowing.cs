@@ -817,6 +817,25 @@ public sealed partial class CompilerTests
         finally { File.Delete(src); }
     }
 
+    /// <summary>In C a local begins where it is declared, and the name means the global one before that. In C# the local has the
+    /// whole block (CS0841), so it gets another name. End-to-end in <c>local-after-global/</c>.</summary>
+    [Theory]
+    [InlineData("int a = n; int n = 2; return a + n;", "int a = n;", "int n__1 = 2;", "return a + n__1;")]
+    [InlineData("int a; { a = n; } int n = 2; return a + n;", "a = n;", "int n__1 = 2;", "return a + n__1;")]
+    [InlineData("int a = f(1); int f = 2; return a + f;", "int a = f(1);", "int f__1 = 2;", "return a + f__1;")]
+    [InlineData("int a = n; { int n = 2; a += n; } return a + n;", "int a = n;", "int n = 2;", "return a + n;")]
+    [InlineData("int n = 2; return n;", "int n = 2;", "return n;", "int f(int x)")]
+    public void A_local_declared_after_a_use_of_the_global_is_renamed(string body, params string[] expected)
+    {
+        var src = WriteTemp("int n = 1; int f(int x) { return x; } int main(void) { " + body + " }");
+        try
+        {
+            var emitted = Compiler.EmitCSharp(new[] { src });
+            foreach (var text in expected) { emitted.ShouldContain(text); }
+        }
+        finally { File.Delete(src); }
+    }
+
     [Fact]
     public void Unshadowed_locals_keep_their_names()
     {

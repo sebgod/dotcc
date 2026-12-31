@@ -166,6 +166,7 @@ limits-constants
 line-continuation
 line-directive
 literal-objects
+local-after-global
 local-type-def
 locale-c
 loop-arrays

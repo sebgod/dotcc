@@ -186,6 +186,10 @@ public sealed class SymbolTable
         internal Dictionary<string, Symbol> Names { get; } = new(StringComparer.Ordinal);
         internal List<Action>? Swaps { get; set; }
 
+        /// <summary>The emitted names of the functions and file-scope objects used in this scope so far, or in one inside it.
+        /// C's local begins where it is declared, and before that the name means the global one; C#'s has the whole block.</summary>
+        internal HashSet<string>? GlobalsUsed { get; set; }
+
         /// <summary>Undo this scope's tied changes, the latest first.</summary>
         internal void Undo()
         {
@@ -262,6 +266,7 @@ public sealed class SymbolTable
     {
         var scope = _scopes[^1];
         _scopes.RemoveAt(_scopes.Count - 1);
+        if (scope.GlobalsUsed is { } used && !AtFileScope) { (_scopes[^1].GlobalsUsed ??= new(StringComparer.Ordinal)).UnionWith(used); }
         scope.Undo();
     }
 
@@ -355,10 +360,10 @@ public sealed class SymbolTable
         else
         {
             var emitted = escaped;
-            if (_names.ForbidsShadowing && _usedNames.Contains(emitted))
+            if (_names.ForbidsShadowing && IsUsed(emitted))
             {
                 var k = 1;
-                while (_usedNames.Contains(emitted = _names.Uniquify(escaped, k))) { k++; }
+                while (IsUsed(emitted = _names.Uniquify(escaped, k))) { k++; }
             }
             sym.TargetName = emitted;
         }
@@ -366,6 +371,8 @@ public sealed class SymbolTable
         _usedNames.Add(sym.TargetName);
         _scopes[^1].Names[sym.Name] = sym;
         return sym;
+
+        bool IsUsed(string name) => _usedNames.Contains(name) || _scopes[^1].GlobalsUsed is { } globals && globals.Contains(name);
     }
 
     /// <summary>Give a target name to a symbol no source name reaches: zig's unnamed <c>_</c> parameter, of which one
@@ -399,6 +406,7 @@ public sealed class SymbolTable
         }
         var atFile = AtFile(name);
         FileScopeLookups?.TryAdd(name, atFile);
+        if (atFile is { Kind: SymKind.Func or SymKind.Var } && !AtFileScope) { (_scopes[^1].GlobalsUsed ??= new(StringComparer.Ordinal)).Add(atFile.TargetName); }
         return atFile;
     }
 }
