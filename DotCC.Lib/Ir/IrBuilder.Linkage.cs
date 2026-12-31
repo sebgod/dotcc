@@ -30,13 +30,34 @@ internal sealed partial class IrBuilder
     /// <summary>The functions this unit has defined so far.</summary>
     private readonly HashSet<Symbol> _unitDefinitions = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>The types that this unit declares functions of the program with, where they have types of its own in the place of
+    /// another unit's (<see cref="ProgramTypes"/>).</summary>
+    private readonly Dictionary<Symbol, CType.Func> _signaturesHere = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The type of <paramref name="sym"/> to this unit.</summary>
+    private CType TypeHere(Symbol sym) => _signaturesHere.Count > 0 && _signaturesHere.TryGetValue(sym, out var here) ? here : sym.Type;
+
+    /// <summary>Note how this unit declares the function <paramref name="sym"/>, which others have declared before. All else that
+    /// is known of it holds here too, as the parameters that <c>int f();</c> leaves open.</summary>
+    private void NoteSignatureHere(Symbol sym, FnSig sig)
+    {
+        if (sym.Type is not CType.Func known || !Module.DifferByFile(known, SignatureType(sig))) { return; }
+        CType Here(CType there, CType here) => Module.DifferByFile(there, here) ? here : there;
+        _signaturesHere[sym] = new(Here(known.Return, sig.Return),
+            known.Params.Select((p, i) => i < sig.Params.Count ? Here(p, sig.Params[i].Type) : p).ToList(), known.Variadic);
+    }
+
     /// <summary>The function that a declaration is of: the one that a declaration in scope is of, whose linkage it has too (C11
     /// 6.2.2p4 and p5), or for one with external linkage the program's one of that name. Any other is a new one.</summary>
     private Symbol DeclareFunc(FnSig sig, bool fromSystemHeader = false)
     {
         if (_symbols.Resolve(sig.Name) is { Kind: SymKind.Func } visible) { return visible; }
         if (_symbols.AtFile(sig.Name) is { Kind: SymKind.Func } hidden) { return _symbols.DeclareAlias(hidden); }
-        if (!sig.IsStatic && _externalFunctions.TryGetValue(sig.Name, out var external)) { return _symbols.DeclareAlias(external); }
+        if (!sig.IsStatic && _externalFunctions.TryGetValue(sig.Name, out var external))
+        {
+            NoteSignatureHere(external, sig);
+            return _symbols.DeclareAlias(external);
+        }
         var sym = new Symbol
         {
             Name = sig.Name,
@@ -81,6 +102,7 @@ internal sealed partial class IrBuilder
         var sym = DeclareFunc(sig, fromSystemHeader: pos.IsSystemHeader);
         // The definition says what the parameters are, which a declaration `int f();` before it need not (C11 6.7.6.3p14).
         sym.Type = SignatureType(sig);
+        _signaturesHere.Remove(sym);
         _unitDefinitions.Add(sym);
         if (!sym.IsTuLocal)
         {
@@ -184,12 +206,22 @@ internal sealed partial class IrBuilder
     }
 
     /// <summary>What every unit says of an external object holds for the object: when one takes its address, each unit that names
-    /// it has to know (<see cref="Symbol.AddressTaken"/>).</summary>
+    /// it has to know (<see cref="Symbol.AddressTaken"/>). So it is when one has another type for it than the unit that defines it
+    /// (<see cref="Symbol.DefinedType"/>), since that reads the object as it would through a pointer.</summary>
     private void LinkExternSymbols()
     {
         foreach (var (name, declared) in _externSymbols)
         {
-            var symbols = _externalObjects.TryGetValue(name, out var definition) ? [.. declared, definition.Global.Sym] : declared;
+            var symbols = declared;
+            if (_externalObjects.TryGetValue(name, out var definition))
+            {
+                var defined = definition.Global.Sym;
+                foreach (var s in declared)
+                {
+                    if (Module.DifferByFile(s.Type, defined.Type)) { (s.DefinedType, s.AddressTaken) = (defined.Type, true); }
+                }
+                symbols = [.. declared, defined];
+            }
             if (!symbols.Exists(s => s.AddressTaken)) { continue; }
             foreach (var s in symbols) { s.AddressTaken = true; }
         }
@@ -202,10 +234,10 @@ internal sealed partial class IrBuilder
 
     /// <summary>A definition with internal linkage that says the same in every unit that has it word for word, a header's
     /// <c>static inline</c> function or <c>static const</c> table, so that one copy serves them all: the
-    /// <paramref name="Symbols"/> it defines (with an object's <paramref name="Objects"/>), and what each other
-    /// <paramref name="Names"/> in it meant where it was bound.</summary>
-    private sealed record HeaderDefinition(
-        IReadOnlyList<Symbol> Symbols, IReadOnlyList<ObjectDefinition> Objects, IReadOnlyDictionary<string, Meaning> Names);
+    /// <paramref name="Symbols"/> it defines (with an object's <paramref name="Objects"/>), and what each other of the
+    /// <paramref name="Names"/> and the <paramref name="Tags"/> in it meant where it was bound.</summary>
+    private sealed record HeaderDefinition(IReadOnlyList<Symbol> Symbols, IReadOnlyList<ObjectDefinition> Objects,
+        IReadOnlyDictionary<string, Meaning> Names, IReadOnlyDictionary<string, Tag> Tags);
 
     /// <summary>The <see cref="HeaderDefinition"/>s so far, by fingerprint.</summary>
     private readonly Dictionary<Fp, List<HeaderDefinition>> _headerDefinitions = new();
@@ -218,8 +250,13 @@ internal sealed partial class IrBuilder
         if (!_headerDefinitions.TryGetValue(print, out var definitions)) { return false; }
         foreach (var definition in definitions)
         {
-            if (!definition.Symbols.All(s => _symbols.AtFile(s.Name) is null) || !definition.Names.All(n => MeansTheSame(n.Key, n.Value))) { continue; }
+            if (!definition.Symbols.All(s => _symbols.AtFile(s.Name) is null) || !definition.Names.All(n => MeansTheSame(n.Key, n.Value))
+                || !definition.Tags.All(t => _types.AtFileScope(new(t.Value.Kind, t.Key)) == NameOfType(t.Value.Type)))
+            {
+                continue;
+            }
             foreach (var s in definition.Symbols) { _symbols.DeclareAlias(s); }
+            foreach (var (name, tag) in definition.Tags) { AdoptTag(name, tag); }
             foreach (var o in definition.Objects) { _unitObjects[o.Global.Sym.Name] = o; }
             return true;
         }
@@ -243,19 +280,18 @@ internal sealed partial class IrBuilder
     private void BindHeaderDefinition(Fp print, Func<IReadOnlyList<Symbol>> bind)
     {
         var (names, globals) = (_symbols.FileScopeCount, Globals.Count);
-        var lookups = _symbols.FileScopeLookups = new Dictionary<string, Symbol?>(StringComparer.Ordinal);
-        var symbols = bind();
-        _symbols.FileScopeLookups = null;
+        IReadOnlyList<Symbol> symbols = [];
+        var lookups = _symbols.Recorded(() => symbols = bind());
         if (symbols.Count == 0 || _symbols.FileScopeCount != names + symbols.Count
             || symbols.Any(s => s is { IsTuLocal: false } or { ConstructorPriority: not null })
             || !Globals.Skip(globals).All(IsReadOnly))
         {
             return;
         }
-        var meanings = lookups.Where(n => n.Value is not { } s || !symbols.Contains(s))
+        var meanings = lookups.Names.Where(n => n.Value is not { } s || !symbols.Contains(s))
             .ToDictionary(n => n.Key, n => new Meaning(n.Value, n.Value is null ? _typedefs.GetValueOrDefault(n.Key) : null), StringComparer.Ordinal);
         if (!_headerDefinitions.TryGetValue(print, out var definitions)) { _headerDefinitions[print] = definitions = []; }
-        definitions.Add(new HeaderDefinition(symbols, _unitObjects.Values.Where(o => symbols.Contains(o.Global.Sym)).ToList(), meanings));
+        definitions.Add(new HeaderDefinition(symbols, _unitObjects.Values.Where(o => symbols.Contains(o.Global.Sym)).ToList(), meanings, lookups.Tags));
     }
 
     /// <summary>Whether nothing can change the object <paramref name="g"/>: it is <c>const</c>, and no literal in its initializer

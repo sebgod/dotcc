@@ -51,4 +51,9 @@ internal static class RuntimeTypeNames
     /// <summary>True when <paramref name="name"/> is an aggregate the runtime supplies as a type nested in
     /// <c>Libc</c>, whose body a synthetic header declares for the IR only.</summary>
     internal static bool IsRuntimeOwnedAggregate(string name) => RuntimeOwned.Contains(name);
+
+    /// <summary>True when the C name <paramref name="name"/> is, in the IR, a type that the runtime supplies: one of those, or a
+    /// typedef's name that the headers leave to it (<c>FILE</c>). A type of the program's own goes by another name.</summary>
+    internal static bool IsRuntimes(string name)
+        => RuntimeOwned.Contains(name) || System.Array.IndexOf(Compiler.PredefinedTypeNames, name) >= 0;
 }

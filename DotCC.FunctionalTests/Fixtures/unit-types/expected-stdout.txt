@@ -1,0 +1,9 @@
+main: 3 5 4
+queues: 15 18 76 34
+current: 18 1 18
+stored: 15 18 15
+left: 15 6
+pairs: 2 3.0 7 2.5 8
+private: 113 15 77 9 6 17
+queue: 7 3 8 30
+best: 8 3.0

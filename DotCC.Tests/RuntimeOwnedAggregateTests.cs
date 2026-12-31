@@ -120,6 +120,19 @@ public sealed class RuntimeOwnedAggregateTests
         }
     }
 
+    /// <summary>A type that a header leaves to the program, such as <c>DIR</c>, is one the runtime has no name for, so what a
+    /// function of the runtime returns is cast to it, unless nothing reads the value: C# takes no cast as a statement
+    /// (CS0201).</summary>
+    [Theory]
+    [InlineData("opendir(\".\");", @"(?m)^ *opendir\(")]
+    [InlineData("(void)opendir(\".\");", @"(?m)^ *opendir\(")]
+    [InlineData("for (opendir(\".\"); n < 1; n++) { }", @"for \(opendir\(")]
+    [InlineData("DIR *d = opendir(\".\"); n = d != 0;", @"DIR\* d = \(DIR\*\)opendir\(")]
+    [InlineData("n = closedir(opendir(\".\"));", @"closedir\(\(DIR\*\)opendir\(")]
+    [InlineData("n = readdir(opendir(\".\"))->d_name[0];", @"\(\(dirent\*\)readdir\(\(DIR\*\)opendir\(.*\)\)\)->d_name")]
+    public void A_result_the_runtime_cannot_name_is_cast_where_it_is_read(string body, string expected) =>
+        EmitC("#include <dirent.h>\nint main(void) { int n = 0; " + body + " return n; }").ShouldMatch(expected);
+
     [Fact]
     public void The_backend_emits_no_second_runtime_owned_type()
     {
@@ -169,15 +182,15 @@ public sealed class RuntimeOwnedAggregateTests
     public void A_program_that_defines_its_own_struct_tm_emits_it()
     {
         // Only a body in a synthetic header is runtime-owned. Without <time.h> a program may define its own
-        // `struct tm`, which is emitted like any other type (a top-level type wins over `using static DotCC.Libc.Libc;`).
+        // `struct tm`, which is emitted like any other type. The name stays the runtime's: another file can use that one.
         const string source = "struct tm { int x; };\nint main(void) { struct tm t = { 7 }; return t.x; }\n";
         var path = WriteTemp(source);
         IrModule ir;
         try { ir = new CFrontend().BuildIr(new FrontendRequest(new[] { path })); }
         finally { File.Delete(path); }
-        ir.Types.Single(t => t.Name == "tm").IsRuntimeOwned.ShouldBeFalse();
+        ir.Types.Single(t => t.Name == "tm__1").IsRuntimeOwned.ShouldBeFalse();
 
-        Regex.IsMatch(EmitC(source), @"(?m)^(?:[a-z]+ )*struct tm\b").ShouldBeTrue();
+        Regex.IsMatch(EmitC(source), @"(?m)^(?:[a-z]+ )*struct tm__1\b").ShouldBeTrue();
     }
 
     [Fact]

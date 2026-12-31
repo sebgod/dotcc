@@ -1,0 +1,65 @@
+#nullable enable
+
+using System.Collections.Generic;
+using DotCC.Ir;
+
+namespace DotCC.Backends;
+
+/// <summary>
+/// What goes from one C file of the program to another. Each file has its own idea of a type (<see cref="ProgramTypes"/>): one
+/// defines <c>struct state</c> and returns a pointer to it, another has only heard of the tag, and a third has a private struct of
+/// that name. To C the first two mean one type. C# sees two, so where a file uses a function or an object that another one
+/// defines, the value is converted from the type it has there to the one it has here, and an argument the other way.
+/// </summary>
+internal sealed partial class CSharpBackend
+{
+    /// <summary>The type of the function <paramref name="s"/> as the program defines it, if a file can have another idea of it; else
+    /// null.</summary>
+    private CType.Func? DefinedSignature(Symbol? s) =>
+        _module is { FileTypes.Count: > 0 } && s is { Kind: SymKind.Func } ? s.Type.Unqualified as CType.Func : null;
+
+    /// <summary>The value of a call. C# can have another type for it than the file that makes the call: a function of the runtime
+    /// cannot name a type that the program itself defines (<c>opendir</c>'s <c>DIR</c>), and one of another file returns what that
+    /// file has for the type.</summary>
+    private (string Text, int Precedence) CallValue(Call c)
+    {
+        var text = CallText(c);
+        var type = c.Type.Unqualified;
+        var differs = c.CalleeSym is { FromSystemHeader: true }
+            ? type is CType.Pointer { Pointee.Unqualified: CType.Named { Name: var name } } && ProgramDefinesType(name)
+            : DefinedSignature(c.CalleeSym) is { } defined && _module?.DifferByFile(defined.Return, type) == true;
+        return !differs ? (text, PPostfix)
+            : type is CType.Named ? (View(text, Cs(DefinedSignature(c.CalleeSym)?.Return.Unqualified ?? type), Cs(type)), PPostfix)
+            : ($"({Cs(type)}){text}", PUnary);
+    }
+
+    /// <summary>The argument <paramref name="arg"/> for a parameter that is <paramref name="here"/> in the file that calls the
+    /// function, and <paramref name="there"/> where it is defined. A struct has the same members in both, so its bytes are the
+    /// value.</summary>
+    private string ArgumentTo(CExpr arg, CType here, CType there)
+    {
+        if (_module?.DifferByFile(here, there) != true) { return CoercedArg(arg, here); }
+        return there.Unqualified is CType.Named ? View(CoercedArg(arg, here), Cs(here.Unqualified), Cs(there.Unqualified))
+            : TryCoerceCast(arg, there, out var text) ? text
+            : Sub(new Cast(there, arg) { Type = there }, PAssign);
+    }
+
+    /// <summary>The spelling of a function that a file names as a value: a method group, which has the type the function is defined
+    /// with, or, if the file declares it with types of its own, a pointer of that type.</summary>
+    private (string Text, int Precedence) FunctionValue(VarRef function)
+    {
+        var text = $"&{function.Sym.TargetName}";
+        return DefinedSignature(function.Sym) is { } defined && _module?.DifferByFile(defined, function.Type) == true
+            ? ($"({Cs(function.Type)})({Cs(defined)}){text}", PUnary)
+            : (text, PUnary);
+    }
+
+    /// <summary>The spelling of the object that <paramref name="s"/> declares <c>extern</c> with a type of its file's own, where the
+    /// program's object is named <paramref name="name"/> and has the type <paramref name="defined"/>. (A pointer is stored so that
+    /// each file reads it as the type it has there, <see cref="NintStorage"/>.)</summary>
+    private string ObjectOfOtherFile(Symbol s, string name, CType defined) => (s.Type.Unqualified, defined.Unqualified) switch
+    {
+        (CType.Array here, CType.Array there) => $"(({Cs(new CType.Pointer(here.Element))}){name})",
+        var (here, there) => $"System.Runtime.CompilerServices.Unsafe.As<{Cs(there)}, {Cs(here)}>(ref {name})",
+    };
+}

@@ -262,19 +262,20 @@ internal sealed partial class IrBuilder
         if (layout.IsDefault && !fields.Exists(f => f.Packed || f.Align > 0 || Module.HoldsGnuLayout(f.Type))) { return; }
         for (var i = 0; i < fields.Count; i++) { fields[i] = fields[i] with { Packed = false, Align = 0 }; }
         WarnLayout(at,
-            $"'packed' / 'aligned' ignored in {Describe(name, isUnion)}: dotcc does not know the size of '{new CType.Named(unsized).Describe()}', "
+            $"'packed' / 'aligned' ignored in {Describe(name, isUnion)}: dotcc does not know the size of '{SpelledType(new CType.Named(unsized))}', "
             + "so it cannot place the members after it");
     }
 
-    private static string Describe(string name, bool isUnion) =>
-        $"{(isUnion ? "union" : "struct")}{(name.StartsWith("__Anon", StringComparison.Ordinal) ? "" : $" '{name}'")}";
+    /// <summary>The aggregate <paramref name="name"/> as a warning says it: its kind, and its tag if it has one.</summary>
+    private string Describe(string name, bool isUnion) =>
+        $"{(isUnion ? "union" : "struct")}{(IsUntagged(name) ? "" : $" '{_types.CName(name)}'")}";
 
     /// <summary>Warn of a registered aggregate whose packed bit-fields gcc places elsewhere.</summary>
     private void WarnPackedBitFields(string name, bool isUnion, Item at)
     {
         if (Module.GccSizeIfBitFieldsDiffer(name) is not { } gccSize) { return; }
         var size = Module.SizeOfConst(new CType.Named(name)) ?? 0;
-        var what = $"{(isUnion ? "union" : "struct")}{(name.StartsWith("__Anon", StringComparison.Ordinal) ? "" : " " + name)}";
+        var what = $"{(isUnion ? "union" : "struct")}{(IsUntagged(name) ? "" : " " + _types.CName(name))}";
         WarnLayout(at,
             $"packed bit-fields in '{what}' are not laid out as gcc does: dotcc keeps each in a storage unit of its type, "
             + $"so the size is {size} where gcc's is {gccSize}");
