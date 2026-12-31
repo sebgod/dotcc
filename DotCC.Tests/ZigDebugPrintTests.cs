@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Text.RegularExpressions;
 using Shouldly;
 using Xunit;
 
@@ -10,7 +11,7 @@ namespace DotCC.Tests;
 /// <summary>
 /// Emit pins for curated <c>std.debug.print</c> (wall-plan W6) — the biggest remaining <c>std</c> idiom,
 /// and the last brick of the monomorphization arc. Like real Zig, <c>std.debug.print("{d}\n", .{n})</c>
-/// writes to STDERR: it lowers to <c>fprintf(stderr, "&lt;C-fmt&gt;").Arg(…).Done()</c> over dotcc's
+/// writes to STDERR: it lowers to <c>Libc.fprintf(Libc.stderr, "&lt;C-fmt&gt;").Arg(…).Done()</c> over dotcc's
 /// existing printf-builder. The comptime format string is parsed AT LOWERING TIME (no reflection) and its
 /// <c>{…}</c> placeholders paired positionally with the tuple elements, each translated to the equivalent
 /// C conversion (<c>{d}</c>/<c>{}</c> → <c>%d</c>, <c>{s}</c> → <c>%s</c>, <c>{c}</c> → <c>%c</c>,
@@ -22,11 +23,13 @@ namespace DotCC.Tests;
 [Collection("ZigFrontend")]
 public sealed class ZigDebugPrintTests
 {
-    private static string EmitZig(string body)
+    private static string EmitZig(string body) => Compile(body, path => Compiler.EmitCSharp(new[] { path }));
+
+    private static string Compile(string body, Func<string, string> emit)
     {
         var path = Path.Combine(Path.GetTempPath(), $"dotcc-zigdbg-{Guid.NewGuid():N}.zig");
         File.WriteAllText(path, body);
-        try { return Compiler.EmitCSharp(new[] { path }); }
+        try { return emit(path); }
         finally { File.Delete(path); }
     }
 
@@ -43,10 +46,34 @@ public sealed class ZigDebugPrintTests
                 std.debug.print("n={d}\n", .{n});
             }
             """);
-        cs.ShouldContain("fprintf(stderr, ");     // stderr stream, not stdout
+        cs.ShouldContain("Libc.fprintf(Libc.stderr, ");     // stderr stream, not stdout
         cs.ShouldContain("%d");                     // {d} → %d
         cs.ShouldContain(".Arg(");                  // the argument rides the fluent builder
         cs.ShouldContain(".Done()");
+    }
+
+    /// <summary>What dotcc itself uses of the C library, for a print and for a <c>@bitCast</c> to an array, is the library's,
+    /// also where the program has something of that name (GH #644).</summary>
+    [Fact]
+    public void What_dotcc_uses_by_itself_is_the_library_s()
+    {
+        const string source = StdImport + """
+            var stderr: u8 = 2;
+            fn memcpy(x: u8) u8 { return x; }
+            pub fn main() void {
+                const bits: u32 = 0x01020304;
+                const bytes: [4]u8 = @bitCast(bits);
+                std.debug.print("{d} {d} {d}\n", .{ bytes[0], stderr, memcpy(7) });
+            }
+            """;
+        var cs = EmitZig(source);
+        cs.ShouldContain("Libc.memcpy(bytes, ");
+        cs.ShouldContain("Libc.fprintf(Libc.stderr, ");
+        cs.ShouldContain(".Arg(stderr).Arg(memcpy(");
+        // The wasm target has an instruction for the first, and calls the program's own.
+        var wat = Compile(source, path => Compiler.EmitWat(new[] { path }));
+        Regex.Count(wat, @"^\s*memory\.copy\r?$", RegexOptions.Multiline).ShouldBe(1);
+        Regex.Count(wat, @"^\s*call \$memcpy\r?$", RegexOptions.Multiline).ShouldBe(1);
     }
 
     [Fact]
@@ -113,7 +140,7 @@ public sealed class ZigDebugPrintTests
                 std.debug.print("hello\n", .{});
             }
             """);
-        cs.ShouldContain("fprintf(stderr, Libc.L(\"hello\\n\\0\"u8)).Done()");
+        cs.ShouldContain("Libc.fprintf(Libc.stderr, Libc.L(\"hello\\n\\0\"u8)).Done()");
     }
 
     [Fact]

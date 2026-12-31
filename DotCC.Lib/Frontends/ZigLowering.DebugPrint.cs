@@ -28,20 +28,28 @@ namespace DotCC.Frontends;
 /// struct argument, and a non-literal format or non-<c>.{…}</c> argument tuple.</para></summary>
 internal sealed partial class ZigLowering
 {
-    /// <summary>A synthetic reference to libc's <c>stderr</c> stream (a <c>FILE*</c>). Rendered verbatim
-    /// as <c>stderr</c> — the emitted program's <c>using static Libc;</c> surfaces it, and the runtime
-    /// <c>fprintf</c> routes it to <see cref="System.Console.Error"/>. Marked <c>FromSystemHeader</c> so
-    /// no declaration is emitted for it (it is provided by the spliced runtime, exactly like a libc
-    /// prototype a Zig <c>extern fn</c> call routes to by bare name).</summary>
-    private static readonly Symbol StderrSymbol = new()
+    /// <summary>What the lowering itself uses of the C library (<see cref="Symbol.IsCompilersOwn"/>). Marked
+    /// <c>FromSystemHeader</c> so no declaration is emitted for it.</summary>
+    private static Symbol LibrarySymbol(string name, SymKind kind, CType type) => new()
     {
-        Name = "stderr",
-        TargetName = "stderr",
-        Kind = SymKind.Var,
-        Type = new CType.Pointer(CType.Void),
+        Name = name,
+        TargetName = name,
+        Kind = kind,
+        Type = type,
         IsGlobal = true,
         FromSystemHeader = true,
+        IsCompilersOwn = true,
     };
+
+    /// <summary>libc's <c>stderr</c> stream (a <c>FILE*</c>), which the runtime's <c>fprintf</c> routes to
+    /// <see cref="System.Console.Error"/>.</summary>
+    private static readonly Symbol StderrSymbol = LibrarySymbol("stderr", SymKind.Var, new CType.Pointer(CType.Void));
+
+    private static readonly Symbol FprintfSymbol = LibrarySymbol("fprintf", SymKind.Func,
+        new CType.Func(CType.Int, new[] { new CType.Pointer(CType.Void), new CType.Pointer(CType.Char) }, Variadic: true));
+
+    private static readonly Symbol MemcpySymbol = LibrarySymbol("memcpy", SymKind.Func,
+        new CType.Func(new CType.Pointer(CType.Void), new[] { new CType.Pointer(CType.Void), new CType.Pointer(CType.Void), CType.ULong }, Variadic: false));
 
     /// <summary>Lower <c>std.debug.print(fmt, .{args})</c> (wall-plan W6; a registry row, the dispatcher checks the
     /// arity). Any other <c>std.debug</c> member (<c>assert</c>, <c>panic</c>, ...) has no row and is a clear cut.</summary>
@@ -67,7 +75,7 @@ internal sealed partial class ZigLowering
         // (fixed args: the stream + the format; the rest become `.Arg(…)` in order).
         var callArgs = new List<CExpr> { new VarRef(StderrSymbol) { Type = StderrSymbol.Type }, fmtExpr };
         callArgs.AddRange(argExprs);
-        return new Call("fprintf", callArgs, ParamTypes: null, CalleeSym: null) { Type = CType.Void };
+        return new Call("fprintf", callArgs, ParamTypes: null, CalleeSym: FprintfSymbol) { Type = CType.Void };
     }
 
     /// <summary>Extract the argument tuple's positional elements (<c>.{a, b, …}</c>) and lower each. An

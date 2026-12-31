@@ -476,7 +476,7 @@ internal sealed partial class ZigLowering
                     new VarRef(bitSym) { Type = arr, IsLValue = true },
                     sourceBytesPtr,
                     new LitInt(destBytes.ToString(CultureInfo.InvariantCulture), destBytes) { Type = CType.Int },
-                }) { Type = new CType.Pointer(CType.Void) }));
+                }, CalleeSym: MemcpySymbol) { Type = new CType.Pointer(CType.Void) }));
                 return new Seq(bitStmts);
             }
             var arrInit = LowerExprSink(initExpr, arr);
