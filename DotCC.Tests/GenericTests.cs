@@ -232,6 +232,27 @@ public sealed class GenericTests
         finally { File.Delete(src); }
     }
 
+    /// <summary>Two function types are the same when their return types and parameters' types are, wherever each is written.</summary>
+    [Theory]
+    [InlineData("_Generic(p, int (*)(int): 1, default: 2)", "int a = 1;")]
+    [InlineData("_Generic(f, int (*)(int): 1, default: 2)", "int a = 1;")]
+    [InlineData("_Generic(p, int (*)(long): 1, void (*)(int): 3, int (*)(int, int): 4, int (*)(int, ...): 5, default: 2)", "int a = 2;")]
+    [InlineData("_Generic(q, void (*)(int (*)(char *), int): 1, default: 2)", "int a = 1;")]
+    public void A_function_pointer_type_is_matched_by_its_parameters(string selection, string expected)
+    {
+        var src = WriteTemp($"int f(int x); void (*q)(int (*)(char *), int); int main(void) {{ int (*p)(int) = f; int a = {selection}; return a; }}");
+        try { Compiler.EmitCSharp(new[] { src }).ShouldContain(expected); }
+        finally { File.Delete(src); }
+    }
+
+    [Fact]
+    public void Two_associations_of_one_function_pointer_type_are_an_error()
+    {
+        var src = WriteTemp("int f(int x); int main(void) { return _Generic(f, int (*)(int): 1, int (*)(int): 2); }");
+        try { Should.Throw<CompileException>(() => Compiler.EmitCSharp(new[] { src })).Message.ShouldContain("'_Generic' specifies two compatible types"); }
+        finally { File.Delete(src); }
+    }
+
     [Fact]
     public void Duplicate_compatible_types_are_an_error()
     {
