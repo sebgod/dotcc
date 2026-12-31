@@ -276,6 +276,7 @@ switch-fallthrough
 switch-goto-fallthrough
 switch-truth-value
 tag-declarations
+tags-and-names
 ternary-cmp-arm
 tgmath-overload
 thread-local-init

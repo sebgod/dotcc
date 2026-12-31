@@ -55,7 +55,7 @@ public sealed class PythonHostTests
         var program = Compiler.EmitCSharp(new[] { spamC }, includeDirs: null, defines: null, emit: EmitMode.SharedLib);
         var asm = LibraryModeTests.CompileLibrary(program);
 
-        var init = asm.GetType("DotCcLib", throwOnError: true).ShouldNotBeNull()
+        var init = asm.GetType("DotCcUser.DotCcLib", throwOnError: true).ShouldNotBeNull()
             .GetMethod("PyInit_spam", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).ShouldNotBeNull();
         var host = new Host(asm.GetType("DotCC.Libc.Libc", throwOnError: true).ShouldNotBeNull().GetNestedType("PyHost").ShouldNotBeNull());
 

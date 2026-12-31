@@ -1393,7 +1393,7 @@ internal sealed partial class ZigLowering
         _lazyMethodDecls = _shared.LazyMethodDecls;
         _ir = ir;
         _names = names;
-        _symbols = new SymbolTable(names, root is null ? null : root.EmittedName);
+        _symbols = new SymbolTable(names, ir.BlockNames, root is null ? null : root.EmittedName);
         _errorCodes = errorCodes ?? new Dictionary<string, int>(System.StringComparer.Ordinal);
         _testMode = testMode;
         _moduleGraph = moduleGraph;

@@ -50,7 +50,7 @@ public sealed class LibraryModeTests
             var asm = CompileLibrary(program);
             System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(asm).ShouldNotBeNull().IsCollectible.ShouldBeFalse();
 
-            var where = (delegate*<long*>)asm.GetType("DotCcLib", throwOnError: true).ShouldNotBeNull()
+            var where = (delegate*<long*>)asm.GetType("DotCcUser.DotCcLib", throwOnError: true).ShouldNotBeNull()
                 .GetMethod("where", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).ShouldNotBeNull()
                 .MethodHandle.GetFunctionPointer();
             var before = where();
@@ -100,7 +100,7 @@ public sealed class LibraryModeTests
             var asm = CompileLibrary(program);
 
             var exports = asm.GetType("DotCcExports", throwOnError: true)!;
-            var dotCcLib = asm.GetType("DotCcLib", throwOnError: true)!;
+            var dotCcLib = asm.GetType("DotCcUser.DotCcLib", throwOnError: true)!;
 
             // Each export should have UnmanagedCallersOnly with EntryPoint == name.
             AssertExport(exports, name: "add", expectedParamCount: 2);
@@ -162,7 +162,7 @@ public sealed class LibraryModeTests
                 defines: null,
                 emit: EmitMode.SharedLib);
             var asm = CompileLibrary(program);
-            var apply = asm.GetType("DotCcLib", throwOnError: true).ShouldNotBeNull()
+            var apply = asm.GetType("DotCcUser.DotCcLib", throwOnError: true).ShouldNotBeNull()
                 .GetMethod("apply", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).ShouldNotBeNull();
             apply.Invoke(null, new object[] { 1, 7 }).ShouldBe(49);
         }

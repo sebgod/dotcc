@@ -222,8 +222,9 @@ public sealed class SymbolTable
 
     /// <summary>Construct over a specific identifier policy. Internal because the
     /// policy type is a backend detail.</summary>
-    internal SymbolTable(INameLegalizer names, System.Func<string, string>? fileScopeName = null)
+    internal SymbolTable(INameLegalizer names, HashSet<string> blockNames, System.Func<string, string>? fileScopeName = null)
     {
+        BlockNames = blockNames;
         _names = names;
         _fileScopeName = fileScopeName;
         _scopes.Add(new Scope()); // file scope
@@ -252,8 +253,8 @@ public sealed class SymbolTable
     /// nothing the table has).</summary>
     internal Dictionary<string, Symbol?>? FileScopeLookups { get; set; }
 
-    /// <summary>The emitted names of every function's parameters and locals so far.</summary>
-    internal HashSet<string> BlockNames { get; } = new(StringComparer.Ordinal);
+    /// <summary>The emitted names of every function's parameters and locals so far (<see cref="IrModule.BlockNames"/>).</summary>
+    internal HashSet<string> BlockNames { get; }
 
     /// <summary>The scope that is open now, the innermost: another one after any <see cref="EnterScope"/>.</summary>
     internal Scope Innermost => _scopes[^1];

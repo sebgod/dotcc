@@ -679,11 +679,7 @@ public static partial class Compiler
             // C-ABI exports via [UnmanagedCallersOnly].
             // </auto-generated>
             {{RuntimeUsings}}
-            using static DotCcGlobals;
-            // A global initializer can name a user function (`&fn` in a C function
-            // table), and DotCcGlobals sits outside DotCcLib, so surface DotCcLib by
-            // bare name, as the exe shell does with `using static DotCcProgram;`.
-            using static DotCcLib;{{importsUsing}}
+            using DotCcUser;{{importsUsing}}
 
             // ---- typedef'd `using` aliases (same as exe mode).
             {{usingAliases}}
@@ -691,9 +687,19 @@ public static partial class Compiler
             // resolve directly (vs. [UnmanagedCallersOnly] methods which can
             // only be invoked via function pointer from C#). External C
             // consumers reach these through the DotCcExports wrappers below.
+            // The namespace and its imports are the exe shell's: a function names
+            // a global by its bare name, a global's initializer a function (`&fn`
+            // in a C function table), and either comes before a type and before a
+            // runtime member of that name.
+            namespace DotCcUser
+            {
+            using static DotCcGlobals;
+            using static DotCcLib;
+
             internal static class DotCcLib
             {
             {{indentedFns}}
+            }
             }
 
             // C-ABI exports. Each wrapper trampoline delegates to the matching
@@ -707,11 +713,16 @@ public static partial class Compiler
             {{structDecls}}
 
             // C file-scope variables, collected as static fields (same as
-            // exe mode). DotCcLib reaches them via `using static DotCcGlobals;`
-            // — adding that import here too so library-mode emits work.
+            // exe mode).
+            namespace DotCcUser
+            {
+            using static DotCcGlobals;
+            using static DotCcLib;
+
             static class DotCcGlobals
             {
             {{globals}}}
+            }
 
             {{CondClass}}
 
