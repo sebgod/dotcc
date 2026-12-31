@@ -240,7 +240,7 @@ public sealed class ZigZeroSizeTests
     [InlineData("if (yes) (try rise(&c)) else {}", "? ErrUnion.Try(rise(&c)) : default(Unit))")]
     [InlineData("none orelse bump(&c)", "(none.HasValue ? default(Unit) : ((System.Func<nint, Unit>)(static (__a0) =>")]
     [InlineData("@memset(&buf, c)", "((System.Func<Slice<byte>, byte, Unit>)(static (__a0, __a1) => { ZigMem.Set<byte>(__a0, __a1);")]
-    [InlineData("std.debug.print(\"{}\", .{c})", "((System.Func<byte, Unit>)(static (__a0) => { fprintf(stderr,")]
+    [InlineData("std.debug.print(\"{}\", .{c})", "((System.Func<byte, Unit>)(static (__a0) => { Libc.fprintf(Libc.stderr,")]
     public void A_void_value_over_calls_that_take_a_locals_address_captures_no_local(string value, string expected)
     {
         var emitted = Emit($$"""

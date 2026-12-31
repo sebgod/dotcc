@@ -99,8 +99,8 @@ public sealed class StaticStructInitTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned(__o->name, L(\"hello, block copy\"u8), 17 * (uint)sizeof(byte));");
-            emitted.ShouldContain("CopyBlockUnaligned(__o->tag, L(\"ab\"u8), 2 * (uint)sizeof(byte));");
+            emitted.ShouldContain("System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned(__o->name, Libc.L(\"hello, block copy\"u8), 17 * (uint)sizeof(byte));");
+            emitted.ShouldContain("CopyBlockUnaligned(__o->tag, Libc.L(\"ab\"u8), 2 * (uint)sizeof(byte));");
             emitted.ShouldContain("__o->one[0] = 122;");
             emitted.ShouldNotContain("__o->name[0] =");
         }
@@ -119,7 +119,7 @@ public sealed class StaticStructInitTests
             """);
         try
         {
-            Compiler.EmitCSharp(new[] { src }).ShouldContain("CopyBlockUnaligned(__o->b, L(new byte[] { 1, 2, 3, 4, 5, 6, 7, 200, 9 }), 9 * (uint)sizeof(byte));");
+            Compiler.EmitCSharp(new[] { src }).ShouldContain("CopyBlockUnaligned(__o->b, Libc.L(new byte[] { 1, 2, 3, 4, 5, 6, 7, 200, 9 }), 9 * (uint)sizeof(byte));");
         }
         finally { File.Delete(src); }
     }

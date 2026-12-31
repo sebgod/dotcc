@@ -659,7 +659,7 @@ public sealed class ZigStdHelperShapesTests
         // GH #374 that is the static data the C front end emits too; task #75: `"ABCD".*` is the array itself, `@splat` fills a `[N]T`, and an index takes a cast builtin's type.
         cs.ShouldContain("public static Codec codec;");
         cs.ShouldContain("CopyBlockUnaligned(__o->chars, alphabet, 4 * (uint)sizeof(byte));");
-        cs.ShouldContain("CopyBlockUnaligned(__o->table, L(new byte[] { 255, 255, 255, 255, 255, 255, 255, 255 }), 8 * (uint)sizeof(byte));");
+        cs.ShouldContain("CopyBlockUnaligned(__o->table, Libc.L(new byte[] { 255, 255, 255, 255, 255, 255, 255, 255 }), 8 * (uint)sizeof(byte));");
     }
 
     [Fact]
@@ -835,7 +835,7 @@ public sealed class ZigStdHelperShapesTests
         // lost its array field (the copy-in ran before the block's locals, and the interpreter skipped it). The const is
         // now static data holding the evaluated array.
         cs.ShouldContain("public static Words__u64 Words__u64__full__static;");
-        cs.ShouldContain("CopyBlockUnaligned(__o->w, L(new ulong[] { 18446744073709551615UL, 4194303UL }), 2 * (uint)sizeof(ulong));");
+        cs.ShouldContain("CopyBlockUnaligned(__o->w, Libc.L(new ulong[] { 18446744073709551615UL, 4194303UL }), 2 * (uint)sizeof(ulong));");
     }
 
     [Fact]

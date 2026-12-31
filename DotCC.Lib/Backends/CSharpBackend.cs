@@ -126,8 +126,7 @@ internal sealed partial class CSharpBackend
 
         // Zig `@errorName` (Milestone X, part 1): emit the flat code→name table as a helper in
         // DotCcProgram — one arm per registered `error.Foo`, returning its name as a
-        // `ConstSlice<byte>` over the RVA-pinned UTF-8 bytes (`using static Libc` surfaces `L`; the
-        // spliced runtime block defines `ConstSlice`). Error names are Zig identifiers (ASCII, no
+        // `ConstSlice<byte>` over the RVA-pinned UTF-8 bytes. Error names are Zig identifiers (ASCII, no
         // escaping). Emitted only when the program names ≥1 error (so a `@errorName` call resolves).
         if (unit.ZigErrorCodes is { Count: > 0 } errNames)
         {
@@ -139,9 +138,9 @@ internal sealed partial class CSharpBackend
             foreach (var kv in errNames.OrderBy(kv => kv.Value))
             {
                 var len = System.Text.Encoding.UTF8.GetByteCount(kv.Key);
-                errorName.Append($"        {kv.Value} => new ConstSlice<byte>(L(\"{kv.Key}\"u8), {len}),\n");
+                errorName.Append($"        {kv.Value} => new ConstSlice<byte>(Libc.L(\"{kv.Key}\"u8), {len}),\n");
             }
-            errorName.Append("        _ => new ConstSlice<byte>(L(\"(unknown)\"u8), 9),\n    };");
+            errorName.Append("        _ => new ConstSlice<byte>(Libc.L(\"(unknown)\"u8), 9),\n    };");
             fns.Add(errorName.ToString());
             records.Add(new LinkRecord(LinkRecordKind.Function, "__zigErrorName", false, errorName.ToString()));
         }
@@ -2175,11 +2174,17 @@ internal sealed partial class CSharpBackend
     /// <c>DotCcGlobals.</c>-qualified when an emitted type name shadows it.</summary>
     private string GlobalName(Symbol s)
     {
+        if (s.IsCompilersOwn) { return OwnName(s); }
         if (s.IsGlobal && _module is { } unit && unit.ConstStatics.Contains(s)) { _namedConstStatics.Add(s); }
         return s.IsGlobal && _typeShadowedGlobals.Contains(s.TargetName)
             ? "DotCcGlobals." + s.TargetName
             : s.TargetName;
     }
+
+    /// <summary>The spelling of a function or an object by its own name. What dotcc itself uses of the C library
+    /// (<see cref="Symbol.IsCompilersOwn"/>) is said to be the runtime's, since by the bare name C# finds the program's
+    /// first.</summary>
+    private static string OwnName(Symbol s) => s.IsCompilersOwn ? "Libc." + s.TargetName : s.TargetName;
 
     /// <summary>The constant statics (<see cref="IrModule.ConstStatics"/>) the emitted text names so far.</summary>
     private readonly HashSet<Symbol> _namedConstStatics = new(ReferenceEqualityComparer.Instance);
@@ -4291,7 +4296,7 @@ internal sealed partial class CSharpBackend
                             && DotCC.EmitHelpers.U8Literal(elems.Select(e => (int)((((LitInt)e).Value ?? 0) & 0xFF)).ToList()) is { } u8
                                 ? u8
                                 : $"new {elemCs}[] {{ {string.Join(", ", elems.Select(e => StaticInit(e, av.Element)))} }}";
-                        stores.Add($"System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned({slot}, L({source}), {run} * (uint)sizeof({elemCs}));");
+                        stores.Add($"System.Runtime.CompilerServices.Unsafe.CopyBlockUnaligned({slot}, Libc.L({source}), {run} * (uint)sizeof({elemCs}));");
                         break;
                     }
                     for (var i = 0; i < av.Elems.Count; i++)
@@ -4880,7 +4885,7 @@ internal sealed partial class CSharpBackend
                 // pointer, so the call needs no unsafe context (NeedsUnsafe).
                 "printf" when LiteralFormat(c) is { } lit => (1, $"printf({DotCC.EmitHelpers.EncodeStringSpan(lit.Segments, out _)})"),
                 "printf" => (1, $"printf({Arg(a, 0)})"),
-                "fprintf" => (2, $"fprintf({Arg(a, 0)}, {Arg(a, 1)})"),
+                "fprintf" => (2, $"{(c.CalleeSym is { } print ? OwnName(print) : c.Callee)}({Arg(a, 0)}, {Arg(a, 1)})"),
                 "sprintf" => (2, $"sprintf({Arg(a, 0)}, {Arg(a, 1)})"),
                 "snprintf" => (3, $"snprintf({Arg(a, 0)}, {Arg(a, 1)}, {Arg(a, 2)})"),
                 "scanf" => (1, $"scanf({Arg(a, 0)})"),
@@ -4922,7 +4927,7 @@ internal sealed partial class CSharpBackend
         // back to its pointer type first.
         var target = c.CalleeSym is { Kind: SymKind.Var or SymKind.Param } v
                 ? NintStorage(v) ? $"({Expr(new VarRef(v) { Type = v.Type, IsLValue = true })})" : GlobalName(v)
-            : c.CalleeSym?.TargetName ?? DotCC.EmitHelpers.Id(c.Callee);
+            : c.CalleeSym is { } fn ? OwnName(fn) : DotCC.EmitHelpers.Id(c.Callee);
         return $"{target}({string.Join(", ", a)})";
     }
 

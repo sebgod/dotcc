@@ -101,7 +101,7 @@ public sealed class ZigComptimeRunTests
             .ShouldSatisfyAllConditions(
                 cs => cs.ShouldContain("ZigTesting.expect(false, 3)"),
                 cs => cs.ShouldContain(".Err(3)"),
-                cs => cs.ShouldContain("3 => new ConstSlice<byte>(L(\"TestUnexpectedResult\"u8), 20)"));
+                cs => cs.ShouldContain("3 => new ConstSlice<byte>(Libc.L(\"TestUnexpectedResult\"u8), 20)"));
 
     [Theory]
     [InlineData("expect(k == 1)", "TestUnexpectedResult")]

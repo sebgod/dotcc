@@ -89,6 +89,11 @@ public sealed class Symbol
     /// a user-declared proto (band-free) IS importable.</summary>
     public bool FromSystemHeader { get; init; }
 
+    /// <summary>True for a function or an object of the C library that dotcc refers to by itself, where the source names
+    /// nothing: the <c>fprintf</c> and the <c>stderr</c> of zig's <c>std.debug.print</c>. The program may have one of that
+    /// name too, so a back end that finds the program's names first says which it means (GH #644).</summary>
+    public bool IsCompilersOwn { get; init; }
+
     /// <summary>The target-neutral C-level fact that this object's address is taken
     /// (<c>&amp;x</c>) somewhere — set for any var or param at the single site every
     /// <c>&amp;</c> node is built (<see cref="IrBuilder"/>). A pure semantic flag; each

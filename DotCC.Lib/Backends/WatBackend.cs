@@ -3419,7 +3419,7 @@ internal sealed partial class WatBackend
         // inline; the libc's (compiled from C, formatting at run time) serves the rest, a format
         // that is not a literal or a stream that is not a standard one. A program's own printf
         // wins and routes through the generic path below.
-        if (c.Callee is "printf" or "fprintf" or "sprintf" or "snprintf" && !UserDefines(c.Callee)
+        if (c.Callee is "printf" or "fprintf" or "sprintf" or "snprintf" && !UserDefines(c)
             && (ExpandsInline(c) || !_defined.Contains(c.Callee)))
         {
             switch (c.Callee)
@@ -3451,7 +3451,7 @@ internal sealed partial class WatBackend
 
         // What a wasm instruction does is not a library call: the bulk-memory copies and
         // fill, and the program's end (WASI proc_exit; abort traps).
-        if (c.Callee is "memcpy" or "memmove" && !UserDefines(c.Callee)) { EmitBulkMemory(c, "memory.copy"); return; }
+        if (c.Callee is "memcpy" or "memmove" && !UserDefines(c)) { EmitBulkMemory(c, "memory.copy"); return; }
         if (c.Callee == "memset" && !UserDefines("memset")) { EmitBulkMemory(c, "memory.fill"); return; }
         // The libc's exit (WatLibc/exit.c), when the program has it, runs the atexit functions
         // and flushes the streams first, then ends in _Exit.
@@ -3724,6 +3724,10 @@ internal sealed partial class WatBackend
     /// definition (<see cref="IrModule.LibraryFunctions"/>) does not: a call the backend
     /// lowers its own way never reaches it, and one nothing else reaches is left out.</summary>
     private bool UserDefines(string name) => _defined.Contains(name) && !Unit.LibraryFunctions.Contains(name);
+
+    /// <summary>True when the program itself defines the function that <paramref name="c"/> calls. What dotcc itself calls
+    /// (<see cref="Symbol.IsCompilersOwn"/>) is the C library's, whatever the program defines.</summary>
+    private bool UserDefines(Call c) => c.CalleeSym is not { IsCompilersOwn: true } && UserDefines(c.Callee);
 
     /// <summary>True when the backend expands the printf-family call <paramref name="c"/> at
     /// compile time: its format is a string literal whose every conversion the expansion lays
