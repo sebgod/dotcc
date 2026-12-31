@@ -1460,7 +1460,7 @@ internal sealed partial class ZigLowering
         // A user-constructed custom allocator (Milestone W, part 1b): `std.mem.Allocator{ .ptr, .vtable }`
         // and the `std.mem.Allocator.VTable{ .alloc, .resize, .remap, .free }` literal it points at.
         if (t.Unqualified is CType.Allocator) { return BuildAllocatorLiteral(fieldInitItems); }
-        if (t.Unqualified is CType.Named { Name: VTableTypeName }) { return BuildAllocatorVTableLiteral(fieldInitItems); }
+        if (t.Unqualified is CType.Named { Name: RuntimeTypeNames.AllocatorVTable }) { return BuildAllocatorVTableLiteral(fieldInitItems); }
         // An array TYPE named through an alias (std.crypto.sha2's `const Iv32 = [8]u32;` then `Iv32{ 0x6A09E667, … }`).
         if (t.Unqualified is CType.Array { Count: not null } aliasedArray) { return BuildArrayInit(fieldInitItems, aliasedArray); }
         // A VECTOR type named through an alias (std.hash.XxHash3's `const Block = @Vector(8, u64);` then `Block{ … }`, task #178):
@@ -1581,7 +1581,7 @@ internal sealed partial class ZigLowering
         CType optPtr = new CType.Pointer(CType.UChar); // ?[*]u8
         CType mem = new CType.Slice(CType.UChar);      // []u8
         CType usz = CType.ULong;                       // usize
-        CType aln = new CType.Named(AlignmentTypeName); // std.mem.Alignment
+        CType aln = new CType.Named(RuntimeTypeNames.Alignment); // std.mem.Alignment
         return field switch
         {
             "alloc"  => new CType.Func(optPtr, new[] { ctx, usz, aln, usz }, false),
@@ -1610,7 +1610,7 @@ internal sealed partial class ZigLowering
                     $"std.mem.Allocator.VTable has no field '{fname}' (expected alloc / resize / remap / free)");
             members.Add(new FieldInit(fname, ftype, LowerExprSink(fi.Arg3, ftype)));
         }
-        return new StructInit(members) { Type = new CType.Named(VTableTypeName) };
+        return new StructInit(members) { Type = new CType.Named(RuntimeTypeNames.AllocatorVTable) };
     }
 
     /// <summary>Lower a <c>std.mem.Allocator{ .ptr = p, .vtable = &amp;vt }</c> literal (Milestone W,
@@ -1644,7 +1644,7 @@ internal sealed partial class ZigLowering
         var members = new List<FieldInit>
         {
             new FieldInit("Ctx", new CType.Pointer(CType.Void), ctx),
-            new FieldInit("Vtable", new CType.Named(VTableTypeName), vtable),
+            new FieldInit("Vtable", new CType.Named(RuntimeTypeNames.AllocatorVTable), vtable),
         };
         return new StructInit(members) { Type = new CType.Allocator() };
     }
@@ -1759,7 +1759,7 @@ internal sealed partial class ZigLowering
     /// literals). An enum sink resolves a bare <c>.member</c> as a tag before this is asked.</summary>
     private static string? DeclLiteralContainer(CType? sink) => sink?.Unqualified switch
     {
-        CType.Named { Name: var name } when name is not (FbaTypeName or ArenaTypeName) => name,
+        CType.Named { Name: var name } when name is not (RuntimeTypeNames.FixedBufferAllocator or RuntimeTypeNames.ArenaAllocator) => name,
         // An enum with functions (std.Io.Limit's `.limited(n)`, task #201): a decl-literal CALL is its function, as for a
         // struct. A bare `.member` at an enum sink is matched earlier, as the member.
         CType.Enum { Name: var enumName } => enumName,
@@ -2612,7 +2612,7 @@ internal sealed partial class ZigLowering
                 // `void` (and void as data, the runtime `Unit`) takes no space: std.MultiArrayList over std.array_hash_map's
                 // `Data { hash: void, … }` sizes it `@sizeOf(void)` (task #135), where C# has no `sizeof(void)`.
                 var sizedType = LowerType(bargs[0]);
-                if (sizedType.Unqualified is CType.VoidType or CType.Named { Name: "Unit" })
+                if (sizedType.Unqualified is CType.VoidType or CType.Named { Name: RuntimeTypeNames.Unit })
                 {
                     return new LitInt("0", 0) { Type = CType.ULong };
                 }

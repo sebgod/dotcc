@@ -29,12 +29,12 @@
    (`x = setjmp(env) + 1`), or a bare discarded call. */
 
 /* jmp_buf — opaque token identifying a particular setjmp site.
-   LongJmpToken is a C# class reachable through the `using static Libc;`
-   in every emitted shell; it's pre-registered as a known type name
-   in dotcc's TypeNameRewriter (see Compiler.PredefinedTypeNames) so
-   the typedef below parses without LongJmpToken needing to be a
-   keyword in dotcc's C grammar. */
-typedef LongJmpToken jmp_buf;
+   __dotcc_jmp_buf is the runtime's LongJmpToken, a C# class reachable
+   through the `using static DotCC.Libc.Libc;` in every emitted shell; it's
+   pre-registered as a known type name in dotcc's TypeNameRewriter (see
+   Compiler.PredefinedTypeNames) so the typedef below parses without
+   __dotcc_jmp_buf needing to be a keyword in dotcc's C grammar. */
+typedef __dotcc_jmp_buf jmp_buf;
 
 int setjmp(jmp_buf env);
 void longjmp(jmp_buf env, int value);

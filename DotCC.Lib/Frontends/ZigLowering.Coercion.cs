@@ -114,7 +114,7 @@ internal sealed partial class ZigLowering
         => (from.IsConst == to.IsConst || to.IsConst && !writable) && SameInMemory(from, to, writable || !to.IsConst);
 
     /// <summary>Whether a type is zig's <c>void</c>, also where it stands for a type parameter, as C#'s <c>Unit</c>.</summary>
-    private static bool IsVoid(CType type) => type.Unqualified is CType.VoidType or CType.Named { Name: "Unit" };
+    private static bool IsVoid(CType type) => type.Unqualified is CType.VoidType or CType.Named { Name: RuntimeTypeNames.Unit };
 
     // ---- what it is asked of -----------------------------------------------
 
@@ -232,7 +232,8 @@ internal sealed partial class ZigLowering
         static string Number(int n) => n.ToString(CultureInfo.InvariantCulture);
         return type.Unqualified switch
         {
-            CType.Prim or CType.Named or CType.Enum when !IsVoid(type) => MangleType(IntegerTypeOf(type) ?? type),
+            CType.Named named when !IsVoid(type) => named.Name,
+            CType.Prim or CType.Enum => MangleType(IntegerTypeOf(type) ?? type),
             CType.Float128Type => "f128",
             CType.Pointer { Pointee: var to } => "*" + (to.Unqualified is CType.VoidType ? (to.IsConst ? "const " : "") + "anyopaque" : Led(to)),
             CType.Slice s => "[" + End(s.Sentinel) + "]" + Led(s.Element),

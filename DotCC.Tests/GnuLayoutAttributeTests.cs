@@ -246,8 +246,7 @@ public sealed class GnuLayoutAttributeTests
     public void A_layout_past_a_type_of_unknown_size_is_not_applied(string declaration, string what)
     {
         var (cs, stderr) = Compile("#include <setjmp.h>\n#include <stdarg.h>\n" + declaration + "\nint main(void) { return 0; }");
-        var name = what == "'va_list'" ? "'VaList'" : "'LongJmpToken'";
-        stderr.ShouldContain("dotcc does not know the size of " + name);
+        stderr.ShouldContain("dotcc does not know the size of " + what);
         cs[cs.IndexOf("struct W\n", StringComparison.Ordinal)..].ShouldNotContain("FieldOffset");
     }
 

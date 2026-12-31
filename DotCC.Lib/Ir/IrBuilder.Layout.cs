@@ -262,7 +262,7 @@ internal sealed partial class IrBuilder
         if (layout.IsDefault && !fields.Exists(f => f.Packed || f.Align > 0 || Module.HoldsGnuLayout(f.Type))) { return; }
         for (var i = 0; i < fields.Count; i++) { fields[i] = fields[i] with { Packed = false, Align = 0 }; }
         WarnLayout(at,
-            $"'packed' / 'aligned' ignored in {Describe(name, isUnion)}: dotcc does not know the size of '{unsized}', "
+            $"'packed' / 'aligned' ignored in {Describe(name, isUnion)}: dotcc does not know the size of '{new CType.Named(unsized).Describe()}', "
             + "so it cannot place the members after it");
     }
 

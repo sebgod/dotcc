@@ -491,7 +491,7 @@ internal sealed partial class ZigLowering
     internal CExpr LowerAllocatorRaw(CuratedMemberCall c, string method)
     {
         var bytes = new CType.Slice(CType.UChar);
-        var alignmentType = new CType.Named(AlignmentTypeName);
+        var alignmentType = new CType.Named(RuntimeTypeNames.Alignment);
         var (helper, paramTypes, resultType) = method switch
         {
             "rawAlloc" => ("ZigAlloc.RawAlloc", new[] { CType.ULong, alignmentType, CType.ULong }, (CType)new CType.Pointer(CType.UChar)),
@@ -624,7 +624,7 @@ internal sealed partial class ZigLowering
             s.AddressTaken = true;
         }
         var selfAddr = new Unary(UnOp.AddrOf, recv) { Type = new CType.Pointer(recv.Type) };
-        var factory = allocTy == FbaTypeName ? "ZigAlloc.FbaAllocator" : "ZigAlloc.ArenaToAllocator";
+        var factory = allocTy == RuntimeTypeNames.FixedBufferAllocator ? "ZigAlloc.FbaAllocator" : "ZigAlloc.ArenaToAllocator";
         return new Call(factory, new List<CExpr> { selfAddr },
             new List<CType> { new CType.Pointer(new CType.Named(allocTy)) }, null) { Type = new CType.Allocator() };
     }
@@ -644,7 +644,7 @@ internal sealed partial class ZigLowering
         }
         var arenaAddr = new Unary(UnOp.AddrOf, recv) { Type = new CType.Pointer(recv.Type) };
         return new Call("ZigAlloc.ArenaDeinit", new List<CExpr> { arenaAddr },
-            new List<CType> { new CType.Pointer(new CType.Named(ArenaTypeName)) }, null) { Type = CType.Void };
+            new List<CType> { new CType.Pointer(new CType.Named(RuntimeTypeNames.ArenaAllocator)) }, null) { Type = CType.Void };
     }
 
     /// <summary>Lower an instance method of the curated <c>std.mem.Alignment</c> carrier (the registry rows; std-internal code
@@ -673,7 +673,7 @@ internal sealed partial class ZigLowering
     {
         if (c.Args.Count != 1) { throw AlignmentStaticArity(c); }
         return new Call("Alignment.fromByteUnits", new List<CExpr> { LowerExprSink(c.Args[0], CType.ULong) },
-            new List<CType> { CType.ULong }, null) { Type = new CType.Named(AlignmentTypeName) };
+            new List<CType> { CType.ULong }, null) { Type = new CType.Named(RuntimeTypeNames.Alignment) };
     }
 
     /// <summary>Lower <c>Alignment.of(T)</c> (a registry row; std.Io.Writer.Allocating's <c>.of(u8)</c>): T's own alignment.</summary>
@@ -683,12 +683,12 @@ internal sealed partial class ZigLowering
         var ofAlign = _ir.AlignOfConst(LowerType(c.Args[0]));
         return new Call("Alignment.fromByteUnits",
             new List<CExpr> { new LitInt(ofAlign.ToString(CultureInfo.InvariantCulture), ofAlign) { Type = CType.ULong } },
-            new List<CType> { CType.ULong }, null) { Type = new CType.Named(AlignmentTypeName) };
+            new List<CType> { CType.ULong }, null) { Type = new CType.Named(RuntimeTypeNames.Alignment) };
     }
 
     /// <summary>The error for an Alignment static called with the wrong argument count, as a decl literal of an unknown function reports it.</summary>
     private static IrUnsupportedException AlignmentStaticArity(CuratedMemberCall c)
-        => new($"decl literal `.{c.Member}(…)`: '{AlignmentTypeName}' has no function '{c.Member}'");
+        => new($"decl literal `.{c.Member}(…)`: '{RuntimeTypeNames.Alignment}' has no function '{c.Member}'");
 
     /// <summary>Lower the call of a curated member row <paramref name="row"/> with the call context <paramref name="call"/>.</summary>
     private CExpr LowerCuratedMember(CuratedStdEntry row, CuratedMemberCall call)

@@ -19,10 +19,12 @@
    so dotcc recognises it as a builtin — exactly as clang/gcc implement it via
    __builtin_va_arg; it is not expressible as an ordinary macro. */
 
-/* va_list — a cursor over a variadic function's argument pack. VaList is a C#
-   value type reachable through `using static Libc;`; it's pre-registered as a
-   known type name in dotcc's TypeNameRewriter (Compiler.PredefinedTypeNames),
-   so this typedef parses without VaList being a keyword in the C grammar. */
-typedef VaList va_list;
+/* va_list: a cursor over a variadic function's argument pack. As in gcc and
+   clang it is a typedef of __builtin_va_list, here the runtime's VaList, a C#
+   value type reachable through `using static DotCC.Libc.Libc;`. The name is
+   pre-registered as a known type name in dotcc's TypeNameRewriter
+   (Compiler.PredefinedTypeNames), so this typedef parses without it being a
+   keyword in the C grammar. */
+typedef __builtin_va_list va_list;
 
 #endif

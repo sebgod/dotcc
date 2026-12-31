@@ -1,7 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using DotCC;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Shouldly;
 using Xunit;
 
@@ -38,6 +42,72 @@ public sealed class ProgramNamesWinTests
             emitted.ShouldContain("static class DotCcProgram2");
             FixtureRunner.CompileAndRun(emitted, Array.Empty<string>()).TrimEnd().ShouldBe("1000 98 3 1");
         }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>What types are called in the C# around a program and in the runtime, by .NET and by dotcc, and every name with a
+    /// meaning there (<see cref="EmitHelpers.TakenNames"/>): some 2,000. <c>FILE</c> is a type of every C program.</summary>
+    private static List<string> NamesAroundAProgram() =>
+        CSharpSyntaxTree.ParseText(Emit(".c", "int main(void) { return 0; }") + Compiler.RuntimeBlock(RuntimePieces.All))
+            .GetRoot(TestContext.Current.CancellationToken).DescendantTokens()
+            .Where(t => t.IsKind(SyntaxKind.IdentifierToken)).Select(t => t.ValueText).Where(name => char.IsUpper(name[0]))
+            .Concat(EmitHelpers.TakenNames).Except(["FILE"]).Distinct().Order(StringComparer.Ordinal).ToList();
+
+    /// <summary>A program has each of those names for a type, a member and a function or an object. It is compiled as a user gets
+    /// it, in one file with the runtime, where the runtime would look at the program's names if it found none of its own
+    /// (GH #644).</summary>
+    [Fact]
+    public void A_c_program_may_use_every_name_that_occurs_around_it()
+    {
+        var names = NamesAroundAProgram();
+        names.Count.ShouldBeGreaterThan(1500);
+        var (declarations, checks) = (new StringBuilder(), new StringBuilder());
+        for (var i = 0; i < names.Count; i++)
+        {
+            // A member with the name of its struct is another matter.
+            var (name, member) = (names[i], names[(i + 1) % names.Count]);
+            declarations.Append($"struct {name} {{ int {member}; }};\n");
+            declarations.Append(i % 2 == 0 ? $"static int {name}(struct {name} x) {{ return x.{member}; }}\n" : $"int {name} = {i};\n");
+            checks.Append($"{{ struct {name} v = {{ {i} }}; good += {(i % 2 == 0 ? $"{name}(v)" : name)} == v.{member}; }}\n");
+        }
+        Run(Emit(".c", $"{declarations}int main(void) {{ int good = 0;\n{checks}return good == {names.Count} ? 42 : 1; }}\n"));
+    }
+
+    /// <summary>As <see cref="A_c_program_may_use_every_name_that_occurs_around_it"/>. In zig a type, a function and a variable of
+    /// a file cannot share a name.</summary>
+    [Fact]
+    public void A_zig_program_may_use_every_name_that_occurs_around_it()
+    {
+        // `_` is no name in zig.
+        var names = NamesAroundAProgram().Except(["_"]).ToList();
+        var (declarations, checks) = (new StringBuilder(), new StringBuilder());
+        for (var i = 0; i < names.Count; i++)
+        {
+            var (name, member) = (names[i], names[(i + 1) % names.Count]);
+            declarations.Append((i % 3) switch
+            {
+                0 => $"const {name} = struct {{ {member}: u32 }};\n",
+                1 => $"fn {name}(x: u32) u32 {{ return x + 1; }}\n",
+                _ => $"var {name}: u32 = {i};\n",
+            });
+            checks.Append((i % 3) switch
+            {
+                0 => $"    {{ const v: {name} = .{{ .{member} = {i} }}; good += @intFromBool(v.{member} == {i}); }}\n",
+                1 => $"    good += @intFromBool({name}({i}) == {i + 1});\n",
+                _ => $"    good += @intFromBool({name} == {i});\n",
+            });
+        }
+        Run(Emit(".zig", $"{declarations}pub fn main() u8 {{\n    var good: u32 = 0;\n{checks}    return if (good == {names.Count}) 42 else 1;\n}}\n"));
+    }
+
+    private static void Run(string program) =>
+        FixtureRunner.CompileAndRunCapturingStreams(program, [], whole: true).ShouldBe(("", "", 42));
+
+    private static string Emit(string extension, string source)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dotcc-names-{Guid.NewGuid():N}{extension}");
+        File.WriteAllText(path, source);
+        try { return Compiler.EmitCSharp([path], emit: EmitMode.Csproj); }
         finally { File.Delete(path); }
     }
 }

@@ -143,13 +143,10 @@ internal sealed partial class IrModule
     internal long? SizeOfConst(CType t)
     {
         var element = t.Unqualified is CType.Array a ? a.FlatElement.Unqualified : t.Unqualified;
-        return element is CType.Named n && !StructFields.ContainsKey(n.Name) && !OpaqueObjects.ContainsKey(n.Name) && n.Name != UnitName ? null
+        return element is CType.Named n && !StructFields.ContainsKey(n.Name) && !OpaqueObjects.ContainsKey(n.Name) && n.Name != RuntimeTypeNames.Unit ? null
             : t.Unqualified is CType.VoidType ? t.SizeOf
             : Layout(t).Size;
     }
-
-    /// <summary>The name of the runtime's empty struct, which stands for zig's <c>void</c> as data.</summary>
-    internal const string UnitName = "Unit";
 
     /// <summary>Whether a value of type <paramref name="t"/> has size zero: <c>void</c>, the runtime's <c>Unit</c>, zig's
     /// <c>u0</c> and an enum whose tag it is, an array of length 0 or of such elements, and a tuple, a registered struct or union with nothing but such fields. A name the
@@ -164,7 +161,7 @@ internal sealed partial class IrModule
         CType.Tuple tuple => tuple.Elements.All(IsZeroSize),
         CType.Named n => StructFields.TryGetValue(n.Name, out var fields)
             ? fields.All(f => IsZeroSize(f.Type))
-            : n.Name == UnitName,
+            : n.Name == RuntimeTypeNames.Unit,
         _ => false,
     };
 
@@ -649,7 +646,6 @@ internal sealed partial class IrModule
     /// name clash no qualification covers — a loud error beats a silent miscompile.</summary>
     internal void RegisterStructType(string name, List<StructField> fields, bool isUnion, AggregateLayout layout = AggregateLayout.Default)
     {
-        RejectReservedTypeName(name, isUnion ? "union" : "struct");
         if (StructFields.TryGetValue(name, out var already)
             && (isUnion != StructIsUnion[name] || !already.SequenceEqual(fields)))
         {
@@ -789,20 +785,6 @@ internal sealed partial class IrModule
         return enumType;
     }
 
-    /// <summary>Refuse a user type whose emitted name is one the runtime or the program shell already
-    /// declares at the top level (<see cref="RuntimeTypeNames"/>) — it would transpile and then fail to
-    /// build with C# CS0101, the "bad emit" the fail-loudly rule forbids. The Zig front-end never reaches
-    /// this (it qualifies such a name); a C tag does, and renaming it is the author's call.</summary>
-    internal static void RejectReservedTypeName(string name, string kind)
-    {
-        if (RuntimeTypeNames.IsReserved(name))
-        {
-            throw new IrUnsupportedException(
-                $"the {kind} name '{name}' is reserved: dotcc's runtime declares a type of that name in the emitted "
-                + "program, so the two would collide (rename the type)");
-        }
-    }
-
     /// <summary>Add an <see cref="EnumTypeDef"/> to the emitted enum set — the one place both front-ends
     /// go through. Returns false when an IDENTICAL definition (tag type and members, in order) is already
     /// registered, and throws when a DIFFERENT one is: the emitted C# has one enum per name, so the second
@@ -811,7 +793,6 @@ internal sealed partial class IrModule
     /// legal C that dotcc's single emitted program cannot represent; Zig: two modules' same-named enums.)</summary>
     internal bool AddEnumDef(string name, CType underlying, List<EnumMember> members)
     {
-        RejectReservedTypeName(name, "enum");
         if (Enums.FirstOrDefault(e => e.Name == name) is { } existing)
         {
             if (!existing.Underlying.Equals(underlying) || !existing.Members.SequenceEqual(members))

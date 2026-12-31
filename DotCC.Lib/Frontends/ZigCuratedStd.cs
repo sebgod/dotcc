@@ -123,16 +123,16 @@ internal static class ZigCuratedStd
             MakeType: static () => new CType.Allocator(), StdFile: "mem/Allocator.zig"),
         new("std.mem.Allocator.VTable", CuratedShape.Type, CuratedKind.Scaffold,
             "G2 / #172: compiles from std's mem/Allocator.zig with the interface",
-            MakeType: static () => new CType.Named(ZigLowering.VTableTypeName)),
+            MakeType: static () => new CType.Named(RuntimeTypeNames.AllocatorVTable)),
         new("std.mem.Alignment", CuratedShape.Type, CuratedKind.Scaffold,
             "G2 / #172: compiles from std's mem/Alignment.zig",
-            MakeType: static () => new CType.Named(ZigLowering.AlignmentTypeName)),
+            MakeType: static () => new CType.Named(RuntimeTypeNames.Alignment)),
         new("std.heap.FixedBufferAllocator", CuratedShape.Type, CuratedKind.Scaffold,
             "G2 / #172: compiles from std's heap/FixedBufferAllocator.zig",
-            MakeType: static () => new CType.Named(ZigLowering.FbaTypeName)),
+            MakeType: static () => new CType.Named(RuntimeTypeNames.FixedBufferAllocator)),
         new("std.heap.ArenaAllocator", CuratedShape.Type, CuratedKind.Scaffold,
             "G2 / #172: compiles from std's heap/arena_allocator.zig",
-            MakeType: static () => new CType.Named(ZigLowering.ArenaTypeName)),
+            MakeType: static () => new CType.Named(RuntimeTypeNames.ArenaAllocator)),
         new("std.ArrayList", CuratedShape.GenericType, CuratedKind.Scaffold,
             "G4 / #172: std.ArrayList compiles from source; may stay a fast path only with a differential test against it",
             MakeGeneric: static elem => new CType.ZigList(elem)),
@@ -298,7 +298,7 @@ internal static class ZigCuratedStd
     /// <summary>True when an unknown member of the curated type <paramref name="typePath"/> is a clear "no modeled member"
     /// error (the list and the Alignment carrier); the runtime allocators' other members continue to the generic dispatch.</summary>
     public static bool ReportsUnmodeledMembers(string typePath)
-        => typePath == ListPath || typePath == NamedPaths.GetValueOrDefault(ZigLowering.AlignmentTypeName);
+        => typePath == ListPath || typePath == NamedPaths.GetValueOrDefault(RuntimeTypeNames.Alignment);
 
     /// <summary>The error for member <paramref name="member"/> of the curated type <paramref name="typePath"/> that has no row
     /// (or that a call gave the wrong argument count: <paramref name="argCount"/> &gt;= 0), listing the curated set from the rows.</summary>

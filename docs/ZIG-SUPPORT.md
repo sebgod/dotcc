@@ -560,8 +560,8 @@ share one emitted class. A cross-module container `const` (`k.Cfg.MAX`) resolves
 module-qualified in the emitted C#** (2026-09-23): an imported module's containers, reified generic instances
 inline anonymous structs and structs declared in a function emit as `<module>__<Name>` (`fmt__Alignment`, `list__Box__u8`; the module's
 path relative to the std root, else its file stem), while its own code and its importers still spell the
-plain name — so two modules may declare the same name, and a root-module type named like one of dotcc's
-runtime types (`Allocator`, `Slice`, …) emits as `root__Allocator`. (A type-returning
+plain name — so two modules may declare the same name. A type, function or variable named like one of
+dotcc's runtime types (`Allocator`, `Unit`, …) gets another name in the C#, as in a C program. (A type-returning
 body that returns another, module-qualified type-returning CALL — `return array_list.Aligned(T, null);`,
 what `std.ArrayList` itself is — resolves since the W4 lift.) The module seam's open edge, a lazy module's top-level `var` named
 from a function body, is [#162](https://github.com/sebgod/dotcc/issues/162).

@@ -2,6 +2,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using DotCC;
 using Shouldly;
@@ -79,54 +80,77 @@ public sealed class ManagedLibraryTests : IDisposable
         globals.GetField("counter").ShouldNotBeNull().GetValue(null).ShouldBe(40);
     }
 
-    [Fact]
-    public void A_program_linked_against_a_managed_library_shares_its_objects_types_and_runtime()
+    /// <summary>What the C program <paramref name="main"/> prints, linked against a managed library of the units
+    /// <paramref name="library"/>.</summary>
+    private string RunLinked(string main, params string[] library)
     {
         var libDir = Path.Combine(_dir, "lib");
         Directory.CreateDirectory(libDir);
-        var (library, manifest) = Compiler.LinkAssembly(new[]
-        {
-            Object("a.c", """
-                struct point { int x, y; };
-                int counter = 0;
-                int add(int x) { counter += x; return counter; }
-                int area(struct point *p) { return p->x * p->y; }
-                """),
-            Object("b.c", """
-                extern int counter;
-                int *counter_addr(void) { return &counter; }
-                """),
-        }, "mylib");
+        var (image, manifest) = Compiler.LinkAssembly(library.Select((source, i) => Object($"lib{i}.c", source)).ToArray(), "mylib");
         File.WriteAllText(Path.Combine(libDir, Compiler.LibraryManifestFile("mylib")), manifest);
-
-        // The program declares what it uses, as a C program does from a library's header.
-        var program = Compiler.LinkObjects(new[]
-        {
-            Object("main.c", """
-                #include <stdio.h>
-                struct point { int x, y; };
-                extern int counter;
-                int add(int x);
-                int area(struct point *p);
-                int *counter_addr(void);
-                int main(void) {
-                    struct point p = { 3, 4 };
-                    add(5);
-                    add(2);
-                    printf("%d %d %d\n", counter, area(&p), counter_addr() == &counter);
-                    return 0;
-                }
-                """),
-        }, EmitMode.Csproj, imports: new ImportOptions(new[] { "mylib" }, new[] { libDir }, Array.Empty<string>()));
+        var program = Compiler.LinkObjects(new[] { Object("main.c", main) }, EmitMode.Csproj,
+            imports: new ImportOptions(new[] { "mylib" }, new[] { libDir }, Array.Empty<string>()));
 
         // One load context, where the program's reference to the library resolves.
         var context = new System.Runtime.Loader.AssemblyLoadContext($"dotcc-linked-{Guid.NewGuid():N}", isCollectible: false);
-        var (_, reference) = LibraryModeTests.CompileLibrary(library, "mylib", context);
+        var (_, reference) = LibraryModeTests.CompileLibrary(image, "mylib", context);
         var (stdout, stderr, exit) = FixtureRunner.CompileAndRunCapturingStreams(program, Array.Empty<string>(), new[] { reference }, context);
         stderr.ShouldBeEmpty();
         exit.ShouldBe(0);
-        stdout.ShouldBe("7 12 1\n");
+        return stdout;
     }
+
+    // The programs declare what they use, as a C program does from a library's header.
+    [Fact]
+    public void A_program_linked_against_a_managed_library_shares_its_objects_types_and_runtime()
+        => RunLinked("""
+            #include <stdio.h>
+            struct point { int x, y; };
+            extern int counter;
+            int add(int x);
+            int area(struct point *p);
+            int *counter_addr(void);
+            int main(void) {
+                struct point p = { 3, 4 };
+                add(5);
+                add(2);
+                printf("%d %d %d\n", counter, area(&p), counter_addr() == &counter);
+                return 0;
+            }
+            """, """
+            struct point { int x, y; };
+            int counter = 0;
+            int add(int x) { counter += x; return counter; }
+            int area(struct point *p) { return p->x * p->y; }
+            """, """
+            extern int counter;
+            int *counter_addr(void) { return &counter; }
+            """).ShouldBe("7 12 1\n");
+
+    /// <summary>A name with a meaning in the C# around a program is another one there (GH #644). The library and the program,
+    /// which are compiled apart, call it the same.</summary>
+    [Fact]
+    public void A_library_and_its_program_may_use_the_names_that_C_sharp_uses()
+        => RunLinked("""
+            #include <stdio.h>
+            struct Unit { int GetType; };
+            extern int System;
+            int Cond(struct Unit *Libc);
+            int Path(int File);
+            int main(void) {
+                struct Unit Program = { 20 };
+                System++;
+                printf("%d %d\n", Cond(&Program), Path(System));
+                return 0;
+            }
+            """, """
+            struct Unit { int GetType; };
+            int System = 1;
+            int Cond(struct Unit *Libc) { return Libc->GetType * System; }
+            """, """
+            extern int System;
+            int Path(int File) { return File + System; }
+            """).ShouldBe("40 4\n");
 
     [Fact]
     public void A_program_dlopens_an_extension_linked_against_its_library_and_calls_into_it()

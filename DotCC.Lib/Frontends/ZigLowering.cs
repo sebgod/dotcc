@@ -1129,14 +1129,6 @@ internal sealed partial class ZigLowering
         return ZigCuratedStd.FindByFile(relative)?.MakeType is { } make ? make() : null;
     }
 
-    /// <summary>The IR name for a container this module declares under source name
-    /// <paramref name="name"/>: <c>prefix__name</c> in an imported module, the name itself in a root unit.
-    /// The plain source name still resolves inside the module (it maps to the qualified type); only the
-    /// EMITTED name is qualified, which is what has to be unique program-wide.
-    /// <para>A ROOT unit's name is qualified too when it is one the runtime declares
-    /// (<see cref="RuntimeTypeNames"/> — <c>const Allocator = struct {…}</c> would otherwise emit a second
-    /// C# <c>Allocator</c> and fail to build): <c>root__Allocator</c>. So is a later root's
-    /// (<see cref="ZigRootUnit.TypeName"/>).</para></summary>
     /// <summary>True when an import spec, read relative to this module's directory, names the configured
     /// std ROOT (<c>std.zig</c> itself, as std's own files import it).</summary>
     private bool IsStdRootSpec(string spec)
@@ -1146,10 +1138,14 @@ internal sealed partial class ZigLowering
         return string.Equals(full, System.IO.Path.GetFullPath(stdRoot), System.StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>The IR name for a container this module declares under source name
+    /// <paramref name="name"/>: <c>prefix__name</c> in an imported module, the name itself in a root unit.
+    /// The plain source name still resolves inside the module (it maps to the qualified type); only the
+    /// EMITTED name is qualified, which is what has to be unique program-wide. A later root's is qualified too
+    /// (<see cref="ZigRootUnit.TypeName"/>).</summary>
     private string QualifyTypeName(string name) => _modulePrefix is { } p
         ? $"{p}__{name}"
-        : _root?.TypeName(name) is { } own && own != name ? own
-        : RuntimeTypeNames.IsReserved(name) ? $"root__{name}" : name;
+        : _root?.TypeName(name) ?? name;
 
     /// <summary>The name of something dotcc declares for the body of the current function (an in-function container, a
     /// closure's struct): the function's own name and <paramref name="suffix"/>, qualified by the file as a file-scope one is.</summary>
@@ -1366,23 +1362,6 @@ internal sealed partial class ZigLowering
     /// <c>Fba</c> = a provable <c>fba.allocator()</c> result (Milestone U → a direct FBA bump over
     /// the <c>&amp;fba</c> in <see cref="_fbaAllocatorSites"/>). Both devirtualize (no vtable).</summary>
     internal enum AllocKind { CHeap, Fba }
-
-    /// <summary>The runtime <c>FixedBufferAllocator</c> type name (a <see cref="CType.Named"/>), as
-    /// spelled by the spliced <c>ZigAlloc.cs</c> — the second concrete allocator.</summary>
-    internal const string FbaTypeName = "FixedBufferAllocator";
-
-    /// <summary>The runtime <c>ArenaAllocator</c> type name (a <see cref="CType.Named"/>), as
-    /// spelled by the spliced <c>ZigAlloc.cs</c> — the third concrete allocator (Milestone U).</summary>
-    internal const string ArenaTypeName = "ArenaAllocator";
-
-    /// <summary>The runtime <c>AllocatorVTable</c> type name (Milestone W, part 1b) — the 4-fn
-    /// <c>{ alloc, resize, remap, free }</c> table a user-constructed <c>std.mem.Allocator</c>
-    /// carries by value, as spelled by the spliced <c>ZigAlloc.cs</c>.</summary>
-    internal const string VTableTypeName = "AllocatorVTable";
-
-    /// <summary>The runtime <c>Alignment</c> type name (Milestone W, part 1b) — Zig's
-    /// <c>std.mem.Alignment</c> threaded through the vtable functions.</summary>
-    internal const string AlignmentTypeName = "Alignment";
 
     /// <summary>The discriminant field name on a lowered tagged-union struct — a leading
     /// double-underscore so it can't collide with a user variant (a Zig field name).</summary>
