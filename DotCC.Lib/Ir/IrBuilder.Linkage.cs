@@ -275,8 +275,8 @@ internal sealed partial class IrBuilder
 
     /// <summary>Bind a definition with internal linkage by <paramref name="bind"/>, which returns the symbols it defines, and keep
     /// it for the units after this one when one copy can serve them all. It cannot when there is a state that is each unit's own
-    /// (an object that can change, or a constructor, which runs once for each unit), or when it declares more than those symbols
-    /// (the enumerators of its type).</summary>
+    /// (an object that can change, or a constructor, which runs once for each unit), when it declares more than those symbols
+    /// (the enumerators of its type), or when a later declaration in the unit can still say the value (C11 6.9.2p2).</summary>
     private void BindHeaderDefinition(Fp print, Func<IReadOnlyList<Symbol>> bind)
     {
         var (names, globals) = (_symbols.FileScopeCount, Globals.Count);
@@ -284,6 +284,7 @@ internal sealed partial class IrBuilder
         var lookups = _symbols.Recorded(() => symbols = bind());
         if (symbols.Count == 0 || _symbols.FileScopeCount != names + symbols.Count
             || symbols.Any(s => s is { IsTuLocal: false } or { ConstructorPriority: not null })
+            || symbols.Any(s => _unitObjects.GetValueOrDefault(s.Name) is { Tentative: true })
             || !Globals.Skip(globals).All(IsReadOnly))
         {
             return;

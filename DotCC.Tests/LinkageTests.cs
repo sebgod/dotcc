@@ -119,6 +119,21 @@ public sealed class LinkageTests
         Count(program, @"\bstatic [^=\n]*\bx__2\b").ShouldBe(1);
     }
 
+    /// <summary>A tentative definition is not all that a unit says of the object: the value may follow (C11 6.9.2p2).</summary>
+    [Theory]
+    [InlineData("static const int x;\n", "static const int x = 2;\n", "int {0} = 2;", "int {0};")]
+    [InlineData("static const int x[2];\n", "static const int x[2] = { 1, 2 };\n", "int* {0} = Libc.L<int>(new int[]{{ 1, 2 }});", "int* {0} = Libc.GlobalArrayZeroed<int>(2);")]
+    public void A_header_s_tentative_definition_is_each_unit_s_own(string header, string definition, string defined, string tentative)
+    {
+        const string f = "int f(void) { return *(&x + 0) != 0; }\n", g = "int g(void) { return *(&x + 0) != 0; }\n";
+        var firstSays = Program(header + definition + f, header + g, Main);
+        firstSays.ShouldContain(string.Format(defined, "x"));
+        firstSays.ShouldContain(string.Format(tentative, "x__2"));
+        var secondSays = Program(header + f, header + definition + g, Main);
+        secondSays.ShouldContain(string.Format(tentative, "x"));
+        secondSays.ShouldContain(string.Format(defined, "x__2"));
+    }
+
     [Fact]
     public void A_name_that_only_another_unit_declares_means_nothing()
     {
