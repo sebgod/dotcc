@@ -747,26 +747,4 @@ internal sealed partial class IrBuilder
         var elems = BuildArrayElems(elem, dims, items);
         return new StackArray(elem, elems) { Type = new CType.Array(elem, elems.Count) };
     }
-
-    // ---- file-scope / static-local arrays --------------------------------
-    // A C file-scope array (and a block-scope `static` array, which shares its
-    // static storage duration) persists for the program lifetime, so it can't be a
-    // block `stackalloc`. Both lower to a pinned global field (a PinnedArray init);
-    // a static local additionally gets a program-unique mangled name + an alias
-    // symbol so the function body's references resolve to that field.
-
-    /// <summary>Declare a global-array symbol, before its initializer is built. A non-null
-    /// <paramref name="csName"/> marks a static local (mangled field name + alias symbol);
-    /// otherwise it's a file-scope name, <paramref name="tuLocal"/> when it has internal
-    /// linkage.</summary>
-    private Symbol DeclareGlobalArray(string name, CType arrType, string? csName, bool tuLocal)
-    {
-        if (csName is not null)
-        {
-            var sym = new Symbol { Name = name, Kind = SymKind.Var, Type = arrType, Storage = Storage.Static, IsGlobal = true, IsTuLocal = true, TargetName = csName };
-            _symbols.DeclareAlias(sym);
-            return sym;
-        }
-        return _symbols.Declare(new Symbol { Name = name, Kind = SymKind.Var, Type = arrType, Storage = Storage.Static, IsGlobal = true, IsTuLocal = tuLocal });
-    }
 }

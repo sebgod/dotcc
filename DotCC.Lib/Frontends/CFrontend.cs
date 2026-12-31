@@ -200,7 +200,7 @@ internal sealed class CFrontend : IFrontend
             }
             foreach (var d in gate.Diagnostics) { Compiler.Diagnostics.WriteLine("dotcc: warning: " + d); }
         }
-        irBuilder.PublishImportAnalysis();
+        irBuilder.Finish();
         bool Included(string header) => setup.Resolver.IncludedBuiltins.Contains(header);
         irBuilder.Module.RuntimePieces = (Included("Python.h") ? RuntimePieces.Python : RuntimePieces.None)
             | (Included("pthread.h") || Included("sched.h") ? RuntimePieces.Pthreads : RuntimePieces.None);

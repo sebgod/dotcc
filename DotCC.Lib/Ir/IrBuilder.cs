@@ -100,10 +100,12 @@ internal sealed partial class IrBuilder
     /// signature can't become a function pointer. Empty unless the program calls an
     /// undefined non-system prototype; computed on demand (cheap, post-build).
     /// </summary>
-    /// <summary>Publish the import-mode analysis onto <see cref="Module"/> (call after every unit is
-    /// added), where the emit pass reads it.</summary>
-    internal void PublishImportAnalysis()
+    /// <summary>What only the whole program tells, once every unit is added: the facts that units share about external
+    /// objects, and the import-mode analysis, published onto <see cref="Module"/> where the emit pass reads it.</summary>
+    internal void Finish()
     {
+        LinkExternSymbols();
+        Module.BlockNames = _symbols.BlockNames;
         Module.ProtoOnlyReferenced = ProtoOnlyReferenced;
         Module.ExternDataReferenced = ExternDataReferenced;
         Module.ExternDataFromSystemHeader = _systemExternData;
@@ -142,7 +144,7 @@ internal sealed partial class IrBuilder
             var result = new List<string>();
             foreach (var name in _referencedExternData)
             {
-                if (!_definedGlobalNames.Contains(name)) { result.Add(name); }
+                if (!_externalObjects.ContainsKey(name)) { result.Add(name); }
             }
             result.Sort(StringComparer.Ordinal);
             return result;
@@ -212,8 +214,8 @@ internal sealed partial class IrBuilder
     private T Gated<T>(int era, string feature, Item it, T value) { Gate(era, feature, it); return value; }
 
     /// <summary>Walk one translation unit's parse tree, appending its functions
-    /// / globals to the accumulated lists (file-scope symbols persist across
-    /// units so a whole-program call resolves).</summary>
+    /// / globals to the accumulated lists. What it declares with external linkage is
+    /// the whole program's (see <c>IrBuilder.Linkage.cs</c>).</summary>
     public void AddUnit(Item root, string file) => AddUnit(root, file, library: false);
 
     /// <summary>Bind one translation unit. A <paramref name="library"/> unit (the wat target's
@@ -224,8 +226,9 @@ internal sealed partial class IrBuilder
     {
         _libraryUnit = library;
         _file = file;
+        _symbols.BeginUnit();
         _unitObjects.Clear();
-        _unitFunctions.Clear();
+        _unitDefinitions.Clear();
         Module.IsObject = ObjectKey is not null;
         if (root.Content is C.TuEmpty)
         {
@@ -238,38 +241,12 @@ internal sealed partial class IrBuilder
         {
             for (var i = globalsBefore; i < Module.Globals.Count; i++) { Module.LibraryGlobals.Add(Module.Globals[i].Sym); }
         }
-        if (ObjectKey is { } key) { Module.QualifyTuLocals(key); }
     }
-
-    /// <summary>The functions this unit has declared or defined. A function with internal linkage
-    /// that an earlier unit declared is not this unit's: the same name here is another function
-    /// (see <see cref="DeclareFunc"/>).</summary>
-    private readonly HashSet<Symbol> _unitFunctions = new(ReferenceEqualityComparer.Instance);
-
-    /// <summary>The next suffix <see cref="UniqueStaticName"/> gives each name.</summary>
-    private readonly Dictionary<string, int> _staticSuffixes = new(StringComparer.Ordinal);
-
-    /// <summary>A program-unique target name for one more function with internal linkage named
-    /// <paramref name="name"/>: <c>name__2</c>, <c>name__3</c> and on (<c>__1</c> is the first
-    /// static's, moved aside when an external function claims the name).</summary>
-    private string UniqueStaticName(string name)
-    {
-        var n = _staticSuffixes.TryGetValue(name, out var next) ? next : 2;
-        _staticSuffixes[name] = n + 1;
-        return $"{_symbols.Escape(name)}__{n}";
-    }
-
-    /// <summary>The file-scope objects this unit has defined so far, by name. A tentative
-    /// definition (no initializer) and a later definition of the same name in one unit are
-    /// one object (C11 6.9.2p2), as CPython's forward <c>static PyModuleDef m;</c> before
-    /// <c>static PyModuleDef m = {…};</c> relies on.</summary>
-    private readonly Dictionary<string, GlobalVar> _unitObjects = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Set when this builder compiles one translation unit to an object (<c>--emit=obj</c>): a
-    /// key naming the unit, which qualifies its <see cref="Symbol.IsTuLocal"/> names, since
-    /// every unit linked into the program has its own. It also names anonymous aggregates by
-    /// their content (<see cref="AnonAggregateName"/>).
+    /// key naming the unit (see <see cref="IrModule.LinkNames"/>). Its anonymous aggregates are named by
+    /// their content then (<see cref="AnonAggregateName"/>).
     /// </summary>
     internal string? ObjectKey { get; init; }
 
@@ -337,18 +314,23 @@ internal sealed partial class IrBuilder
                 _pendingLayout = outerLayout;
                 break;
             case C.FuncDef d: BuildFuncDef(d.Arg0, d.Arg1, Fingerprints.Of(fn)); break;
-            // A header-defined file-scope variable (chibi sexp.h's `static const
-            // unsigned char sexp_uvector_sizes[] = {…};`) re-arrives once per TU
-            // that includes the header. An identical re-definition is the same
-            // object — the first build's field + file-scope binding serve every
-            // TU, so skip it (mirrors BuildFuncDef's static-inline dedup; see
-            // AlreadySeenTopLevel for the per-TU-state caveat).
-            case C.GlobalDeclList g when StorageClassOf(g.Arg0) is null or SpecKw.Static
-                    && !DeclaresFunction(g.Arg1) && AlreadySeenTopLevel(fn):
-                break;
             // File-scope declarations, any declarator in any position (scalar, struct,
-            // array, fn-ptr, fn-ptr table), dispatched on the storage class.
-            case C.GlobalDeclList g: BuildFileScopeDecl(g.Arg0, g.Arg1); break;
+            // array, fn-ptr, fn-ptr table), dispatched on the storage class. A table that a header
+            // defines (chibi sexp.h's `static const unsigned char sexp_uvector_sizes[] = {…};`)
+            // comes with every unit that includes it.
+            case C.GlobalDeclList g when StorageClassOf(g.Arg0) is SpecKw.Static && !DeclaresFunction(g.Arg1):
+            {
+                var print = Fingerprints.Of(fn);
+                if (ReuseHeaderDefinition(print)) { break; }
+                BindHeaderDefinition(print, () =>
+                {
+                    var before = Globals.Count;
+                    BuildFileScopeDecl(g.Arg0, g.Arg1, print);
+                    return Globals.Skip(before).Select(global => global.Sym).ToList();
+                });
+                break;
+            }
+            case C.GlobalDeclList g: BuildFileScopeDecl(g.Arg0, g.Arg1, Fingerprints.Of(fn)); break;
             // A declaration with no declarators: `struct Node { … };`, `struct
             // Node;`, `enum { A, B };`. Resolving the type defines what it declares.
             case C.TagDecl t: BuildTagDecl(t.Arg0); break;
@@ -363,19 +345,6 @@ internal sealed partial class IrBuilder
         }
     }
 
-    // Structural fingerprints of every file-scope variable definition built so
-    // far — the global-side twin of _fnDefSites (which needs per-site symbols;
-    // globals don't, because their file-scope binding persists across TUs).
-    private readonly HashSet<Frontends.ParseFingerprints.Fp> _seenTopLevelDefs = new();
-
-    /// <summary>True when an identical file-scope variable definition was already
-    /// built (same position-free structural dump = same post-expansion tokens,
-    /// i.e. the same header re-included by another TU). Caveat: C would give each
-    /// TU its OWN copy of a header-defined MUTABLE <c>static</c> variable; dotcc
-    /// merges them into one field. For the idiom that actually occurs (header
-    /// <c>static const</c> tables) the two are indistinguishable.</summary>
-    private bool AlreadySeenTopLevel(Item fn) => !_seenTopLevelDefs.Add(Fingerprints.Of(fn));
-
     /// <summary>The structural fingerprints of the file-scope definitions this builder binds, computed by the parser
     /// that built them (<see cref="Frontends.ParseFingerprints.Wrap"/>).</summary>
     internal required Frontends.ParseFingerprints Fingerprints { get; init; }
@@ -385,17 +354,17 @@ internal sealed partial class IrBuilder
     /// an alias per declarator, which ResolveType's TypeName case then sees through
     /// everywhere; <c>extern</c> declares the names and types for resolution but emits
     /// no storage (the definition lives in another TU, dotcc's whole-program model);
-    /// a plain or <c>static</c> declaration defines (internal linkage is a no-op for a
-    /// never-exported variable, so both lower to a <c>DotCcGlobals</c> field).</summary>
-    private void BuildFileScopeDecl(Item typeItem, Item listItem)
+    /// a plain or <c>static</c> declaration defines a <c>DotCcGlobals</c> field.
+    /// <paramref name="print"/> is the declaration's fingerprint.</summary>
+    private void BuildFileScopeDecl(Item typeItem, Item listItem, Frontends.ParseFingerprints.Fp print)
     {
         switch (CheckDeclSpecs(typeItem))
         {
             case SpecKw.Typedef: BuildTypedefs(typeItem, listItem); break;
-            case SpecKw.Extern: BuildGlobalDecls(typeItem, listItem, Storage.Extern, internalLinkage: false); break;
-            case SpecKw.Static: BuildGlobalDecls(typeItem, listItem, Storage.Static, internalLinkage: true); break;
-            case SpecKw.Auto: BuildGlobalDecls(typeItem, listItem, Storage.Auto, internalLinkage: false); break;
-            default: BuildGlobalDecls(typeItem, listItem, Storage.Static, internalLinkage: false); break;
+            case SpecKw.Extern: BuildGlobalDecls(typeItem, listItem, Storage.Extern, internalLinkage: false, print); break;
+            case SpecKw.Static: BuildGlobalDecls(typeItem, listItem, Storage.Static, internalLinkage: true, print); break;
+            case SpecKw.Auto: BuildGlobalDecls(typeItem, listItem, Storage.Auto, internalLinkage: false, print); break;
+            default: BuildGlobalDecls(typeItem, listItem, Storage.Static, internalLinkage: false, print); break;
         }
     }
 
@@ -405,7 +374,7 @@ internal sealed partial class IrBuilder
     /// unsafe T name</c>; an array, a pinned array behind a <c>T*</c>). An
     /// <c>extern</c> declaration is registered for resolution only (no field), unless
     /// it has an initializer, which makes it a definition (C11 6.9.2p1; gcc warns).</summary>
-    private void BuildGlobalDecls(Item typeItem, Item listItem, Storage storage, bool internalLinkage)
+    private void BuildGlobalDecls(Item typeItem, Item listItem, Storage storage, bool internalLinkage, Frontends.ParseFingerprints.Fp print)
     {
         _sawThreadLocalSpec = false; // consumed below: set by THIS declaration's spec resolution
         _sawConstexprSpec = false;   // same discipline
@@ -433,13 +402,16 @@ internal sealed partial class IrBuilder
                 _gate?.Report($"file-scope declaration of '{name}' specifies 'register'", d.At.Position.Line);
                 Diagnostics.Add(new Diagnostic(Severity.Error, $"register name not specified for '{name}'", SrcPos.From(d.At), _file));
             }
-            var declStorage = storage == Storage.Auto ? Storage.Static : storage;
-            if (storage == Storage.Extern && d.Init is not null)
+            if (storage == Storage.Extern)
             {
+                if (d.Init is null)
+                {
+                    DeclareExternObject(d);
+                    return;
+                }
                 Diagnostics.Add(new Diagnostic(Severity.Warning, $"'{name}' initialized and declared 'extern'", SrcPos.From(d.At), _file));
-                declStorage = Storage.Static;
             }
-            if (d.Type.Unqualified is CType.Array arr)
+            if (d.Type.Unqualified is CType.Array)
             {
                 if (_sawConstexprSpec)
                 {
@@ -450,60 +422,15 @@ internal sealed partial class IrBuilder
                 {
                     throw new IrUnsupportedException($"'{name}': a _Thread_local array is not supported");
                 }
-                if (declStorage == Storage.Extern)
-                {
-                    // Storage lives elsewhere: register the name so same-TU references
-                    // resolve. A sized extent keeps the array type for `sizeof`; an open
-                    // one (`extern const char lua_ident[];`) decays to a pointer.
-                    _symbols.Declare(new Symbol
-                    {
-                        Name = name, Kind = SymKind.Var, Storage = Storage.Extern, IsGlobal = true,
-                        Type = arr.Count is null ? new CType.Pointer(arr.Element) : arr,
-                    });
-                    return;
-                }
-                BuildStaticArray(d, arr, csName: null, tuLocal: internalLinkage);
-                _definedGlobalNames.Add(name); // a real definition — satisfies any extern decl
-                return;
             }
-            // A second definition of an object this unit already defines completes it: a
-            // tentative one adds nothing, an initialized one replaces the tentative one under
-            // the same symbol (every earlier reference holds it), and two initializers are
-            // gcc's redefinition error.
-            if (declStorage != Storage.Extern && _unitObjects.TryGetValue(name, out var prior))
-            {
-                if (d.Init is null) { return; }
-                if (prior.Init is not null)
-                {
-                    Diagnostics.Add(new Diagnostic(Severity.Error, $"redefinition of '{name}'", SrcPos.From(d.At), _file));
-                    return;
-                }
-                Globals.Remove(prior);
-                prior.Sym.Type = d.Type;
-                DefineFileScopeObject(prior.Sym, d, typeItem);
-                return;
-            }
-            if (declStorage == Storage.Extern && d.At.Position.Line >= SrcPos.SyntheticLineBase) { _systemExternData.Add(name); }
-            var sym = _symbols.Declare(new Symbol
-            {
-                Name = name, Kind = SymKind.Var, Storage = declStorage, IsGlobal = true,
-                IsTuLocal = internalLinkage,
-                // A constexpr object is const-qualified (C23 §6.7.1p5 implies it),
-                // so the standard write-to-const error covers assignments.
-                Type = _sawConstexprSpec ? d.Type.WithQuals(TypeQual.Const) : d.Type,
-                IsThreadLocal = _sawThreadLocalSpec,
-                IsConstexpr = _sawConstexprSpec,
-            });
-            if (declStorage != Storage.Extern) { DefineFileScopeObject(sym, d, typeItem); }
+            DefineFileScopeObject(d, typeItem, internalLinkage, print);
         });
     }
 
-    /// <summary>Define the file-scope object <paramref name="sym"/> declared by
-    /// <paramref name="d"/>: its initializer, if any, and its <see cref="GlobalVar"/>, which
-    /// this unit's later declarations of the name find in <see cref="_unitObjects"/>.</summary>
-    private void DefineFileScopeObject(Symbol sym, Declarator d, Item typeItem)
+    /// <summary>The definition of the file-scope object <paramref name="sym"/>, not an array,
+    /// that <paramref name="d"/> declares, with its initializer, if any.</summary>
+    private GlobalVar StaticObject(Symbol sym, Declarator d, Item typeItem)
     {
-        _definedGlobalNames.Add(sym.Name); // a real definition — satisfies any extern decl
         CExpr? gInit = null;
         FlexibleTail? flexible = null;
         if (d.Init is { } ii)
@@ -519,13 +446,11 @@ internal sealed partial class IrBuilder
         }
         PropagateNativeCallConv(sym, gInit);
         if (sym.IsConstexpr) { BindConstexpr(sym, gInit, SrcPos.From(typeItem)); }
-        var global = new GlobalVar(sym, gInit)
+        return new GlobalVar(sym, gInit)
         {
             PerThreadInit = sym.IsThreadLocal && gInit is { } ti && !Module.IsZeroInitializer(ti),
             Flexible = flexible,
         };
-        Globals.Add(global);
-        _unitObjects[sym.Name] = global;
     }
 
     // ---- function markers (inline / noreturn / deprecated) ----------------
@@ -690,27 +615,10 @@ internal sealed partial class IrBuilder
         }
     }
 
-    /// <summary>One already-built function DEFINITION: its structural fingerprint and
-    /// the symbol it bound.</summary>
-    private sealed class FnDefSite
-    {
-        /// <summary>Position-free structural fingerprint of the definition: identical
-        /// ⇔ the same post-expansion tokens, i.e. the same header re-included.</summary>
-        public required Frontends.ParseFingerprints.Fp Print;
-        public required Symbol Sym;
-    }
-
-    // Definitions seen so far, by C name — the whole-program merge's handling of
-    // C internal linkage. A `static` name may be defined in several TUs: an
-    // identical re-definition (a header-defined `static inline` re-included by
-    // the next TU) re-binds to the one emitted copy; a different body is a fresh
-    // per-TU function under a uniquified TargetName.
-    private readonly Dictionary<string, List<FnDefSite>> _fnDefSites = new(StringComparer.Ordinal);
-
     // ---- import-mode candidate tracking (native `-l` linking) ----------------
     // _protoOnlyFuncs: functions DECLARED (prototype) but defined in NO translation
-    // unit — potential native imports. _referencedFuncs: every name actually called
-    // (a conservative superset; filtered by the proto-only set). A function that is
+    // unit — potential native imports. _referencedFuncs: every function used that is not
+    // the unit's own. A function that is
     // proto-only AND referenced AND not from a synthetic header AND non-variadic is
     // what an `-l` library must resolve. See ProtoOnlyReferenced.
     private readonly Dictionary<string, Symbol> _protoOnlyFuncs = new(StringComparer.Ordinal);
@@ -721,16 +629,21 @@ internal sealed partial class IrBuilder
     /// <summary>The functions called by name that no unit bound so far defines: what a library
     /// unit is looked up for.</summary>
     internal IEnumerable<string> UndefinedCalledFunctions() =>
-        _referencedFuncs.Where(name => !_fnDefSites.ContainsKey(name)).Order(StringComparer.Ordinal).ToList();
+        _referencedFuncs.Where(name => !_externalDefinitions.ContainsKey(name)).Order(StringComparer.Ordinal).ToList();
     private readonly HashSet<string> _referencedFuncs = new(StringComparer.Ordinal);
-    // Extern DATA (`extern int x;`) read/written through its extern symbol, and the
-    // names some TU actually DEFINES. An extern referenced but defined nowhere would
-    // need a native data import — unsupported in V1 (the emit pass warns). See
-    // ExternDataReferenced.
+    // Extern DATA (`extern int x;`) read/written through its extern symbol. One
+    // referenced but defined nowhere would need a native data import — unsupported in
+    // V1 (the emit pass warns). See ExternDataReferenced.
     private readonly HashSet<string> _referencedExternData = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _definedGlobalNames = new(StringComparer.Ordinal);
 
+    /// <summary>A function definition. One with internal linkage may be a header's, which other units have too
+    /// (<see cref="BindHeaderDefinition"/>).</summary>
     private void BuildFuncDef(Item fnSig, Item block, Frontends.ParseFingerprints.Fp print)
+        => BindHeaderDefinition(print, () => BindFuncDef(fnSig, block, print) is { } defined ? [defined] : []);
+
+    /// <summary>Bind a function definition and return its symbol, or null when there is nothing to bind
+    /// (<see cref="DefineFunc"/>).</summary>
+    private Symbol? BindFuncDef(Item fnSig, Item block, Frontends.ParseFingerprints.Fp print)
     {
         _specAttrs = default;
         // A function definition is `extern` or `static` (C11 6.9.1p4); gcc's wording,
@@ -741,96 +654,7 @@ internal sealed partial class IrBuilder
                 $"function definition declared '{Spelling(storage)}'", SrcPos.From(fnSig), _file));
         }
         var sig = ExtractFnSig(fnSig);
-        // A library unit's external definition is weak: the program's own definition of the
-        // name wins. A static one is the unit's own, whatever other units define.
-        if (_libraryUnit && !sig.IsStatic && _fnDefSites.ContainsKey(sig.Name)) { return; }
-        // A definition means this name is no longer a pure prototype → not an import.
-        _protoOnlyFuncs.Remove(sig.Name);
-        Symbol funcSym;
-        if (_fnDefSites.TryGetValue(sig.Name, out var sites))
-        {
-            foreach (var site in sites)
-            {
-                if (site.Print == print)
-                {
-                    // Identical re-definition: one emitted copy serves all TUs —
-                    // re-bind this TU's references to it and build nothing. A prototype
-                    // this unit declared first, which its calls so far hold, names it too.
-                    if (_symbols.Resolve(sig.Name) is { Kind: SymKind.Func } declared && declared != site.Sym && _unitFunctions.Contains(declared))
-                    {
-                        declared.TargetName = site.Sym.TargetName;
-                    }
-                    _symbols.DeclareAlias(site.Sym);
-                    _unitFunctions.Add(site.Sym);
-                    return;
-                }
-            }
-            var paramTypes = new List<CType>(sig.Params.Count);
-            foreach (var (t, _) in sig.Params) { paramTypes.Add(t); }
-            if (sig.IsStatic && _symbols.Resolve(sig.Name) is { Kind: SymKind.Func, IsTuLocal: true } proto
-                && _unitFunctions.Contains(proto) && !sites.Exists(site => site.Sym == proto))
-            {
-                // This unit declared the function before defining it (CPython's unionobject.c
-                // `static PyObject *make_union(PyObject *);`): its calls hold that symbol,
-                // which DeclareFunc already gave a name of its own.
-                proto.Type = new CType.Func(sig.Return, paramTypes, sig.Variadic);
-                funcSym = proto;
-            }
-            else if (sig.IsStatic)
-            {
-                // New definition has INTERNAL linkage: a fresh per-TU function
-                // under a uniquified TargetName.
-                funcSym = _symbols.DeclareAlias(new Symbol
-                {
-                    Name = sig.Name,
-                    Kind = SymKind.Func,
-                    Type = new CType.Func(sig.Return, paramTypes, sig.Variadic),
-                    Storage = Storage.Static,
-                    IsGlobal = true,
-                    IsTuLocal = true,
-                    TargetName = UniqueStaticName(sig.Name),
-                });
-            }
-            else
-            {
-                // New definition has EXTERNAL linkage — it owns the canonical global
-                // name. Legal only if every prior definition of this name was
-                // `static` (internal linkage, TU-local); two external definitions
-                // are a genuine multiple-definition link error. The motivating case
-                // is chibi's core `static sexp_string_hash` (sexp.c) coexisting with
-                // srfi/69's exported `sexp_string_hash` (hash.c, pulled into eval.c
-                // by the static-clibs include) — legal C the whole-program merge
-                // must not reject.
-                foreach (var site in sites)
-                {
-                    if (site.Sym.Storage != Storage.Static)
-                    {
-                        throw new IrUnsupportedException(
-                            $"duplicate definition of external function '{sig.Name}' (a real linker would reject this too)");
-                    }
-                }
-                // A prior `static` definition holds the canonical name (the first
-                // occurrence keeps it). It is TU-local, so move it aside to `__1`
-                // (never assigned by the static-uniquify scheme above, which starts
-                // at __2); its callers hold the Symbol, so the rename rides through.
-                // The external then claims the canonical name.
-                MoveStaticsAside(sig.Name);
-                funcSym = _symbols.Declare(new Symbol
-                {
-                    Name = sig.Name,
-                    Kind = SymKind.Func,
-                    Type = new CType.Func(sig.Return, paramTypes, sig.Variadic),
-                    Storage = Storage.None,
-                    IsGlobal = true,
-                });
-            }
-            sites.Add(new FnDefSite { Print = print, Sym = funcSym });
-        }
-        else
-        {
-            funcSym = DeclareFunc(sig, fromSystemHeader: fnSig.Position.Line >= SrcPos.SyntheticLineBase);
-            _fnDefSites[sig.Name] = new List<FnDefSite> { new() { Print = print, Sym = funcSym } };
-        }
+        if (DefineFunc(sig, print, SrcPos.From(fnSig)) is not { } funcSym) { return null; }
 
         ApplyFnMarkers(funcSym);
         if (fnSig.Content is C.FnSig definition)
@@ -839,8 +663,7 @@ internal sealed partial class IrBuilder
             WarnPackedIgnored(Merge(SpecifierLayout(definition.Arg0),
                 Merge(LayoutOfRuns(ParenAttributes(definition.Arg1)), PointerLayout(definition.Arg1))), definition.Arg1);
         }
-        _unitFunctions.Add(funcSym);
-        if (_libraryUnit && !sig.IsStatic) { Module.LibraryFunctions.Add(sig.Name); }
+        if (_libraryUnit && !funcSym.IsTuLocal) { Module.LibraryFunctions.Add(sig.Name); }
         RegisterConstructor(funcSym, sig.Params.Count, sig.Name, SrcPos.From(fnSig));
         _symbols.BeginFunction();
         _setjmpCalls.Clear(); // per-function stray-setjmp tracking (see the field)
@@ -865,6 +688,7 @@ internal sealed partial class IrBuilder
         _symbols.ExitScope();
 
         Functions.Add(new FuncDef(funcSym, paramSyms, body, sig.Variadic));
+        return funcSym;
     }
 
     /// <summary>After a function body is built, any <c>setjmp</c> call NOT claimed by a
@@ -891,67 +715,6 @@ internal sealed partial class IrBuilder
             + "or a `switch (setjmp(env)) { … }`. Rewrite the call into one of these shapes "
             + "(setjmp in a loop/ternary condition, a nested sub-expression, or a discarded call "
             + "cannot be modeled as structured control flow).");
-    }
-
-    private Symbol DeclareFunc(FnSig sig, bool fromSystemHeader = false)
-    {
-        // A re-declaration names the function an earlier declaration did: one in this unit
-        // (prototype then definition), or one with external linkage in any unit when this
-        // declaration has external linkage too. Another unit's function with internal linkage
-        // is not visible here, and a static declaration names this unit's own function.
-        var existing = _symbols.Resolve(sig.Name);
-        if (existing is { Kind: SymKind.Func }
-            && (_unitFunctions.Contains(existing) || (!existing.IsTuLocal && !sig.IsStatic)))
-        {
-            _unitFunctions.Add(existing);
-            return existing;
-        }
-        var paramTypes = new List<CType>(sig.Params.Count);
-        foreach (var (t, _) in sig.Params) { paramTypes.Add(t); }
-        var sym = new Symbol
-        {
-            Name = sig.Name,
-            Kind = SymKind.Func,
-            Type = new CType.Func(sig.Return, paramTypes, sig.Variadic),
-            Storage = sig.IsStatic ? Storage.Static : Storage.None,
-            IsGlobal = true,
-            IsTuLocal = sig.IsStatic,
-            FromSystemHeader = fromSystemHeader,
-        };
-        _unitFunctions.Add(sym);
-        if (existing is not { Kind: SymKind.Func } && !_fnDefSites.ContainsKey(sig.Name))
-        {
-            return _symbols.Declare(sym);
-        }
-        // The name is another unit's already: a static here gets a name of its own, and an
-        // external function claims the canonical one, which a static holding it gives up.
-        if (sig.IsStatic)
-        {
-            sym.TargetName = UniqueStaticName(sig.Name);
-            return _symbols.DeclareAlias(sym);
-        }
-        MoveStaticsAside(sig.Name);
-        return _symbols.Declare(sym);
-    }
-
-    /// <summary>Move a function with internal linkage that holds <paramref name="name"/>'s
-    /// canonical target name aside to <c>name__1</c> (never given by
-    /// <see cref="UniqueStaticName"/>), for an external function that claims it. The static's
-    /// callers hold its symbol, so the rename rides through.</summary>
-    private void MoveStaticsAside(string name)
-    {
-        var canonical = _symbols.Escape(name);
-        if (_fnDefSites.TryGetValue(name, out var sites))
-        {
-            foreach (var site in sites)
-            {
-                if (site.Sym.IsTuLocal && site.Sym.TargetName == canonical) { site.Sym.TargetName = $"{canonical}__1"; }
-            }
-        }
-        if (_symbols.Resolve(name) is { Kind: SymKind.Func, IsTuLocal: true } other && other.TargetName == canonical)
-        {
-            other.TargetName = $"{canonical}__1";
-        }
     }
 
     // ---- function signatures --------------------------------------------
@@ -2536,16 +2299,16 @@ internal sealed partial class IrBuilder
                 _gate?.Report($"declaration of static variable '{d.Name}' in 'for' loop initial declaration", d.At.Position.Line);
             }
             var csName = $"{_symbols.Escape(d.Name)}__s{_staticLocalSeq++}";
-            if (d.Type.Unqualified is CType.Array arr)
-            {
-                BuildStaticArray(d, arr, csName, tuLocal: true);
-                return;
-            }
             var sym = new Symbol
             {
                 Name = d.Name, Kind = SymKind.Var, Type = d.Type,
                 Storage = Storage.Static, IsGlobal = true, IsTuLocal = true, TargetName = csName,
             };
+            if (d.Type.Unqualified is CType.Array arr)
+            {
+                Globals.Add(StaticArray(_symbols.DeclareAlias(sym), d, arr, inFunction: true));
+                return;
+            }
             CExpr? slInit = null;
             FlexibleTail? flexible = null;
             if (d.Init is { } ii)
@@ -3371,7 +3134,7 @@ internal sealed partial class IrBuilder
             // A function named other than to call it (its address taken, or decayed into a
             // function pointer) is used as surely as a call uses it: a library unit or an
             // import must supply it all the same.
-            if (sym is { Kind: SymKind.Func }) { _referencedFuncs.Add(sym.Name); }
+            if (sym is { Kind: SymKind.Func, IsTuLocal: false }) { _referencedFuncs.Add(sym.Name); }
             return new VarRef(sym) { Type = sym.Type, IsLValue = sym.Kind is SymKind.Var or SymKind.Param };
         }
         // `__func__` (C99 §6.4.2.2) — a predefined identifier implicitly declared
@@ -3450,17 +3213,19 @@ internal sealed partial class IrBuilder
         // A simple named callee — a function, a fn-ptr variable, or a libc builtin.
         if (TryCalleeName(calleeItem, out var name))
         {
-            // Import-mode: record every directly-called name (a conservative
-            // superset — intersected with the proto-only set at ProtoOnlyReferenced).
-            _referencedFuncs.Add(name);
             // The resolved signature's parameter types drive call-argument
             // coercion (C's implicit conversion at a call, e.g. `size_t` sizeof
             // arg → `int` malloc param, or the int-0 null-pointer constant). The
             // resolved symbol rides along so the backend emits its TargetName —
             // matters only when a same-named static was renamed (see BuildFuncDef).
             var sym = _symbols.Resolve(name);
+            if (sym is null or { Kind: SymKind.Func, IsTuLocal: false }) { _referencedFuncs.Add(name); }
             if (sym is not null) { NoteReference(sym); }
-            else if (GenericBuiltinResult(name, args) is null) { ImplicitDeclaration(name, SrcPos.From(calleeItem)); }
+            else
+            {
+                Module.UnresolvedNames.Add(_symbols.Escape(name));
+                if (GenericBuiltinResult(name, args) is null) { ImplicitDeclaration(name, SrcPos.From(calleeItem)); }
+            }
             var fn = sym?.Type.Unqualified as CType.Func;
             if (sym is { Kind: SymKind.Var or SymKind.Param } && fn is null)
             {

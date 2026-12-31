@@ -171,7 +171,7 @@ public sealed class ObjectLinkTests : IDisposable
         var table = program.IndexOf("int* table = Libc.GlobalArrayFrom<int>(new int[]{ 5, 6 });", StringComparison.Ordinal);
         table.ShouldBeGreaterThanOrEqualTo(0);
         // An external pointer global is an nint slot in an object (every object must agree on it).
-        program.IndexOf("nint first = (nint)((int*)table);", StringComparison.Ordinal).ShouldBeGreaterThan(table);
+        program.IndexOf("nint first = (nint)(table);", StringComparison.Ordinal).ShouldBeGreaterThan(table);
     }
 
     [Fact]
