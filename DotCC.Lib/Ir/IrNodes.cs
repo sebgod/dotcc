@@ -29,7 +29,8 @@ public abstract record CExpr
 {
     public required CType Type { get; init; }
     public SrcPos Pos { get; init; }
-    /// <summary>True for an assignable lvalue (drives <c>&amp;</c>, assignment targets).</summary>
+    /// <summary>True for an expression that names an object. The C binder refuses a store to any other, and its address
+    /// (<c>IrBuilder.Lvalues.cs</c>).</summary>
     public bool IsLValue { get; init; }
 }
 

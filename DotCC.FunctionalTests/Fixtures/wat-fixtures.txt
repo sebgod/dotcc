@@ -173,6 +173,7 @@ local-type-def
 locale-c
 loop-arrays
 loop-break
+lvalues
 macro-arg-prescan
 macro-funclike
 macro-ops

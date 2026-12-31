@@ -60,9 +60,7 @@ internal sealed partial class IrBuilder
     /// (C11 6.5.3.2p3).</summary>
     private CExpr BuildUnread(Item operand)
     {
-        var inner = operand;
-        while (inner.Content is C.Paren p) { inner = p.Arg1; }
-        _unread = inner.Content;
+        _unread = Bare(operand).Content;
         return BuildExpr(operand);
     }
 
