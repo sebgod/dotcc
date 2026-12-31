@@ -141,8 +141,9 @@ internal sealed partial class IrBuilder
     /// a declarator's <c>*</c>), of which a null list (the optional one absent) has none.</summary>
     private CType PointerQuals(CType pointer, Item? quals) => quals?.Content switch
     {
-        null or C.TypeQualVolatile or C.TypeQualRestrict or C.GnuAttr => pointer,
+        null or C.TypeQualRestrict or C.GnuAttr => pointer,
         C.TypeQualConst => pointer.WithQuals(TypeQual.Const),
+        C.TypeQualVolatile => pointer.WithQuals(TypeQual.Volatile),
         C.TypeQualAtomic => AtomicType(pointer, quals),
         C.TypeQualListCons q => PointerQuals(PointerQuals(pointer, q.Arg0), q.Arg1),
         { } other => throw new IrUnsupportedException(TypeName(other)),

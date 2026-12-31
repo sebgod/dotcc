@@ -301,6 +301,19 @@ public sealed class VolatileTests
     [InlineData("n = give().a;", "n = give().a;")]
     public void A_member_of_a_value_is_not_volatile(string statement, string expected) => Emit(statement).ShouldContain(expected);
 
+    /// <summary>The qualifiers after a <c>*</c> are the pointer's own (C11 6.7.6.1): here the pointer is volatile, and not what it
+    /// points to.</summary>
+    [Theory]
+    [InlineData("int *volatile r = x; q = r;", "q = (int*)Volatile.Read(ref *(nint*)&r);")]
+    [InlineData("int *volatile r = x; r = q;", "Volatile.Write(ref *(nint*)&r, (nint)(q));")]
+    [InlineData("int *volatile r = x; *r = 1;", "*(int*)Volatile.Read(ref *(nint*)&r) = 1;")]
+    [InlineData("int *const volatile r = x; q = r;", "q = (int*)Volatile.Read(ref *(nint*)&r);")]
+    [InlineData("int *volatile *r = &p; *r = x;", "Volatile.Write(ref *(nint*)&*r, (nint)(x));")]
+    [InlineData("int **volatile r = 0; *r = x;", "*(int**)Volatile.Read(ref *(nint*)&r) = x;")]
+    [InlineData("int (*volatile r)(int) = take; n = r(3);", "n = ((delegate*<int, int>)Volatile.Read(ref *(nint*)&r))(3);")]
+    [InlineData("int *volatile r = x; _Static_assert(_Generic(&r, int *volatile *: 1, default: 0), \"\");", "int* r = x;")]
+    public void The_qualifier_after_a_star_is_the_pointers(string statement, string expected) => Emit(statement).ShouldContain(expected);
+
     /// <summary>A pointer at file scope is an <c>nint</c>, because a <c>ref</c> of a pointer cannot be a type argument (CS0306)
     /// and a static field has no address (CS0212); one in a struct there is reached by a pointer to the struct.</summary>
     [Theory]
