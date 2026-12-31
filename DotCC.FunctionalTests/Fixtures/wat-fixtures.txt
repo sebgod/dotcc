@@ -28,6 +28,7 @@ array-typedef
 assert-basic
 atomic-compound-assign
 atomic-counter
+atomic-list
 atomic-narrow
 atomic-pointers
 atomic-stdlib

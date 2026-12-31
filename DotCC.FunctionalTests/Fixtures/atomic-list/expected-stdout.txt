@@ -1,0 +1,1 @@
+8000 nodes, sum 32004000, list empty, phase 2

@@ -1339,6 +1339,23 @@ public sealed class WatBackendTests
         wat.ShouldContain("i32.atomic.load");   // thrd_join's atomic_load is an atomic instruction now
     }
 
+    /// <summary>An operator on an atomic object is an atomic instruction where there are threads, or a compare-and-swap loop of them,
+    /// in front of which the right operand is evaluated once. Two threads' <c>d += 3</c> could lose one of them.</summary>
+    [Fact]
+    public void An_operator_on_an_atomic_object_is_atomic_in_a_threaded_module()
+    {
+        var wat = Wat("#include <threads.h>\nstatic _Atomic unsigned char narrow; static _Atomic double d; static int *_Atomic p; static int next(void) { return 3; }\n"
+            + "static int work(void *a) { narrow = 5; d += next(); p++; return narrow; }\n"
+            + "int main(void) { thrd_t t; int r; thrd_create(&t, work, 0); thrd_join(t, &r); return r; }");
+        var work = Body(wat, "work");
+        work.ShouldContain("i32.atomic.store8\n");
+        work.ShouldContain("i32.atomic.load8_u\n");
+        work.Split("loop $__cas\n").Length.ShouldBe(3);
+        var sum = work[work.IndexOf("call $next\n", StringComparison.Ordinal)..];
+        sum.IndexOf("loop $__cas\n", StringComparison.Ordinal).ShouldBeGreaterThan(0);
+        work.Split("call $next\n").Length.ShouldBe(2);
+    }
+
     [Fact]
     public void A_program_without_threads_keeps_its_plain_shape()
     {
