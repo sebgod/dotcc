@@ -746,8 +746,8 @@ internal sealed partial class WatBackend
         {
             // longjmp throws the jmp_buf's token and the value; each setjmp arms its jmp_buf
             // with a token of its own from the counter.
-            m.Append("  (tag $__longjmp (param i32 i32))\n");
-            m.Append("  (global $__jmpseq (mut i32) (i32.const 0))\n");
+            m.Append("  (tag $__longjmp (param i64 i32))\n");
+            m.Append("  (global $__jmpseq (mut i64) (i64.const 0))\n");
         }
         if (_tableUsed.Count > 0 || funcs.Contains("call_indirect", StringComparison.Ordinal))
         {
@@ -1855,39 +1855,39 @@ internal sealed partial class WatBackend
 
     /// <summary>Arm the <c>jmp_buf</c> <paramref name="env"/> for a <c>setjmp</c>: a fresh token
     /// from the counter, which a <c>longjmp</c> through it throws and only this setjmp's handler
-    /// matches, so a nested setjmp on another buffer passes it on.</summary>
-    private void EmitArmJmpBuf(CExpr env)
+    /// matches, so a nested setjmp on another buffer passes it on. Returns the scratch local that
+    /// keeps the token for the handler: <paramref name="env"/> is evaluated once, since it may
+    /// have an effect, or mean another buffer later.</summary>
+    private string EmitArmJmpBuf(CExpr env)
     {
         _usesLongjmp = true;
+        var token = AcquireScratch("i64");
         EmitExpr(env);
         Line("global.get $__jmpseq");
-        Line("i32.const 1");
-        Line("i32.add");
+        Line("i64.const 1");
+        Line("i64.add");
+        Line($"local.tee {token}");
         Line("global.set $__jmpseq");
-        Line("global.get $__jmpseq");
-        Line("i32.store");
+        Line($"local.get {token}");
+        Line("i64.store");
+        return token;
     }
 
     /// <summary>The start of a <c>setjmp</c> handler, inside <c>catch $__longjmp</c> with the
-    /// thrown token and value on the stack: a token that is not <paramref name="env"/>'s is
-    /// another setjmp's, so it is thrown on; otherwise the value goes to
-    /// <paramref name="value"/> and the stack pointer comes back to this frame's, which the
-    /// frames the throw unwound never restored.</summary>
-    private void EmitSetjmpCatch(CExpr env, string value, string sp)
+    /// thrown token and value on the stack: a token that is not <paramref name="token"/>, the
+    /// one this setjmp armed its buffer with, is another setjmp's, so it is thrown on; otherwise
+    /// the value goes to <paramref name="value"/> and the stack pointer comes back to this
+    /// frame's, which the frames the throw unwound never restored.</summary>
+    private void EmitSetjmpCatch(string token, string value, string sp)
     {
-        var token = AcquireScratch("i32");
         Line($"local.set {value}");
-        Line($"local.set {token}");
         Line($"local.get {token}");
-        EmitExpr(env);
-        Line("i32.load");
-        Line("i32.ne");
+        Line("i64.ne");
         Line("if");
         Line("  rethrow 1");
         Line("end");
         Line($"local.get {sp}");
         Line("global.set $__sp");
-        ReleaseScratch("i32");
     }
 
     /// <summary><c>if (setjmp(env) [== 0]) …</c>, which the IR has as a guard: the direct
@@ -1898,7 +1898,7 @@ internal sealed partial class WatBackend
     {
         var sp = AcquireScratch("addr");
         var value = AcquireScratch("i32");
-        EmitArmJmpBuf(sj.Env);
+        var token = EmitArmJmpBuf(sj.Env);
         Line("global.get $__sp");
         Line($"local.set {sp}");
         Line("try");
@@ -1907,10 +1907,11 @@ internal sealed partial class WatBackend
         _indent--;
         Line("catch $__longjmp");
         _indent++;
-        EmitSetjmpCatch(sj.Env, value, sp);
+        EmitSetjmpCatch(token, value, sp);
         if (sj.CatchBody is { } cb) { EmitStmt(cb); }
         _indent--;
         Line("end");
+        ReleaseScratch("i64");
         ReleaseScratch("i32");
         ReleaseScratch("addr");
     }
@@ -1927,7 +1928,7 @@ internal sealed partial class WatBackend
             Name = $"__sjv{sc.Id}", Kind = SymKind.Var, Type = CType.Int, TargetName = $"__sjv{sc.Id}",
         };
         _syntheticLocals.Add(value);
-        EmitArmJmpBuf(sc.Env);
+        var token = EmitArmJmpBuf(sc.Env);
         Line("global.get $__sp");
         Line($"local.set {sp}");
         Line($"loop $__sj{sc.Id}");
@@ -1938,13 +1939,14 @@ internal sealed partial class WatBackend
         _indent--;
         Line("catch $__longjmp");
         _indent++;
-        EmitSetjmpCatch(sc.Env, "$" + value.TargetName, sp);
+        EmitSetjmpCatch(token, "$" + value.TargetName, sp);
         EmitDiscarded(new Assign(null, sc.Target, new VarRef(value) { Type = CType.Int }) { Type = sc.Target.Type });
         Line($"br $__sj{sc.Id}");
         _indent--;
         Line("end");
         _indent--;
         Line("end");
+        ReleaseScratch("i64");
         ReleaseScratch("addr");
     }
 
@@ -1955,7 +1957,7 @@ internal sealed partial class WatBackend
         _usesLongjmp = true;
         var value = AcquireScratch("i32");
         EmitExpr(c.Args[0]);
-        Line("i32.load");
+        Line("i64.load");
         EmitExpr(c.Args[1]);
         EmitConvert(c.Args[1].Type, CType.Int);
         Line($"local.tee {value}");
@@ -5899,15 +5901,13 @@ internal sealed partial class WatBackend
 
     /// <summary>The bytes of each type a header names but the C# runtime defines (opaque to C, so
     /// the layout model has no size for it), as the wat libc lays it out, aligned to 8:
-    /// <c>va_list</c> (an aggregate, so it is passed as a copy) holding the cursor, <c>jmp_buf</c>
-    /// holding the token its latest <c>setjmp</c> armed it with, and <c>&lt;threads.h&gt;</c>'s, whose insides
-    /// the libc's <c>threads_impl.h</c> defines (a thread or a key is a pointer's or an int's
-    /// eight bytes, a mutex or a condition four ints).</summary>
+    /// <c>va_list</c> (an aggregate, so it is passed as a copy) holding the cursor, and
+    /// <c>&lt;threads.h&gt;</c>'s, whose insides the libc's <c>threads_impl.h</c> defines (a thread or a
+    /// key is a pointer's or an int's eight bytes, a mutex or a condition four ints).</summary>
     internal static readonly IReadOnlyDictionary<string, (int Size, int Align)> RuntimeObjects =
         new Dictionary<string, (int Size, int Align)>(StringComparer.Ordinal)
         {
             [RuntimeTypeNames.VaList] = (8, 8),
-            [RuntimeTypeNames.JmpBuf] = (8, 8),
             ["thrd_t"] = (8, 8),
             ["tss_t"] = (8, 8),
             ["mtx_t"] = (16, 8),

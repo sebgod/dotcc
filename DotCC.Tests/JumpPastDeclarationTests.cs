@@ -218,19 +218,19 @@ public sealed class JumpPastDeclarationTests
         var method = Emitted("""
             static int f(int n) {
                 if (n) goto done;
-                char b[sizeof(jmp_buf)];
+                char b[sizeof(va_list)];
                 b[0] = 1;
             done:
                 b[0] = 4;
                 switch (n) {
-                    char c[sizeof(jmp_buf)];
+                    char c[sizeof(va_list)];
                 case 1:
                     c[0] = 3;
                     return c[0];
                 }
                 return b[0];
             }
-            """, "#include <setjmp.h>\n");
+            """, "#include <stdarg.h>\n");
         At(method, "byte* b = stackalloc").ShouldBeLessThan(At(method, "goto done;"));
         method.ShouldContain("byte* c = stackalloc");
     }
@@ -244,7 +244,7 @@ public sealed class JumpPastDeclarationTests
                 case 1:;
                     constexpr int k1 = 3;
                     constexpr int k2 = k1 + 1;
-                    char b[sizeof(jmp_buf) * k1];
+                    char b[sizeof(va_list) * k1];
                     b[0] = 1;
                     return k2 + b[0];
                 case 2:
@@ -253,7 +253,7 @@ public sealed class JumpPastDeclarationTests
                 }
                 return -1;
             }
-            """, "#include <setjmp.h>\n");
+            """, "#include <stdarg.h>\n");
         var ahead = method[..At(method, "switch (")];
         ahead.ShouldContain("int k2 = 4;");
         ahead.ShouldContain("byte* b = stackalloc");

@@ -89,8 +89,8 @@ internal sealed class CFrontend : IFrontend
             // expansion (so expanded names can also trigger typedef
             // rewrites) and BEFORE the LA iterator. Seeded with the small
             // set of C#-side libc classes that user code reaches by name
-            // through synthetic-header typedefs (e.g. <setjmp.h>'s
-            // `typedef __dotcc_jmp_buf jmp_buf;`).
+            // through synthetic-header typedefs (e.g. <stdarg.h>'s
+            // `typedef __builtin_va_list va_list;`).
             // (`const`/`volatile` used to be token-stripped here by a
             // QualifierStripper stage; they now parse as Type prefix/postfix
             // productions and carry a CType qualifier flag, so no stripping.)

@@ -972,7 +972,7 @@ internal sealed partial class IrBuilder
 
     /// <summary>Resolve a type-name token: a user/library typedef resolves to its
     /// underlying type; an unknown name (a predefined opaque type like
-    /// <c>FILE</c> / <c>jmp_buf</c>'s target) stays a <see cref="CType.Named"/>
+    /// <c>FILE</c> / <c>va_list</c>'s target) stays a <see cref="CType.Named"/>
     /// whose spelling the backend emits verbatim.</summary>
     private CType ResolveTypeName(string name) =>
         _symbols.Resolve(name) is { Kind: SymKind.Typedef } local ? local.Type

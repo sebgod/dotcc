@@ -37,7 +37,7 @@ public sealed class TakenNamesTests
         ObjectMembers.ShouldContain("GetType");
         EmitHelpers.TakenNames.Except(RuntimeTypes).Except(ObjectMembers).Order(StringComparer.Ordinal).ShouldBe(
         [
-            "Cond", "DotCC", "LongJmpToken", "Program", "System", "VaArg", "VaList", "_", "_va", "nameof",
+            "Cond", "DotCC", "Program", "System", "VaArg", "VaList", "_", "_va", "nameof",
         ]);
         RuntimeTypes.Concat(ObjectMembers).Except(EmitHelpers.TakenNames).ShouldBeEmpty();
     }

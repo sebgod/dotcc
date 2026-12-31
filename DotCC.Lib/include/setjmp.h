@@ -28,13 +28,10 @@
    setjmp in a loop/ternary condition, a nested sub-expression
    (`x = setjmp(env) + 1`), or a bare discarded call. */
 
-/* jmp_buf — opaque token identifying a particular setjmp site.
-   __dotcc_jmp_buf is the runtime's LongJmpToken, a C# class reachable
-   through the `using static DotCC.Libc.Libc;` in every emitted shell; it's
-   pre-registered as a known type name in dotcc's TypeNameRewriter (see
-   Compiler.PredefinedTypeNames) so the typedef below parses without
-   __dotcc_jmp_buf needing to be a keyword in dotcc's C grammar. */
-typedef __dotcc_jmp_buf jmp_buf;
+/* An array, as C11 7.13p2 has it: a function that is given a jmp_buf is given its
+   address, so the setjmp in it arms the caller's. It holds a number that no other
+   setjmp has, by which a longjmp finds back. */
+typedef long long jmp_buf[1];
 
 int setjmp(jmp_buf env);
 void longjmp(jmp_buf env, int value);

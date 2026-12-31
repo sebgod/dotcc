@@ -1215,8 +1215,8 @@ public sealed class WatBackendTests
         // pointer the unwound frames left behind.
         var wat = Wat("#include <setjmp.h>\nstatic jmp_buf env;\nstatic void fail(void) { longjmp(env, 0); }\n"
             + "int main(void) { if (setjmp(env) == 0) { fail(); return 1; } return 0; }");
-        wat.ShouldContain("(tag $__longjmp (param i32 i32))");
-        wat.ShouldContain("global.set $__jmpseq\n    global.get $__jmpseq\n    i32.store");
+        wat.ShouldContain("(tag $__longjmp (param i64 i32))");
+        wat.ShouldContain("local.tee $__t64\n    global.set $__jmpseq\n    local.get $__t64\n    i64.store");
         wat.ShouldContain("i32.eqz\n    i32.add\n    throw $__longjmp");
         wat.ShouldContain("catch $__longjmp");
         wat.ShouldContain("rethrow 1");

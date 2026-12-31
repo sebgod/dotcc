@@ -222,6 +222,7 @@ scanf-arg-order
 scanf-format
 scanf-stream
 setjmp-arrays
+setjmp-buffers
 setjmp-capture-if
 setjmp-cleanup
 setjmp-nested
