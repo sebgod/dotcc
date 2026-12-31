@@ -67,6 +67,25 @@ public sealed class EmissionModelTests
         emitted.ShouldContain("&neg");
     }
 
+    /// <summary>C# allows a call through a function pointer only in an unsafe context, also where the pointer lies in a
+    /// variable outside the function and nothing in it looks like one (GH #654). End-to-end in <c>fnptr-only-call/</c>.</summary>
+    [Fact]
+    public void A_call_through_a_file_scope_pointer_needs_an_unsafe_method()
+    {
+        var emitted = Emit("""
+            static int neg(int x) { return -x; }
+            static int (*op)(int) = neg;
+            int by_name(int x) { return neg(x); }
+            int by_pointer(int x) { return op(x); }
+            int by_own_pointer(int x) { static int (*own)(int) = neg; return own(x); }
+            int main(void) { return by_name(1) + by_pointer(2) + by_own_pointer(3); }
+            """);
+        emitted.ShouldContain("internal static int by_name(int x)");
+        emitted.ShouldContain("internal static unsafe int by_pointer(int x)");
+        emitted.ShouldContain("internal static unsafe int by_own_pointer(int x)");
+        emitted.ShouldContain("internal static int main()");
+    }
+
     [Fact]
     public void mutual_recursion_resolves_as_class_methods()
     {
