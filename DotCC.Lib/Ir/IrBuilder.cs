@@ -2024,7 +2024,7 @@ internal sealed partial class IrBuilder
                         $"'{d.Name}': only integer constexpr objects are supported (float/pointer/struct/array constexpr is not built yet)");
                 }
                 Flush();
-                BuildLocalArray(d, arr, stmts);
+                BuildLocalArray(d, arr, isRegister ? Storage.Register : Storage.Auto, stmts);
                 return;
             }
             var sym = _symbols.Declare(new Symbol
@@ -2174,7 +2174,7 @@ internal sealed partial class IrBuilder
             C.BNot u => Un(UnOp.BitNot, u.Arg1),
             C.LNot u => Un(UnOp.LogNot, u.Arg1),
             C.Deref u => BuildDeref(u),
-            C.AddrOf u => Un(UnOp.AddrOf, u.Arg1),
+            C.AddrOf u => BuildAddressOf(u.Arg1),
             C.Ternary t => BuildTernary(t),
             C.Subscript s => BuildIndex(s),
             C.MemberDot m => BuildMember(m.Arg0, m.Arg2, arrow: false),
@@ -2277,10 +2277,10 @@ internal sealed partial class IrBuilder
             && pm.TryGetValue(field, out var p))
         {
             var quals = MemberQuals(base_, owner, arrow) | MemberType(owner, p.Hidden).Quals;   // `const struct { int a; };`
-            var hidden = new Member(base_, p.Hidden, arrow) { Type = new CType.Named(p.Nested).WithQuals(quals), IsLValue = true };
+            var hidden = new Member(base_, p.Hidden, arrow) { Type = new CType.Named(p.Nested).WithQuals(quals), IsLValue = arrow || base_.IsLValue };
             return BuildMemberAccess(hidden, field, arrow: false);
         }
-        return new Member(base_, field, arrow) { Type = MemberType(owner, field).WithQuals(MemberQuals(base_, owner, arrow)), IsLValue = true };
+        return new Member(base_, field, arrow) { Type = MemberType(owner, field).WithQuals(MemberQuals(base_, owner, arrow)), IsLValue = arrow || base_.IsLValue };
     }
 
     /// <summary>The qualifiers a member access inherits from its object (C11 6.5.2.3p3, p4): a member
@@ -2419,7 +2419,7 @@ internal sealed partial class IrBuilder
             else { items.Add(BuildExpr(node)); }
         }
         Walk(it);
-        return new CommaOp(items) { Type = items[^1].Type, IsLValue = items[^1].IsLValue };
+        return new CommaOp(items) { Type = items[^1].Type };
     }
 
     private CExpr Bin(BinOp op, Item l, Item r)
@@ -2490,8 +2490,7 @@ internal sealed partial class IrBuilder
     /// <summary>An assignment. Its value has the type of the left operand without the qualifiers (C11 6.5.16p3).</summary>
     private CExpr Asn(BinOp? op, Item l, Item r)
     {
-        var le = BuildExpr(l);
-        ReportConstWrite(le, SrcPos.From(l), "assignment of");
+        var le = BuildStored(l, Assignment);
         var re = BuildExpr(r);
         // Plain `p = q` losing a pointee const is a qualifier discard (compound
         // assignment doesn't convert the RHS to the LHS pointer type).
@@ -2517,21 +2516,6 @@ internal sealed partial class IrBuilder
             "arithmetic on a pointer to an array of unknown extent", pos, _file));
 
         static bool UnknownExtent(CType t) => t.Unqualified is CType.Array a && (a.Count is null || UnknownExtent(a.Element));
-    }
-
-    /// <summary>Diagnose a write through a <c>const</c>-qualified lvalue (assignment
-    /// or <c>++</c>/<c>--</c>) as a hard error — writing to a const object is a C
-    /// constraint violation (gcc/clang reject it), and it is also what licenses the
-    /// read-only-array RVA lowering. The lvalue's own type carries the qualifier, so
-    /// this fires for a const variable, a write through a pointer-to-const
-    /// (<c>*p</c> where <c>p</c> is <c>const T*</c>), and a const array element.
-    /// Skipped when the write's position is in a system header (the user isn't to
-    /// blame for the runtime's own decls).</summary>
-    private void ReportConstWrite(CExpr target, SrcPos pos, string verb)
-    {
-        if (!target.Type.IsConst || pos.IsSystemHeader) { return; }
-        var what = Unparen(target) is VarRef v ? $"variable '{v.Sym.Name}'" : "location";
-        Diagnostics.Add(new Diagnostic(Severity.Error, $"{verb} read-only {what}", pos, _file));
     }
 
     /// <summary>Check an IMPLICIT conversion, of a value that is stored, passed or returned as
@@ -2604,41 +2588,17 @@ internal sealed partial class IrBuilder
         _ => null,
     };
 
+    /// <summary>A unary operator but <c>&amp;</c> (<see cref="BuildAddressOf"/>).</summary>
     private CExpr Un(UnOp op, Item operand)
     {
-        var oe = op == UnOp.AddrOf ? BuildUnread(operand) : BuildExpr(operand);
-        if (op is UnOp.Plus or UnOp.Neg or UnOp.BitNot) { oe = Module.Promoted(oe); }
-        // ++/-- on a const lvalue is a write — same constraint violation as assignment.
-        if (op is UnOp.PreInc or UnOp.PostInc or UnOp.PreDec or UnOp.PostDec)
+        var oe = op switch
         {
-            ReportConstWrite(oe, SrcPos.From(operand),
-                op is UnOp.PreInc or UnOp.PostInc ? "increment of" : "decrement of");
-            ReportUnknownRowStep(oe, SrcPos.From(operand));
-        }
-        // `&vla` is the address of the array, which the symbol (typed as a pointer to the elements) already holds: a
-        // pointer to an array of unknown extent with that value, not the address of the variable that holds it (GH #468).
-        if (op == UnOp.AddrOf && Unparen(oe) is VarRef { Sym: { IsVla: true, Type: CType.Pointer vlaPointer } } vla)
-        {
-            var whole = new CType.Pointer(new CType.Array(vlaPointer.Pointee, null));
-            return new Cast(whole, vla) { Type = whole };
-        }
-        // Record the target-neutral C fact that an object's address is taken (&x), for
-        // any var or param. Each backend decides what it implies: the C# backend stores
-        // an address-taken pointer GLOBAL as `nint` (a pointer T can't be
-        // Unsafe.AsPointer<T> — CS0306; see CSharpBackend.NintStorage), while the wat backend
-        // gives any address-taken local/param a linear-memory frame slot. Set here, at
-        // the one site every `&` node is built, so the fact is complete and no backend
-        // has to re-derive it by walking the tree.
-        if (op == UnOp.AddrOf && Unparen(oe) is VarRef { Sym: { Kind: SymKind.Var or SymKind.Param } sym })
-        {
-            // C11 6.5.3.2p1: the operand of `&` may not be declared `register`.
-            if (sym.Storage == Storage.Register)
-            {
-                Diagnostics.Add(new Diagnostic(Severity.Error,
-                    $"address of register variable '{sym.Name}' requested", SrcPos.From(operand), _file));
-            }
-            sym.AddressTaken = true;
-        }
+            UnOp.PreInc or UnOp.PostInc => BuildStored(operand, Increment),
+            UnOp.PreDec or UnOp.PostDec => BuildStored(operand, Decrement),
+            UnOp.Plus or UnOp.Neg or UnOp.BitNot => Module.Promoted(BuildExpr(operand)),
+            _ => BuildExpr(operand),
+        };
+        if (op is UnOp.PreInc or UnOp.PostInc or UnOp.PreDec or UnOp.PostDec) { ReportUnknownRowStep(oe, SrcPos.From(operand)); }
         CType t = op switch
         {
             UnOp.LogNot => CType.Int,
@@ -2647,11 +2607,6 @@ internal sealed partial class IrBuilder
             // promotion and a narrowing store (chibi's `sign = -sign`) misses
             // its cast. inc/dec below keep the lvalue's own type.
             UnOp.Plus or UnOp.Neg or UnOp.BitNot => CType.IntegerPromote(oe.Type),
-            // `&f` of a function designator is the pointer to the function,
-            // which in dotcc's IR IS the fn-ptr type (a bare CType.Func), so
-            // Pointer(Func) only ever means a pointer TO a function pointer
-            // (`&fp`, a `(**name)` declarator).
-            UnOp.AddrOf => Unparen(oe) is VarRef { Sym.Kind: SymKind.Func } ? oe.Type : new CType.Pointer(oe.Type),
             // *p → pointee; *arr (incl. a string literal, typed char[]) → its element
             // (the array decays to a pointer first). *ptr-to-array stays the array,
             // which codegen treats as a no-op decay back to the row pointer.
@@ -2665,7 +2620,8 @@ internal sealed partial class IrBuilder
         };
         // `*fp` designates the function, which converts straight back to the pointer
         // (C11 6.5.3.2p4, 6.3.2.1p4): `iternext = *tp->tp_iternext;` stores `fp` itself.
-        if (op == UnOp.Deref && IsFuncPtr(oe.Type)) { return oe; }
+        // The function is not the variable, though: `*fp = g` stores to nothing.
+        if (op == UnOp.Deref && IsFuncPtr(oe.Type)) { return Unparen(oe) with { IsLValue = false }; }
         return new Unary(op, oe) { Type = t, IsLValue = op == UnOp.Deref };
     }
 
@@ -2719,10 +2675,10 @@ internal sealed partial class IrBuilder
             return new LitStr(fnSegs) { Type = new CType.Array(CType.Char, fnLen) };
         }
         // Unresolved: no declaration in scope names it. C never had implicit variables,
-        // so this is an error in every dialect; binding goes on (typed int) so every
-        // undeclared name in the unit is collected.
+        // so this is an error in every dialect; binding goes on (as a variable, typed
+        // int) so every undeclared name in the unit is collected.
         UndeclaredIdentifier(name, SrcPos.From(v.Arg0));
-        return new NameRef(name) { Type = CType.Int };
+        return new NameRef(name) { Type = CType.Int, IsLValue = true };
     }
 
     /// <summary>Record that the definition being bound (<see cref="_refOwner"/>) names

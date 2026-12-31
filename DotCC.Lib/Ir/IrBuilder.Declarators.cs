@@ -543,7 +543,7 @@ internal sealed partial class IrBuilder
     /// a pointer over a <c>stackalloc</c> of that length. A length that really varies is
     /// evaluated once, into a hidden <c>size_t</c> local ahead of the array, which the
     /// <c>stackalloc</c> and <c>sizeof</c> both read (C11 6.7.6.2p5).</summary>
-    private void BuildLocalArray(Declarator d, CType.Array arr, List<CStmt> stmts)
+    private void BuildLocalArray(Declarator d, CType.Array arr, Storage storage, List<CStmt> stmts)
     {
         if (d.VlaDims is { } vla)
         {
@@ -566,12 +566,12 @@ internal sealed partial class IrBuilder
                 stmts.Add(new DeclStmt(new[] { new LocalDecl(length, count) }) { Pos = count.Pos });
                 count = new VarRef(length) { Type = CType.SizeT, IsLValue = true };
             }
-            var vsym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = new CType.Pointer(arr.Element), Storage = Storage.Auto, VlaCount = count });
+            var vsym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = new CType.Pointer(arr.Element), Storage = storage, VlaCount = count });
             stmts.Add(new ArrayDecl(vsym, arr.Element, count, null));
             return;
         }
         var a = ResolveArrayObject(d, arr);
-        var sym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = a.Type, Storage = Storage.Auto });
+        var sym = _symbols.Declare(new Symbol { Name = d.Name, Kind = SymKind.Var, Type = a.Type, Storage = storage });
         stmts.Add(new ArrayDecl(sym, a.Elem, CountLit(a.Count), a.Elems));
     }
 
