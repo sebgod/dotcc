@@ -292,6 +292,7 @@ typeof-c23
 unary-plus
 ungetc-pushback
 union-bits
+unit-scopes
 unsigned-constant-wrap
 usual-arith-conv
 varargs

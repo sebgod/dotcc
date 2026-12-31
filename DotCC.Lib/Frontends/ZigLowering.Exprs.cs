@@ -782,6 +782,7 @@ internal sealed partial class ZigLowering
         if (sym.FromSystemHeader)
         {
             for (var i = 0; i < args.Count; i++) { args[i] = WithoutCdeclThunk(args[i]); }
+            _ir.UnresolvedNames.Add(sym.TargetName);
         }
         return new Call(sym.Name, args, fn.Params, calleeSym) { Type = fn.Return };
     }

@@ -1,0 +1,271 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using LALR.CC.LexicalGrammar;
+using Fp = DotCC.Frontends.ParseFingerprints.Fp;
+
+namespace DotCC.Ir;
+
+/// <summary>
+/// Linkage (C11 6.2.2): which declarations, in one translation unit and across the program's, are of one function or one
+/// object. Every unit has a file scope of its own (<see cref="SymbolTable.BeginUnit"/>). What has internal linkage is that
+/// unit's alone, whatever other units call theirs. What has external linkage is the program's, one for each name: a function
+/// is one <see cref="Symbol"/> in all the units that declare it, and an object is the symbol of its definition, or in a unit
+/// that only declares it <c>extern</c> (and may know less of its type) a symbol of the same name.
+/// <see cref="IrModule.LinkNames"/> settles the names of the emitted program once every unit is bound.
+/// </summary>
+internal sealed partial class IrBuilder
+{
+    // ---- functions -------------------------------------------------------
+
+    /// <summary>The functions with external linkage that some unit has declared so far, by name.</summary>
+    private readonly Dictionary<string, Symbol> _externalFunctions = new(StringComparer.Ordinal);
+
+    /// <summary>Those of <see cref="_externalFunctions"/> that are defined, with their definition's fingerprint and the unit it
+    /// is in.</summary>
+    private readonly Dictionary<string, (Fp Print, string File)> _externalDefinitions = new(StringComparer.Ordinal);
+
+    /// <summary>The functions this unit has defined so far.</summary>
+    private readonly HashSet<Symbol> _unitDefinitions = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The function that a declaration is of: the one that a declaration in scope is of, whose linkage it has too (C11
+    /// 6.2.2p4 and p5), or for one with external linkage the program's one of that name. Any other is a new one.</summary>
+    private Symbol DeclareFunc(FnSig sig, bool fromSystemHeader = false)
+    {
+        if (_symbols.Resolve(sig.Name) is { Kind: SymKind.Func } visible) { return visible; }
+        if (_symbols.AtFile(sig.Name) is { Kind: SymKind.Func } hidden) { return _symbols.DeclareAlias(hidden); }
+        if (!sig.IsStatic && _externalFunctions.TryGetValue(sig.Name, out var external)) { return _symbols.DeclareAlias(external); }
+        var sym = new Symbol
+        {
+            Name = sig.Name,
+            Kind = SymKind.Func,
+            Type = SignatureType(sig),
+            Storage = sig.IsStatic ? Storage.Static : Storage.None,
+            IsGlobal = true,
+            IsTuLocal = sig.IsStatic,
+            FromSystemHeader = fromSystemHeader,
+        };
+        if (!sig.IsStatic) { _externalFunctions.Add(sig.Name, sym); }
+        return _symbols.Declare(sym);
+    }
+
+    /// <summary>The type of a function with the signature <paramref name="sig"/>.</summary>
+    private static CType.Func SignatureType(FnSig sig) => new(sig.Return, sig.Params.Select(p => p.Type).ToList(), sig.Variadic);
+
+    /// <summary>The symbol of a function this unit defines here, or null where there is nothing to bind: the program has the
+    /// function already, or an earlier unit has one with internal linkage that is the same (<see cref="ReuseHeaderDefinition"/>).
+    /// <paramref name="print"/> is the definition's fingerprint.</summary>
+    private Symbol? DefineFunc(FnSig sig, Fp print, SrcPos pos)
+    {
+        var known = _symbols.AtFile(sig.Name) is { Kind: SymKind.Func } declared ? declared : null;
+        if (known is not null && _unitDefinitions.Contains(known))
+        {
+            Diagnostics.Add(new Diagnostic(Severity.Error, $"redefinition of '{sig.Name}'", pos, _file));
+            return null;
+        }
+        // Without `static` it has the linkage of the declaration in scope.
+        if (known?.IsTuLocal ?? sig.IsStatic)
+        {
+            if (ReuseHeaderDefinition(print)) { return null; }
+        }
+        else if (_externalDefinitions.TryGetValue(sig.Name, out var prior))
+        {
+            // A library unit's definition is weak: the program's own of that name wins. And a header's function (`inline`,
+            // most often) comes with each unit that includes it: one copy serves them all.
+            if (!_libraryUnit && prior.Print != print) { MultipleDefinition(sig.Name, pos, prior.File); }
+            DeclareFunc(sig);
+            return null;
+        }
+        var sym = DeclareFunc(sig, fromSystemHeader: pos.IsSystemHeader);
+        // The definition says what the parameters are, which a declaration `int f();` before it need not (C11 6.7.6.3p14).
+        sym.Type = SignatureType(sig);
+        _unitDefinitions.Add(sym);
+        if (!sym.IsTuLocal)
+        {
+            _externalDefinitions.Add(sig.Name, (print, _file));
+            _protoOnlyFuncs.Remove(sig.Name);   // no import then
+        }
+        return sym;
+    }
+
+    /// <summary>The program can have only one definition with external linkage of <paramref name="name"/> (C11 6.9p5): what a
+    /// linker says of the one at <paramref name="pos"/>, as dotcc's own does of two objects.</summary>
+    private void MultipleDefinition(string name, SrcPos pos, string first)
+        => Diagnostics.Add(new Diagnostic(Severity.Error, $"multiple definition of '{name}', first defined in '{first}'", pos, _file));
+
+    // ---- objects ---------------------------------------------------------
+
+    /// <summary>The definition of a file-scope object, in the unit <paramref name="File"/>. A <paramref name="Tentative"/> one has
+    /// no initializer: a later one in the unit may give it (C11 6.9.2p2). <paramref name="Print"/> is the declaration's
+    /// fingerprint.</summary>
+    private sealed record ObjectDefinition(GlobalVar Global, bool Tentative, Fp Print, string File);
+
+    /// <summary>The program's objects with external linkage that some unit has defined so far, by name.</summary>
+    private readonly Dictionary<string, ObjectDefinition> _externalObjects = new(StringComparer.Ordinal);
+
+    /// <summary>The file-scope objects this unit has defined so far, by name.</summary>
+    private readonly Dictionary<string, ObjectDefinition> _unitObjects = new(StringComparer.Ordinal);
+
+    /// <summary>The symbols of the objects that units declare <c>extern</c>, by name.</summary>
+    private readonly Dictionary<string, List<Symbol>> _externSymbols = new(StringComparer.Ordinal);
+
+    /// <summary>A declaration <c>extern T x;</c>, at file scope or in a block, that defines nothing. It is of the object that a
+    /// declaration at file scope is of (C11 6.2.2p4): after <c>static T x;</c> the unit's own, and after a definition that one.
+    /// Any other gets a symbol for what this unit knows of it.</summary>
+    private void DeclareExternObject(Declarator d)
+    {
+        if (_symbols.AtFile(d.Name) is { Kind: SymKind.Var } known && (known.IsTuLocal || _unitObjects.ContainsKey(d.Name)))
+        {
+            if (!_symbols.AtFileScope) { _symbols.DeclareAlias(known); }
+            return;
+        }
+        if (d.At.Position.Line >= SrcPos.SyntheticLineBase) { _systemExternData.Add(d.Name); }
+        var sym = _symbols.DeclareAlias(new Symbol
+        {
+            Name = d.Name, Kind = SymKind.Var, Storage = Storage.Extern, IsGlobal = true,
+            Type = d.Type,
+            IsThreadLocal = _symbols.AtFileScope && _sawThreadLocalSpec,
+            TargetName = _symbols.Escape(d.Name),
+        });
+        if (!_externSymbols.TryGetValue(d.Name, out var symbols)) { _externSymbols[d.Name] = symbols = []; }
+        symbols.Add(sym);
+    }
+
+    /// <summary>Define the file-scope object that <paramref name="d"/> declares. All its definitions in this unit are of one
+    /// object, and one of them may have an initializer (C11 6.9.2p2). So is one that another unit has too because it is in a
+    /// header, a common mistake that costs nothing here; any other second definition is one too many.</summary>
+    private void DefineFileScopeObject(Declarator d, Item typeItem, bool internalLinkage, Fp print)
+    {
+        var (name, pos) = (d.Name, SrcPos.From(d.At));
+        var here = _unitObjects.GetValueOrDefault(name);
+        // Declared `extern` before, it has external linkage, as a function has that of its first declaration.
+        var isStatic = here?.Global.Sym.IsTuLocal ?? internalLinkage && _symbols.AtFile(name) is not { Kind: SymKind.Var };
+        if (here is null && !isStatic && _externalObjects.TryGetValue(name, out var elsewhere))
+        {
+            // A library unit's definition is weak: the program's own of that name wins.
+            if (!_libraryUnit && elsewhere.Print != print) { MultipleDefinition(name, pos, elsewhere.File); }
+            _symbols.DeclareAlias(elsewhere.Global.Sym);
+            _unitObjects[name] = elsewhere;
+            return;
+        }
+        if (here is not null)
+        {
+            if (d.Init is null) { return; }
+            if (!here.Tentative)
+            {
+                Diagnostics.Add(new Diagnostic(Severity.Error, $"redefinition of '{name}'", pos, _file));
+                return;
+            }
+        }
+        var type = _sawConstexprSpec ? d.Type.WithQuals(TypeQual.Const) : d.Type;   // C23 6.7.1p5
+        Symbol sym;
+        if (here is not null)
+        {
+            // What the unit has bound so far holds this symbol.
+            sym = here.Global.Sym;
+            sym.Type = type;
+            Globals.Remove(here.Global);
+        }
+        else
+        {
+            sym = _symbols.Declare(new Symbol
+            {
+                Name = name, Kind = SymKind.Var, Storage = Storage.Static, IsGlobal = true, IsTuLocal = isStatic, Type = type,
+                IsThreadLocal = _sawThreadLocalSpec, IsConstexpr = _sawConstexprSpec,
+            });
+        }
+        var global = type.Unqualified is CType.Array array ? StaticArray(sym, d, array, inFunction: false) : StaticObject(sym, d, typeItem);
+        Globals.Add(global);
+        var definition = new ObjectDefinition(global, Tentative: d.Init is null, print, _file);
+        _unitObjects[name] = definition;
+        if (!isStatic) { _externalObjects[name] = definition; }
+    }
+
+    /// <summary>What every unit says of an external object holds for the object: when one takes its address, each unit that names
+    /// it has to know (<see cref="Symbol.AddressTaken"/>).</summary>
+    private void LinkExternSymbols()
+    {
+        foreach (var (name, declared) in _externSymbols)
+        {
+            var symbols = _externalObjects.TryGetValue(name, out var definition) ? [.. declared, definition.Global.Sym] : declared;
+            if (!symbols.Exists(s => s.AddressTaken)) { continue; }
+            foreach (var s in symbols) { s.AddressTaken = true; }
+        }
+    }
+
+    // ---- what several units have word for word -----------------------------
+
+    /// <summary>What a name at file scope means: a function, an object or an enumerator, or a type.</summary>
+    private readonly record struct Meaning(Symbol? Symbol, CType? Type);
+
+    /// <summary>A definition with internal linkage that says the same in every unit that has it word for word, a header's
+    /// <c>static inline</c> function or <c>static const</c> table, so that one copy serves them all: the
+    /// <paramref name="Symbols"/> it defines (with an object's <paramref name="Objects"/>), and what each other
+    /// <paramref name="Names"/> in it meant where it was bound.</summary>
+    private sealed record HeaderDefinition(
+        IReadOnlyList<Symbol> Symbols, IReadOnlyList<ObjectDefinition> Objects, IReadOnlyDictionary<string, Meaning> Names);
+
+    /// <summary>The <see cref="HeaderDefinition"/>s so far, by fingerprint.</summary>
+    private readonly Dictionary<Fp, List<HeaderDefinition>> _headerDefinitions = new();
+
+    /// <summary>Take an earlier unit's definition of the text <paramref name="print"/>, if there is one and every name in it means
+    /// here what it means there. The same words are another function where they read this unit's <c>static int count</c>. Not
+    /// where this unit has declared the name before: what it has bound so far holds that symbol.</summary>
+    private bool ReuseHeaderDefinition(Fp print)
+    {
+        if (!_headerDefinitions.TryGetValue(print, out var definitions)) { return false; }
+        foreach (var definition in definitions)
+        {
+            if (!definition.Symbols.All(s => _symbols.AtFile(s.Name) is null) || !definition.Names.All(n => MeansTheSame(n.Key, n.Value))) { continue; }
+            foreach (var s in definition.Symbols) { _symbols.DeclareAlias(s); }
+            foreach (var o in definition.Objects) { _unitObjects[o.Global.Sym.Name] = o; }
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="name"/> means at this unit's file scope what it meant in another's.</summary>
+    private bool MeansTheSame(string name, Meaning there) => (there.Symbol, _symbols.AtFile(name)) switch
+    {
+        (null, null) => Equals(there.Type, _typedefs.GetValueOrDefault(name)),
+        (null, _) or (_, null) => false,
+        ({ Kind: SymKind.EnumConst } a, { Kind: SymKind.EnumConst } b) => a.ConstValue == b.ConstValue && a.Type.Equals(b.Type),
+        ({ IsTuLocal: false } a, { IsTuLocal: false } b) => a.Kind == b.Kind,
+        var (a, b) => a == b,
+    };
+
+    /// <summary>Bind a definition with internal linkage by <paramref name="bind"/>, which returns the symbols it defines, and keep
+    /// it for the units after this one when one copy can serve them all. It cannot when there is a state that is each unit's own
+    /// (an object that can change, or a constructor, which runs once for each unit), or when it declares more than those symbols
+    /// (the enumerators of its type).</summary>
+    private void BindHeaderDefinition(Fp print, Func<IReadOnlyList<Symbol>> bind)
+    {
+        var (names, globals) = (_symbols.FileScopeCount, Globals.Count);
+        var lookups = _symbols.FileScopeLookups = new Dictionary<string, Symbol?>(StringComparer.Ordinal);
+        var symbols = bind();
+        _symbols.FileScopeLookups = null;
+        if (symbols.Count == 0 || _symbols.FileScopeCount != names + symbols.Count
+            || symbols.Any(s => s is { IsTuLocal: false } or { ConstructorPriority: not null })
+            || !Globals.Skip(globals).All(IsReadOnly))
+        {
+            return;
+        }
+        var meanings = lookups.Where(n => n.Value is not { } s || !symbols.Contains(s))
+            .ToDictionary(n => n.Key, n => new Meaning(n.Value, n.Value is null ? _typedefs.GetValueOrDefault(n.Key) : null), StringComparer.Ordinal);
+        if (!_headerDefinitions.TryGetValue(print, out var definitions)) { _headerDefinitions[print] = definitions = []; }
+        definitions.Add(new HeaderDefinition(symbols, _unitObjects.Values.Where(o => symbols.Contains(o.Global.Sym)).ToList(), meanings));
+    }
+
+    /// <summary>Whether nothing can change the object <paramref name="g"/>: it is <c>const</c>, and no literal in its initializer
+    /// has storage of its own that a pointer in it leads to.</summary>
+    private bool IsReadOnly(GlobalVar g)
+    {
+        var initializes = g.Init is PinnedArray { Elems: { } elements } ? elements : g.Init is { } value ? [value] : [];
+        return Fixed(g.Sym.Type) && !initializes.Any(UsesLiteralStorage);
+
+        static bool Fixed(CType t) => t.Unqualified is CType.Array a ? Fixed(a.Element)
+            : (t.Quals & (TypeQual.Const | TypeQual.Volatile | TypeQual.Atomic)) == TypeQual.Const;
+    }
+}

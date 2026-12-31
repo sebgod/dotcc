@@ -93,9 +93,10 @@ public static partial class Compiler
         };
         var anyZig = inputPaths.Any(IsZigSource);
         var anyC = inputPaths.Any(p => !IsZigSource(p));
-        if (anyZig && anyC) { return BuildMixedIr(request); }
         Frontends.IFrontend frontend = anyZig ? new Frontends.ZigFrontend() : new Frontends.CFrontend();
-        return frontend.BuildIr(request);
+        var ir = anyZig && anyC ? BuildMixedIr(request) : frontend.BuildIr(request);
+        ir.LinkNames(objectKey);
+        return ir;
     }
 
     private static bool IsZigSource(string path) => path.EndsWith(".zig", StringComparison.OrdinalIgnoreCase);

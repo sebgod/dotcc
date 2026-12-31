@@ -47,20 +47,42 @@ internal sealed partial class IrModule
     /// renders in full rather than trimmed to what this unit's own code uses.</summary>
     public bool IsObject { get; set; }
 
-    /// <summary>Give every name only this unit can reach the unit's <paramref name="key"/> (an object's, see
-    /// <see cref="IrBuilder.ObjectKey"/>): the functions and objects it defines with internal linkage, its static locals, and
-    /// the statics of a zig unit's constants. Every reference holds the symbol, so they print the qualified name too.</summary>
-    internal void QualifyTuLocals(string key)
+    /// <summary>
+    /// Settle the names of what only one unit can name (<see cref="Symbol.IsTuLocal"/>), once every unit is bound. In C each unit
+    /// has its own <c>static int count</c>; the emitted program has all its functions and objects in one place, where they need a
+    /// name each. What has external linkage keeps its own, whether a unit defines it or only calls it (the library's
+    /// <c>printf</c>, a function in another object). The first unit-local one of a name has it, if that is free; any other gets
+    /// <c>name__2</c>, <c>name__3</c> and on, by its place among them. In an object (<paramref name="objectKey"/>) every one gets
+    /// the unit's key too, since the objects it is linked with have theirs. Every reference holds the symbol, so it prints the new
+    /// name.
+    /// </summary>
+    internal void LinkNames(string? objectKey)
     {
-        foreach (var fn in Functions)
+        var defined = Functions.Select(f => f.Sym).Concat(Globals.Select(g => g.Sym)).ToList();
+        var named = defined.Concat(_referencedOutside).Concat(_references.Values.SelectMany(targets => targets));
+        var taken = new HashSet<string>(named.Where(s => !s.IsTuLocal).Select(s => s.TargetName), StringComparer.Ordinal);
+        taken.UnionWith(UnresolvedNames);
+        var places = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var sym in defined.Where(s => s.IsTuLocal))
         {
-            if (fn.Sym.IsTuLocal) { fn.Sym.TargetName += "__" + key; }
+            var name = sym.TargetName;
+            var place = places[name] = places.GetValueOrDefault(name) + 1;
+            if (taken.Add(name)) { continue; }
+            string other;
+            do { other = $"{name}__{place++}"; }
+            while (BlockNames.Contains(other) || !taken.Add(other));   // a local of that name would hide it
+            sym.TargetName = other;
         }
-        foreach (var g in Globals)
-        {
-            if (g.Sym.IsTuLocal) { g.Sym.TargetName += "__" + key; }
-        }
+        if (objectKey is null) { return; }
+        foreach (var sym in defined.Where(s => s.IsTuLocal)) { sym.TargetName += "__" + objectKey; }
     }
+
+    /// <summary>The names that the program uses without a symbol: a function no unit declares (<c>atomic_load</c>, which no header
+    /// has a prototype for, and C90's implicit declarations) or a zig <c>extern fn</c>.</summary>
+    internal HashSet<string> UnresolvedNames { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The emitted names of the parameters and locals of the C units' functions.</summary>
+    internal IReadOnlySet<string> BlockNames { get; set; } = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>The optional pieces of the runtime the program links, by the synthetic headers
     /// its units included (see <see cref="RuntimePieces"/>): <c>&lt;Python.h&gt;</c> brings the abi3
@@ -123,7 +145,7 @@ internal sealed partial class IrModule
 
     /// <summary>C import-mode analysis results (<c>-l</c>): prototype-only functions a native library must
     /// resolve, and extern DATA referenced but defined nowhere. Computed by the C front-end from its own
-    /// binding state and published here (<see cref="IrBuilder.PublishImportAnalysis"/>) so the emit pass
+    /// binding state and published here (<see cref="IrBuilder.Finish"/>) so the emit pass
     /// reads them off the module; empty for a Zig-only program.</summary>
     public IReadOnlyDictionary<string, Symbol> ProtoOnlyReferenced { get; internal set; } = new Dictionary<string, Symbol>(StringComparer.Ordinal);
 

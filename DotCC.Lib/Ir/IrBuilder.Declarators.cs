@@ -16,7 +16,7 @@ namespace DotCC.Ir;
 /// <see cref="Declarator"/> (name, full type, initializer), and each scope decides
 /// the storage: a block-scope local (<see cref="BuildLocalArray"/> for an array), a
 /// <c>DotCcGlobals</c> field for file scope and <c>static</c> locals
-/// (<see cref="BuildStaticArray"/>), a struct member.
+/// (<see cref="StaticArray"/>), a struct member.
 /// </summary>
 internal sealed partial class IrBuilder
 {
@@ -403,16 +403,16 @@ internal sealed partial class IrBuilder
         ApplyFnMarkers(sym);
         ApplyGnuAttrs(sym, d.Attrs);
         // gcc also takes `constructor` from a prototype after the definition.
-        if (_fnDefSites.ContainsKey(sig.Name)) { RegisterConstructor(sym, ps.Count, sig.Name, SrcPos.From(d.At)); }
+        if (_unitDefinitions.Contains(sym)) { RegisterConstructor(sym, ps.Count, sig.Name, SrcPos.From(d.At)); }
         // Import-mode candidate tracking: a prototype not (yet) defined in any TU is a
-        // potential native `-l` import; a later definition retracts it (BuildFuncDef).
-        if (!_fnDefSites.ContainsKey(sig.Name)) { _protoOnlyFuncs[sig.Name] = sym; }
+        // potential native `-l` import; a later definition retracts it (DefineFunc).
+        if (!sym.IsTuLocal && !_externalDefinitions.ContainsKey(sig.Name)) { _protoOnlyFuncs[sig.Name] = sym; }
     }
 
     /// <summary>A block-scope <c>extern T x…;</c> (C11 6.2.2p4): a function declarator
-    /// declares the function; an object declarator refers to the file-scope object of
-    /// that name for the rest of the block (declared as an extern if none is known
-    /// yet). Nothing is emitted.</summary>
+    /// declares the function; an object declarator refers to the object of that name
+    /// for the rest of the block (<see cref="DeclareExternObject"/>). Nothing is
+    /// emitted.</summary>
     private void BuildBlockExternDecls(Item typeItem, Item listItem, bool forInit)
     {
         _specAttrs = default;
@@ -434,12 +434,7 @@ internal sealed partial class IrBuilder
                     $"'{d.Name}' has both 'extern' and initializer", SrcPos.From(d.At), _file));
                 return;
             }
-            var type = d.Type.Unqualified is CType.Array { Count: null } open ? new CType.Pointer(open.Element) : d.Type;
-            _symbols.DeclareAlias(new Symbol
-            {
-                Name = d.Name, Kind = SymKind.Var, Type = type, Storage = Storage.Extern, IsGlobal = true,
-                TargetName = _symbols.Escape(d.Name),
-            });
+            DeclareExternObject(d);
         });
     }
 
@@ -577,32 +572,30 @@ internal sealed partial class IrBuilder
         stmts.Add(new ArrayDecl(sym, a.Elem, CountLit(a.Count), a.Elems));
     }
 
-    /// <summary>An array with static storage duration (file scope, or a block-scope
-    /// <c>static</c> under the mangled <paramref name="csName"/>): a pinned, rooted
-    /// managed array behind a <c>T*</c> field, which persists for the program's
-    /// lifetime (a <c>stackalloc</c> cannot). <paramref name="tuLocal"/> marks a
-    /// file-scope one with internal linkage.</summary>
-    private void BuildStaticArray(Declarator d, CType.Array arr, string? csName, bool tuLocal)
+    /// <summary>The definition of <paramref name="sym"/>, an array with static storage duration that
+    /// <paramref name="d"/> declares (at file scope, or <paramref name="inFunction"/> a block-scope
+    /// <c>static</c>): a pinned, rooted managed array behind a <c>T*</c> field, which persists for the
+    /// program's lifetime (a <c>stackalloc</c> cannot).</summary>
+    private GlobalVar StaticArray(Symbol sym, Declarator d, CType.Array arr, bool inFunction)
     {
         if (d.VlaDims is not null)
         {
             throw new IrUnsupportedException($"storage size of '{d.Name}' isn't constant");
         }
         // The array is in scope in its own initializer (C11 6.2.1p7: from the end of its
-        // declarator), as parking_lot.c's `buckets[]` pointing into itself needs: declare it
-        // first, then give it the size its initializer counts.
-        var sym = DeclareGlobalArray(d.Name, arr, csName, tuLocal);
+        // declarator), as parking_lot.c's `buckets[]` pointing into itself needs: it is declared
+        // already, and gets the size its initializer counts here.
         var a = Owned(sym, () => ResolveArrayObject(d, arr));
         sym.Type = a.Type;
         if (d.Init is { } written && a.Elems is { } values
-            && (values.Any(ComputesWithLiteral) || (csName is not null && values.Any(UsesLiteralStorage))))
+            && (values.Any(ComputesWithLiteral) || (inFunction && values.Any(UsesLiteralStorage))))
         {
             NotConstant(SrcPos.From(written));
         }
         // Static storage starts as zeros, so only elements that are given are stored (C11 6.7.9p10).
         var given = a.Elems is { Count: > 0 } ? a.Elems : null;
         var init = new PinnedArray(a.Elem, given, given is null ? CountLit(a.Count) : null) { Type = new CType.Pointer(a.Elem) };
-        Globals.Add(new GlobalVar(sym, init));
+        return new GlobalVar(sym, init);
     }
 
     /// <summary>An element count as an <c>int</c> literal.</summary>

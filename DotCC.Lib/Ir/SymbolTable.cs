@@ -77,9 +77,8 @@ public sealed class Symbol
 
     /// <summary>True for a name only its own translation unit can reach: one with internal
     /// linkage (a <c>static</c> function or file-scope object, C11 6.2.2p3) or a function-scope
-    /// <c>static</c>'s backing field. Every unit has its own, so separate compilation qualifies
-    /// the name with the unit's (<see cref="IrBuilder.ObjectKey"/>) and the linker never merges
-    /// two of them.</summary>
+    /// <c>static</c>'s backing field. Every unit has its own, whatever another one's are called
+    /// (<see cref="IrModule.LinkNames"/>).</summary>
     public bool IsTuLocal { get; set; }
 
     /// <summary>True when this symbol was declared in one of dotcc's synthetic system
@@ -169,7 +168,7 @@ public sealed class Symbol
 }
 
 /// <summary>
-/// Lexically-scoped symbol table. One per translation unit. Owns name
+/// Lexically-scoped symbol table, of one translation unit at a time (<see cref="BeginUnit"/>). Owns name
 /// resolution (<see cref="Resolve"/>) and the shadow alpha-rename, but only the
 /// neutral MECHANISM: it tracks the identifiers used in the current function and,
 /// when the injected <see cref="INameLegalizer"/> says the target forbids
@@ -230,6 +229,27 @@ public sealed class SymbolTable
     /// active policy — for a symbol the builder names itself (a function-static
     /// local's program-unique backing field) rather than through <see cref="Declare"/>.</summary>
     public string Escape(string rawName) => _names.Escape(rawName);
+
+    /// <summary>Begin another translation unit. Its file scope is its own (C11 6.2.1p4): a name that only an earlier unit
+    /// declared means nothing in it.</summary>
+    internal void BeginUnit()
+    {
+        TruncateScopes(1);
+        _scopes[0] = new Scope();
+    }
+
+    /// <summary>What <paramref name="name"/> means at file scope, whatever hides it in a block, or null.</summary>
+    internal Symbol? AtFile(string name) => _scopes[0].Names.GetValueOrDefault(name);
+
+    /// <summary>How many names the file scope has.</summary>
+    internal int FileScopeCount => _scopes[0].Names.Count;
+
+    /// <summary>While set, takes down each name looked up that no block declares, with what it means at file scope (null:
+    /// nothing the table has).</summary>
+    internal Dictionary<string, Symbol?>? FileScopeLookups { get; set; }
+
+    /// <summary>The emitted names of every function's parameters and locals so far.</summary>
+    internal HashSet<string> BlockNames { get; } = new(StringComparer.Ordinal);
 
     /// <summary>The scope that is open now, the innermost: another one after any <see cref="EnterScope"/>.</summary>
     internal Scope Innermost => _scopes[^1];
@@ -342,6 +362,7 @@ public sealed class SymbolTable
             }
             sym.TargetName = emitted;
         }
+        if (!AtFileScope) { BlockNames.Add(sym.TargetName); }
         _usedNames.Add(sym.TargetName);
         _scopes[^1].Names[sym.Name] = sym;
         return sym;
@@ -372,10 +393,12 @@ public sealed class SymbolTable
     /// <summary>Resolve a raw C name innermost → outermost, or null if unbound.</summary>
     public Symbol? Resolve(string name)
     {
-        for (var i = _scopes.Count - 1; i >= 0; i--)
+        for (var i = _scopes.Count - 1; i > 0; i--)
         {
             if (_scopes[i].Names.TryGetValue(name, out var s)) { return s; }
         }
-        return null;
+        var atFile = AtFile(name);
+        FileScopeLookups?.TryAdd(name, atFile);
+        return atFile;
     }
 }
