@@ -644,6 +644,7 @@ internal sealed partial class IrBuilder
         if (_libraryUnit && !funcSym.IsTuLocal) { Module.LibraryFunctions.Add(sig.Name); }
         RegisterConstructor(funcSym, sig.Params.Count, sig.Name, SrcPos.From(fnSig));
         _symbols.BeginFunction();
+        BeginJumps();
         _setjmpCalls.Clear();
         _setjmpValue = null;
         _undeclaredReported.Clear();
@@ -662,6 +663,7 @@ internal sealed partial class IrBuilder
             }));
         }
         var built = Owned(funcSym, () => BuildBlock(block));
+        CheckJumps();
         RejectStraySetjmp();
         _symbols.ExitScope();
 
@@ -1611,14 +1613,18 @@ internal sealed partial class IrBuilder
                 if (_currentRet is { } rt) { CheckConversion(rv, rt, pos, "return"); }
                 return new Return(rv) { Pos = pos };
             }
-            case C.StmtBreak: return new Break { Pos = pos };
-            case C.StmtContinue: return new Continue { Pos = pos };
+            case C.StmtBreak: return BuildBreak(pos);
+            case C.StmtContinue: return BuildContinue(pos);
             // A case/default label NESTED in a switch body statement (Duff's device).
             // BuildSwitch handles the top-level ones; a nested one reaches here.
-            case C.CaseLabel cl: return new CaseLabelStmt(BuildExpr(cl.Arg1), BuildStmt(cl.Arg3)) { Pos = pos };
-            case C.DefaultLabel dl: return new CaseLabelStmt(null, BuildStmt(dl.Arg2)) { Pos = pos };
-            case C.StmtGoto s: return new Goto(Tok(s.Arg1)) { Pos = pos };
-            case C.StmtLabel s: return new Labeled(Tok(s.Arg0), BuildStmt(s.Arg3)) { Pos = pos };
+            case C.CaseLabel cl:
+                CheckCaseLabel(it);
+                return new CaseLabelStmt(BuildExpr(cl.Arg1), BuildStmt(cl.Arg3)) { Pos = pos };
+            case C.DefaultLabel dl:
+                CheckCaseLabel(it);
+                return new CaseLabelStmt(null, BuildStmt(dl.Arg2)) { Pos = pos };
+            case C.StmtGoto s: return BuildGoto(s, pos);
+            case C.StmtLabel s: return new Labeled(DefineLabel(s.Arg0), BuildStmt(s.Arg3)) { Pos = pos };
             default: throw new IrUnsupportedException(TypeName(it.Content));
         }
     }
@@ -1644,7 +1650,6 @@ internal sealed partial class IrBuilder
         var body = new List<CStmt>();
         var ahead = new List<CStmt>();
         var open = false;   // a section has been started (≥1 label seen)
-        var pastVla = false;   // a variable-length array has been declared
         // goto labels fused onto a case label (`lbl: case 'Q': stmt` — legal C,
         // both name the same statement; chibi main.c). C# requires the label
         // AFTER the case labels, so they're deferred here and re-attached to the
@@ -1664,12 +1669,7 @@ internal sealed partial class IrBuilder
             if (body.Count > 0) { Flush(); }   // label after body → new section
             open = true;
             labels.Add(new SwitchLabel(value));
-            if (pastVla)
-            {
-                // C11 6.8.4.2p2: its length is not known where the switch jumps from.
-                Diagnostics.Add(new Diagnostic(Severity.Error, "switch jumps into scope of identifier with variably modified type", SrcPos.From(at), _file));
-                pastVla = false;
-            }
+            CheckCaseLabel(at);
         }
 
         void Walk(Item it)
@@ -1687,12 +1687,11 @@ internal sealed partial class IrBuilder
                 case C.StmtLabel ls when LeadsToCase(ls.Arg3):
                     // Defer the goto label past the case labels it shares a
                     // statement with; the next plain statement picks it up.
-                    pendingLabels.Add(Tok(ls.Arg0));
+                    pendingLabels.Add(DefineLabel(ls.Arg0));
                     Walk(ls.Arg3);
                     break;
                 default:
                     var st = BuildStmt(it);
-                    pastVla |= DeclaresVla(st);
                     if (!open)
                     {
                         ahead.AddRange(OnlyDeclared(st));
@@ -1734,9 +1733,6 @@ internal sealed partial class IrBuilder
     /// the switch around it (a nested switch has its own).</summary>
     private static bool HasLabel(CStmt s, bool inNested = false)
         => s is Labeled || s is CaseLabelStmt && !inNested || s.SubStatements().Any(x => HasLabel(x, inNested || s is Switch));
-
-    /// <summary>Whether <paramref name="s"/> declares a variable-length array in the block it stands in.</summary>
-    private static bool DeclaresVla(CStmt s) => s is ArrayDecl { IsVariableLength: true } || s is Seq q && q.Stmts.Any(DeclaresVla);
 
     /// <summary>gcc/clang <c>-Wimplicit-fallthrough</c> (opt-in): warn on a NON-EMPTY
     /// switch section that falls through into the next label without a C23
