@@ -242,6 +242,7 @@ internal sealed partial class IrBuilder
         var topLevel = TopLevelOf(root);
         _types.BeginUnit(TypesDeclaredBy(topLevel));
         foreach (var it in topLevel) { BuildTopLevel(it); }
+        CheckFileScopeObjects();
         if (library)
         {
             for (var i = globalsBefore; i < Module.Globals.Count; i++) { Module.LibraryGlobals.Add(Module.Globals[i].Sym); }
@@ -646,6 +647,7 @@ internal sealed partial class IrBuilder
                 $"function definition declared '{Spelling(storage)}'", SrcPos.From(fnSig), _file));
         }
         var sig = ExtractFnSig(fnSig);
+        CheckSignatureTypes(sig, SrcPos.From(fnSig));
         if (DefineFunc(sig, print, SrcPos.From(fnSig)) is not { } funcSym) { return null; }
 
         ApplyFnMarkers(funcSym);
@@ -1281,7 +1283,9 @@ internal sealed partial class IrBuilder
     private CExpr FoldAlignof(C.AlignofType a, Item it)
     {
         Gate(2011, "_Alignof", it);
-        var align = AlignOfConst(TypeNameType(a.Arg2, TypeNameSite.Alignof));
+        var type = TypeNameType(a.Arg2, TypeNameSite.Alignof);
+        CheckSizeofType(type, a.Arg2, "_Alignof");
+        var align = AlignOfConst(type);
         return new LitInt(align.ToString(System.Globalization.CultureInfo.InvariantCulture), align) { Type = CType.SizeT };
     }
 
@@ -2047,6 +2051,7 @@ internal sealed partial class IrBuilder
             {
                 _gate?.Report($"declaration of static variable '{d.Name}' in 'for' loop initial declaration", d.At.Position.Line);
             }
+            CheckObjectType(d.Name, d.Type, SrcPos.From(d.At));
             var csName = $"{_symbols.Escape(d.Name)}__s{_staticLocalSeq++}";
             var sym = new Symbol
             {
@@ -2193,6 +2198,7 @@ internal sealed partial class IrBuilder
                 return;
             }
             unused |= AnyUnused(d.Attrs);
+            CheckObjectType(d.Name, d.Type, SrcPos.From(d.At));
             if (d.Type.Unqualified is CType.Array arr)
             {
                 if (_sawConstexprSpec)
@@ -2350,7 +2356,7 @@ internal sealed partial class IrBuilder
             C.Neg u => Un(UnOp.Neg, u.Arg1),
             C.BNot u => Un(UnOp.BitNot, u.Arg1),
             C.LNot u => Un(UnOp.LogNot, u.Arg1),
-            C.Deref u => Un(UnOp.Deref, u.Arg1),
+            C.Deref u => BuildDeref(u),
             C.AddrOf u => Un(UnOp.AddrOf, u.Arg1),
             C.Ternary t => BuildTernary(t),
             C.Subscript s => BuildIndex(s),
@@ -2360,7 +2366,7 @@ internal sealed partial class IrBuilder
             C.LitTrue => new LitInt("1", 1) { Type = CType.Int },
             C.LitFalse => new LitInt("0", 0) { Type = CType.Int },
             C.LitNullptr => new NullPtr { Type = new CType.Pointer(CType.Void) },
-            C.SizeofType s => new SizeOfExpr(TypeNameType(s.Arg2, TypeNameSite.Sizeof)) { Type = CType.SizeT },
+            C.SizeofType s => BuildSizeofType(TypeNameType(s.Arg2, TypeNameSite.Sizeof), s.Arg2),
             // `sizeof expr` — the operand isn't evaluated, only its type measured.
             C.SizeofExpr s => BuildSizeofExpr(s),
             // `_Alignof(Type)` (C11 §6.5.3.4) — folds immediately to the layout
@@ -2436,6 +2442,7 @@ internal sealed partial class IrBuilder
         };
         // Only the constant 0 reaches an element of a pointer to an array without stepping over one.
         if (ConstEval(idx) != 0) { ReportUnknownRowStep(base_, SrcPos.From(s.Arg0)); }
+        else { CheckDefined(elem, SrcPos.From(s.Arg0)); }
         return new Index(base_, idx) { Type = elem, IsLValue = true };
     }
 
@@ -2450,6 +2457,7 @@ internal sealed partial class IrBuilder
     private CExpr BuildMemberAccess(CExpr base_, string field, bool arrow)
     {
         var owner = arrow ? Decayed(base_.Type) : base_.Type;
+        CheckDefined(arrow ? PointeeOf(owner) : owner, base_.Pos);
         if (StructCanonical(owner) is { } canonical
             && _promoted.TryGetValue(canonical, out var pm)
             && pm.TryGetValue(field, out var p))
@@ -2475,12 +2483,8 @@ internal sealed partial class IrBuilder
     /// which must be complete (a flexible array member's is not; gcc's error).</summary>
     private CExpr BuildSizeofExpr(C.SizeofExpr s)
     {
-        var operand = BuildExpr(s.Arg1);
-        if (operand.Type.Unqualified is CType.Array { Count: null } incomplete)
-        {
-            Diagnostics.Add(new Diagnostic(Severity.Error,
-                $"invalid application of 'sizeof' to incomplete type '{incomplete.Describe()}'", SrcPos.From(s.Arg1), _file));
-        }
+        var operand = BuildUnread(s.Arg1);
+        CheckSizeofType(operand.Type, s.Arg1);
         // A variable-length array's symbol is typed as a pointer, so its size is the element count times the
         // element's size (C11 6.5.3.4p2); the bound ran where it was declared and is only read here.
         if (Unparen(operand) is VarRef { Sym: { VlaCount: { } count, Type: CType.Pointer vla } })
@@ -2503,7 +2507,7 @@ internal sealed partial class IrBuilder
     /// refused, since its symbol is typed as a pointer and the answer would silently be one.</summary>
     private CType TypeofOperandType(Item operandItem)
     {
-        var operand = BuildExpr(operandItem);
+        var operand = BuildUnread(operandItem);
         if (Unparen(operand) is VarRef { Sym: { IsVla: true } sym })
         {
             throw new IrUnsupportedException($"typeof of the variable-length array '{sym.Name}' is not supported");
@@ -2515,6 +2519,7 @@ internal sealed partial class IrBuilder
     private CExpr BuildVaArg(C.VaArgExpr v)
     {
         var type = TypeNameType(v.Arg4, TypeNameSite.SpecifierQualifierList);
+        CheckDefined(type, SrcPos.From(v.Arg4));
         return new VaArgGet(BuildExpr(v.Arg2), type) { Type = type };
     }
 
@@ -2685,10 +2690,13 @@ internal sealed partial class IrBuilder
     }
 
     /// <summary>Diagnose arithmetic on a pointer to an array of unknown extent (<c>int (*p)[]</c>, <c>&amp;vla</c>): the
-    /// pointed-to type has no size, so a step would move nothing (GH #469; gcc rejects <c>p++</c> there too).</summary>
+    /// pointed-to type has no size, so a step would move nothing (GH #469; gcc rejects <c>p++</c> there too), as has a struct
+    /// without a definition.</summary>
     private void ReportUnknownRowStep(CExpr pointer, SrcPos pos)
     {
-        if (pos.IsSystemHeader || PointeeOf(pointer.Type) is not { } row || !UnknownExtent(row)) { return; }
+        if (pos.IsSystemHeader || PointeeOf(pointer.Type) is not { } row) { return; }
+        CheckDefined(row, pos);
+        if (!UnknownExtent(row)) { return; }
         Diagnostics.Add(new Diagnostic(Severity.Error,
             "arithmetic on a pointer to an array of unknown extent", pos, _file));
 
@@ -2779,7 +2787,7 @@ internal sealed partial class IrBuilder
 
     private CExpr Un(UnOp op, Item operand)
     {
-        var oe = BuildExpr(operand);
+        var oe = op == UnOp.AddrOf ? BuildUnread(operand) : BuildExpr(operand);
         if (op is UnOp.Plus or UnOp.Neg or UnOp.BitNot) { oe = Module.Promoted(oe); }
         // ++/-- on a const lvalue is a write — same constraint violation as assignment.
         if (op is UnOp.PreInc or UnOp.PostInc or UnOp.PreDec or UnOp.PostDec)
@@ -2990,6 +2998,7 @@ internal sealed partial class IrBuilder
             // implicit int.
             var type = fn?.Return ?? (sym is null ? GenericBuiltinResult(name, args) : null) ?? CType.Int;
             PromoteVariadicArgs(args, fn);
+            CheckDefined(type, SrcPos.From(calleeItem));
             return new Call(name, args, fn?.Params, calleeSym) { Type = type };
         }
 
@@ -3019,6 +3028,7 @@ internal sealed partial class IrBuilder
         // The function pointer's parameter types drive the same call-argument
         // coercion as a direct call's (GH #230: `s.fn(0)` passes `null`).
         PromoteVariadicArgs(args, calleeFn);
+        CheckDefined(calleeFn?.Return, SrcPos.From(calleeItem));
         return new IndirectCall(callee, args, calleeFn?.Params) { Type = calleeFn?.Return ?? CType.Int };
     }
 
@@ -3125,6 +3135,7 @@ internal sealed partial class IrBuilder
     private CExpr BuildOffsetof(C.OffsetofExpr n)
     {
         var structType = TypeNameType(n.Arg2, TypeNameSite.SpecifierQualifierList);
+        CheckDefined(structType, SrcPos.From(n.Arg2));
         var path = CollectOffsetofPath(n.Arg4);
         path = ThroughAnonymousMembers((structType.Unqualified as CType.Named)?.Name, path);
         // Record the FINAL member's declared type (a neutral fact); the backend

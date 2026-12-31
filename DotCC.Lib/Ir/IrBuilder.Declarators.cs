@@ -169,6 +169,7 @@ internal sealed partial class IrBuilder
     /// and <paramref name="vla"/> carries the bound expressions.</summary>
     private CType ArrayOver(CType elem, List<Item?> bounds, Item at, out IReadOnlyList<Item>? vla)
     {
+        CheckElementType(elem, at);
         vla = null;
         var who = DeclaredName(at) is { } name ? $"'{Tok(name)}': " : "";
         var open = bounds[0] is null;
@@ -763,6 +764,7 @@ internal sealed partial class IrBuilder
                 $"field '{d.Name}' declared as a function", SrcPos.From(d.At), _file));
             return fn with { IsFunctionType = false };
         }
+        if (d.Type.Unqualified is not CType.Array && IncompleteIn(d.Type) is not null) { ReportError($"field '{d.Name}' has incomplete type", d.At); }
         if (d.Type.Unqualified is not CType.Array arr) { return d.Type; }
         if (d.VlaDims is not null) { throw new IrUnsupportedException("non-constant struct array bound"); }
         if (arr.Count is null) { Gate(1999, "flexible array member", member); }

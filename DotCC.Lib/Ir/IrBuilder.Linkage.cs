@@ -121,8 +121,8 @@ internal sealed partial class IrBuilder
 
     /// <summary>The definition of a file-scope object, in the unit <paramref name="File"/>. A <paramref name="Tentative"/> one has
     /// no initializer: a later one in the unit may give it (C11 6.9.2p2). <paramref name="Print"/> is the declaration's
-    /// fingerprint.</summary>
-    private sealed record ObjectDefinition(GlobalVar Global, bool Tentative, Fp Print, string File);
+    /// fingerprint and <paramref name="Pos"/> its place.</summary>
+    private sealed record ObjectDefinition(GlobalVar Global, bool Tentative, Fp Print, string File, SrcPos Pos);
 
     /// <summary>The program's objects with external linkage that some unit has defined so far, by name.</summary>
     private readonly Dictionary<string, ObjectDefinition> _externalObjects = new(StringComparer.Ordinal);
@@ -200,7 +200,7 @@ internal sealed partial class IrBuilder
         }
         var global = type.Unqualified is CType.Array array ? StaticArray(sym, d, array, inFunction: false) : StaticObject(sym, d, typeItem);
         Globals.Add(global);
-        var definition = new ObjectDefinition(global, Tentative: d.Init is null, print, _file);
+        var definition = new ObjectDefinition(global, Tentative: d.Init is null, print, _file, pos);
         _unitObjects[name] = definition;
         if (!isStatic) { _externalObjects[name] = definition; }
     }
