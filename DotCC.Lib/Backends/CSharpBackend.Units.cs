@@ -23,6 +23,7 @@ internal sealed partial class CSharpBackend
     /// file has for the type.</summary>
     private (string Text, int Precedence) CallValue(Call c)
     {
+        if (CallsLibrary(c) && LowerAtomicCall(c) is var (_, value)) { return value; }
         var text = CallText(c);
         var type = c.Type.Unqualified;
         var differs = c.CalleeSym is { FromSystemHeader: true }

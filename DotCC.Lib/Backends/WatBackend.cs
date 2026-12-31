@@ -1997,10 +1997,6 @@ internal sealed partial class WatBackend
                 break;
             case "atomic_fetch_add" or "atomic_fetch_sub" or "atomic_fetch_or" or "atomic_fetch_and" or "atomic_fetch_xor":
             {
-                if (obj is not (CType.Prim { Integer: true } or CType.Enum))
-                {
-                    throw new IrUnsupportedException($"the wat target does not support {c.Callee} on a {obj.Describe()}");
-                }
                 var op = name switch
                 {
                     "atomic_fetch_add" => BinOp.Add,
@@ -2113,12 +2109,10 @@ internal sealed partial class WatBackend
                 FromAtomicBits(obj);
                 return obj;
             case "atomic_fetch_add" or "atomic_fetch_sub" or "atomic_fetch_or" or "atomic_fetch_and" or "atomic_fetch_xor":
-                if (obj is not (CType.Prim { Integer: true } or CType.Enum))
-                {
-                    throw new IrUnsupportedException($"the wat target does not support {c.Callee} on a {obj.Describe()}");
-                }
                 Line($"local.get {addr}");
                 Line($"local.get {value}");
+                // What is added to the eight bytes of a pointer, or subtracted, may be negative.
+                if (obj is CType.Pointer or CType.Func) { Line(name is "atomic_fetch_add" or "atomic_fetch_sub" ? "i64.extend_i32_s" : "i64.extend_i32_u"); }
                 Line(AtomicInstr(bits, "rmw." + name["atomic_fetch_".Length..]));
                 FromAtomicBits(obj);
                 return obj;

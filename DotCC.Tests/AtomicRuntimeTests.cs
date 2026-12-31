@@ -100,4 +100,23 @@ public sealed class AtomicRuntimeTests
         var g = Guid.NewGuid();   // 16 bytes: no Interlocked width matches
         Should.Throw<NotSupportedException>(() => Atomic.Load(ref g)).Message.ShouldContain("16-byte atomic");
     }
+
+    /// <summary>A step gives the old value or the new one, on a pointer's slot as on any other object, and none of the steps that
+    /// threads make at the same time is lost.</summary>
+    [Fact]
+    public void Steps_of_a_pointer_slot_are_atomic()
+    {
+        nint at = 1000;
+        Atomic.FetchUpdate(ref at, 3, static (old, arg) => old + arg * 4).ShouldBe(1000);
+        Atomic.UpdateFetch(ref at, 3, static (old, arg) => old - arg * 4).ShouldBe(1000);
+        nint shared = 0;
+        var threads = new Thread[4];
+        for (var t = 0; t < threads.Length; t++)
+        {
+            threads[t] = new Thread(() => { for (var i = 0; i < 10000; i++) { Atomic.FetchUpdate(ref shared, 1, static (old, arg) => old + arg * 8); } });
+            threads[t].Start();
+        }
+        foreach (var thread in threads) { thread.Join(); }
+        shared.ShouldBe(320000);
+    }
 }

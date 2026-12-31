@@ -652,9 +652,9 @@ productions:
   # A pointer declarator prefix (C11 6.7.6's `pointer: * type-qualifier-list?
   # pointer?`), left-recursive so the stars apply in source order: `int *const *p`
   # is a pointer to a const pointer to int. The qualifiers after a `*` are that
-  # pointer's own: `const` makes the pointer read-only; `volatile` and `restrict`
-  # have no C# model and are accepted. After a `*`, a qualifier shifts into the
-  # TypeQualList and anything else reduces the Pointer.
+  # pointer's own. `_Atomic` is always the qualifier there, also before a `(`: a type
+  # specifier cannot follow (`int *_Atomic (p);`). After a `*`, a qualifier shifts into
+  # the TypeQualList and anything else reduces the Pointer.
   - derivation: leftmost
     rules:
       - { lhs: Pointer, rhs: ['*', TypeQualList?],          action: pointer }
@@ -664,6 +664,7 @@ productions:
       - { lhs: TypeQual, rhs: ['const'],    action: typeQualConst }
       - { lhs: TypeQual, rhs: ['volatile'], action: typeQualVolatile }
       - { lhs: TypeQual, rhs: ['restrict'], action: typeQualRestrict }
+      - { lhs: TypeQual, rhs: ['_Atomic'],  action: typeQualAtomic }
       - { lhs: TypeQual, rhs: [GnuAttr] }
 
   # Declarators (C11 6.7.6), in the standard's shape: a declarator is an optional

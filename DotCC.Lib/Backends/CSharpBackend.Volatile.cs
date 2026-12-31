@@ -39,7 +39,7 @@ internal sealed partial class CSharpBackend
     /// qualified: atomic → seq-cst <c>Atomic.Load</c>, volatile →
     /// <c>Volatile.Read</c>, neither → the bare text at its natural precedence.</summary>
     private (string, int) QualifiedRead(CExpr lv, string bare, int barePrec) =>
-        lv.Type.IsAtomic ? ($"Atomic.Load(ref {bare})", PPrimary)
+        lv.Type.IsAtomic ? AtomicLoad(lv, bare)
         : !lv.Type.IsVolatile ? (bare, barePrec)
         : lv.Type.IsPointerLowered ? ($"({Cs(lv.Type.Unqualified)}){VolatileRead(PointerSlot(lv, bare))}", PUnary)
         : HasVolatileOverload(lv.Type) ? (VolatileRead(bare), PPrimary)

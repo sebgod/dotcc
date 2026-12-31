@@ -121,13 +121,13 @@ internal sealed partial class IrBuilder
 
     /// <summary>The type a Pointer (<c>*</c>, <c>*const</c>, <c>**</c>, …) gives over
     /// <paramref name="t"/>, its stars applied in source order; <paramref name="t"/>
-    /// itself for a null Pointer (the optional one absent). A <c>const</c> after a
-    /// <c>*</c> makes that pointer read-only (<c>p = q</c> trips the const check,
-    /// <c>*p = v</c> does not); <c>volatile</c> and <c>restrict</c> have no C# model
-    /// and are accepted.</summary>
-    private static CType PointerOver(CType t, Item? pointer)
+    /// itself for a null Pointer (the optional one absent). The qualifiers after a
+    /// <c>*</c> are that pointer's own, not what it points to: with <c>const</c>,
+    /// <c>p = q</c> trips the const check and <c>*p = v</c> does not. <c>restrict</c>
+    /// is a promise to the optimizer, and dropped.</summary>
+    private CType PointerOver(CType t, Item? pointer)
     {
-        static CType Star(CType pointee, Item? quals) => QualsHaveConst(quals) ? PointerTo(pointee).WithQuals(TypeQual.Const) : PointerTo(pointee);
+        CType Star(CType pointee, Item? quals) => PointerQuals(PointerTo(pointee), quals);
         return pointer?.Content switch
         {
             null => t,
@@ -137,14 +137,14 @@ internal sealed partial class IrBuilder
         };
     }
 
-    /// <summary>Whether a TypeQualList (the qualifiers after a declarator's <c>*</c>)
-    /// includes <c>const</c>. A null list (the optional one absent) has none.</summary>
-    private static bool QualsHaveConst(Item? quals) => quals?.Content switch
+    /// <summary><paramref name="pointer"/> with the qualifiers of a TypeQualList (after
+    /// a declarator's <c>*</c>), of which a null list (the optional one absent) has none.</summary>
+    private CType PointerQuals(CType pointer, Item? quals) => quals?.Content switch
     {
-        null => false,
-        C.TypeQualConst => true,
-        C.TypeQualVolatile or C.TypeQualRestrict or C.GnuAttr => false,
-        C.TypeQualListCons q => QualsHaveConst(q.Arg0) || QualsHaveConst(q.Arg1),
+        null or C.TypeQualVolatile or C.TypeQualRestrict or C.GnuAttr => pointer,
+        C.TypeQualConst => pointer.WithQuals(TypeQual.Const),
+        C.TypeQualAtomic => AtomicType(pointer, quals),
+        C.TypeQualListCons q => PointerQuals(PointerQuals(pointer, q.Arg0), q.Arg1),
         { } other => throw new IrUnsupportedException(TypeName(other)),
     };
 
@@ -330,6 +330,7 @@ internal sealed partial class IrBuilder
                     SrcPos.From(at), _file));
                 return;
             }
+            if (type.IsAtomic) { ReportError($"bit-field '{(name.Length == 0 ? "<anonymous>" : name)}' has atomic type", at); }
             addBitField(name, type, width, attrs);
         }
 

@@ -266,11 +266,11 @@ public sealed class GooseSurfaceTests
                 return (int)(a + b + __atomic_load_n(&counter, __ATOMIC_ACQUIRE)) + ok + __atomic_always_lock_free(8, 0);
             }
             """));
-        cs.ShouldContain("Atomic.FetchAdd(ref *(&counter), (long)(2))");
-        cs.ShouldContain("Atomic.AddFetch(ref *(&counter), (long)(3))");
-        cs.ShouldContain("Atomic.Store(ref *(&counter), (long)(7))");
-        cs.ShouldContain("Atomic.CompareExchange(ref *(&counter), ref *(&expected), (long)(9))");
-        cs.ShouldContain("Atomic.Load(ref *(&counter))");
+        cs.ShouldContain("Atomic.FetchAdd<long>(ref counter, 2)");
+        cs.ShouldContain("Atomic.AddFetch<long>(ref counter, 3)");
+        cs.ShouldContain("Atomic.Store<long>(ref counter, 7)");
+        cs.ShouldContain("Atomic.CompareExchange<long>(ref counter, ref expected, 9)");
+        cs.ShouldContain("Atomic.Load<long>(ref counter)");
         cs.ShouldContain("((CBool)true)");
     }
 }

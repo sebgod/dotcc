@@ -892,7 +892,7 @@ internal sealed partial class IrBuilder
         // `_Atomic T` / `_Atomic(T)` (C11). Codegen lowers reads/writes of an atomic
         // scalar lvalue to seq-cst Atomic.Load/Store/*Fetch (Interlocked-backed).
         C.TypeAtomic t => AtomicType(ResolveType(t.Arg1), it),
-        C.TypeAtomicParen t => AtomicType(TypeNameType(t.Arg2, TypeNameSite.SpecifierQualifierList), it),
+        C.TypeAtomicParen t => AtomicType(TypeNameType(t.Arg2, TypeNameSite.SpecifierQualifierList), it, specifier: true),
         // `_Alignas(Type) T` / `_Alignas(constexpr) T` (C11 §6.7.5) — the
         // alignment specifier is ACCEPTED + IGNORED (a C# field/local has no
         // controllable alignment; same no-op treatment as Zig's `align(N)`).
@@ -1227,14 +1227,6 @@ internal sealed partial class IrBuilder
         _ => throw new IrUnsupportedException(TypeName(spec)),
     };
 
-    /// <summary>Apply the <c>_Atomic</c> qualifier (C11), flagging it under an
-    /// older -std=.</summary>
-    private CType AtomicType(CType inner, Item it)
-    {
-        Gate(2011, "_Atomic", it);
-        return inner.WithQuals(TypeQual.Atomic);
-    }
-
     /// <summary>`_Alignof(Type)` (C11 §6.5.3.4) — fold to the layout model's ABI
     /// alignment as a <c>size_t</c>-typed literal (an integer constant expression,
     /// so it flows into <c>_Static_assert</c> / array bounds / case labels like an
@@ -1423,7 +1415,7 @@ internal sealed partial class IrBuilder
     /// <summary>Resolve a declaration-specifier multiset to a <see cref="CType"/>.
     /// Order-insensitive; covers the slice (int/char/short/long/long long with
     /// signedness, float/double/long double, void, _Bool). Qualifiers
-    /// (<c>const</c>/<c>volatile</c>) are NOT specifiers — they're Type prefix/
+    /// (<c>const</c>/<c>volatile</c>) are NOT specifiers: they are Type prefix/
     /// postfix productions that flag the resolved <see cref="CType"/>.</summary>
     private CType ResolveSpecs(List<string> specs, SrcPos pos)
     {
@@ -2748,6 +2740,7 @@ internal sealed partial class IrBuilder
             {
                 Module.UnresolvedNames.Add(_symbols.Escape(name));
                 if (GenericBuiltinResult(name, args) is null) { ImplicitDeclaration(name, SrcPos.From(calleeItem)); }
+                else { BindAtomicFetch(name, args, SrcPos.From(calleeItem)); }
             }
             var fn = sym is null ? null : TypeHere(sym).Unqualified as CType.Func;
             if (sym is { Kind: SymKind.Var or SymKind.Param } && fn is null)
@@ -2850,7 +2843,7 @@ internal sealed partial class IrBuilder
     {
         if (name is "va_start" or "va_end" or "va_copy") { return CType.Void; }
         var generic = name.EndsWith("_explicit", StringComparison.Ordinal) ? name[..^"_explicit".Length] : name;
-        CType? Object() => args.Count > 0 && args[0].Type.Unqualified is CType.Pointer p ? p.Pointee.Unqualified : null;
+        CType? Object() => args.Count > 0 ? PointeeOf(args[0].Type)?.Unqualified : null;
         return generic switch
         {
             // GCC's __atomic builtins on a T* (gcc's manual, "Built-in Functions for Memory

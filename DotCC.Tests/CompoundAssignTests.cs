@@ -90,7 +90,7 @@ public sealed class CompoundAssignTests
         => Emit($"void f({parameters}) {{ {statement} }}").ShouldContain(expected);
 
     [Theory]
-    [InlineData("x += 5LL;", "Atomic.AddFetch(ref x, (int)(5L));")]
+    [InlineData("x += 5LL;", "Atomic.AddFetch<int>(ref x, (int)(5L));")]
     [InlineData("x *= 3;", "Atomic.UpdateFetch<int, int>(ref x, 3, static (__old, __arg) => __old * __arg);")]
     [InlineData("x -= 0.5;", "Atomic.UpdateFetch<int, double>(ref x, 0.5, static (__old, __arg) => (int)(__old - __arg));")]
     [InlineData("x <<= 1;", "Atomic.UpdateFetch<int, int>(ref x, 1, static (__old, __arg) => __old << __arg);")]
