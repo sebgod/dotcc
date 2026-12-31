@@ -15,7 +15,7 @@ internal sealed partial class CSharpBackend
     private string GlobalName(Symbol s)
     {
         if (s.IsGlobal && _module is { } unit && unit.ConstStatics.Contains(s)) { _namedConstStatics.Add(s); }
-        return OwnName(s);
+        return s.DefinedType is { } defined && !NintStorage(s) ? ObjectOfOtherFile(s, OwnName(s), defined) : OwnName(s);
     }
 
     /// <summary>The spelling of a function or an object by its own name. What dotcc itself uses of the C library

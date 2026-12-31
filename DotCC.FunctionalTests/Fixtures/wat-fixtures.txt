@@ -277,6 +277,8 @@ switch-fallthrough
 switch-goto-fallthrough
 switch-truth-value
 tag-declarations
+tag-scopes
+tag-scopes-c99
 tags-and-names
 ternary-cmp-arm
 tgmath-overload
@@ -297,6 +299,7 @@ unary-plus
 ungetc-pushback
 union-bits
 unit-scopes
+unit-types
 unsigned-constant-wrap
 usual-arith-conv
 varargs

@@ -1,0 +1,1 @@
+cl.exe gives a tag that is declared in a statement without braces the scope of the block around it, and takes `struct node;` for the outer struct

@@ -184,6 +184,7 @@ internal sealed partial class IrBuilder
     {
         _gate = gate;
         _symbols = new SymbolTable(names, Module.BlockNames);
+        _types = new ProgramTypes(Module);
         _embeds = embeds ?? new Dictionary<string, byte[]>();
         _warnings = warnings;
         // <uchar.h> char16_t is a pre-registered type name (Compiler.PredefinedTypeNames)
@@ -229,6 +230,8 @@ internal sealed partial class IrBuilder
         _symbols.BeginUnit();
         _unitObjects.Clear();
         _unitDefinitions.Clear();
+        _definedHere.Clear();
+        _signaturesHere.Clear();
         Module.IsObject = ObjectKey is not null;
         if (root.Content is C.TuEmpty)
         {
@@ -236,7 +239,9 @@ internal sealed partial class IrBuilder
             return;
         }
         var globalsBefore = Module.Globals.Count;
-        FlattenFns(root, BuildTopLevel);
+        var topLevel = TopLevelOf(root);
+        _types.BeginUnit(TypesDeclaredBy(topLevel));
+        foreach (var it in topLevel) { BuildTopLevel(it); }
         if (library)
         {
             for (var i = globalsBefore; i < Module.Globals.Count; i++) { Module.LibraryGlobals.Add(Module.Globals[i].Sym); }
@@ -256,22 +261,10 @@ internal sealed partial class IrBuilder
     /// implicit declaration, and an error from C99 on.</summary>
     internal CDialect Dialect { get; init; } = CDialect.Default;
 
-    /// <summary>
-    /// The name of a synthesized anonymous aggregate over <paramref name="memberList"/>. A
-    /// whole program numbers them. An object names one by its members' parse fingerprint: a
-    /// header struct's anonymous member is then the same type, behind the same hidden field,
-    /// in every unit that includes it, as the linker's one copy of the struct requires. The
-    /// <c>#pragma pack</c> cap <paramref name="pack"/> and the <c>packed</c> / <c>aligned</c> of
-    /// <paramref name="layout"/> are part of that name, since the same
-    /// members under another cap are another layout.
-    /// </summary>
-    private string AnonAggregateName(Item memberList, bool isUnion, int pack, GnuLayout layout) => ObjectKey is null
-        ? $"__Anon{_anonAggrSeq++}"
-        : $"__Anon{(isUnion ? 'U' : 'S')}{(pack > 0 ? $"P{pack}" : "")}{(layout.Packed ? "K" : "")}{(layout.Align > 0 ? $"A{layout.Align}" : "")}_{Fingerprints.Of(memberList).A:x16}";
-
     // ---- top level -------------------------------------------------------
 
-    private void FlattenFns(Item it, Action<Item> onFn)
+    /// <summary>A translation unit's external declarations, in source order.</summary>
+    private static List<Item> TopLevelOf(Item it)
     {
         // A translation unit with thousands of top-level declarations (Lua, with all
         // its #included prototypes) nests FnsCons thousands deep — recursing would
@@ -290,7 +283,7 @@ internal sealed partial class IrBuilder
                 default: ordered.Add(n); break;
             }
         }
-        foreach (var f in ordered) { onFn(f); }
+        return ordered;
     }
 
     private void BuildTopLevel(Item fn)
@@ -360,7 +353,7 @@ internal sealed partial class IrBuilder
     {
         switch (CheckDeclSpecs(typeItem))
         {
-            case SpecKw.Typedef: BuildTypedefs(typeItem, listItem); break;
+            case SpecKw.Typedef: BindTypeDeclaration(print, () => BuildTypedefs(typeItem, listItem)); break;
             case SpecKw.Extern: BuildGlobalDecls(typeItem, listItem, Storage.Extern, internalLinkage: false, print); break;
             case SpecKw.Auto: BuildGlobalDecls(typeItem, listItem, Storage.Auto, internalLinkage: false, print); break;
             default: BuildGlobalDecls(typeItem, listItem, Storage.Static, internalLinkage: DeclaresInternal(typeItem), print); break;
@@ -669,7 +662,9 @@ internal sealed partial class IrBuilder
         _undeclaredReported.Clear();
         _currentFnName = sig.Name; // drives the `__func__` predefined identifier
         _currentRet = (funcSym.Type as CType.Func)?.Return; // drives return const-discard
-        _symbols.EnterScope(); // parameter scope
+        // The parameters' scope goes on in the body, with the tags that the list declares.
+        if (sig.Scope is { } scope) { _symbols.EnterScope(scope); }
+        else { _symbols.EnterScope(); }
         var paramSyms = new List<Symbol>(sig.Params.Count);
         foreach (var p in sig.Params)
         {
@@ -715,7 +710,7 @@ internal sealed partial class IrBuilder
 
     // ---- function signatures --------------------------------------------
 
-    private readonly record struct FnSig(CType Return, string Name, List<ParamInfo> Params, bool Variadic, bool IsStatic);
+    private readonly record struct FnSig(CType Return, string Name, List<ParamInfo> Params, bool Variadic, bool IsStatic, SymbolTable.Scope? Scope = null);
 
     /// <summary>A function definition's signature: its declarator must be a function
     /// declarator (<c>f(int a)</c>, <c>(f)(int a)</c>, a function returning a function
@@ -737,16 +732,20 @@ internal sealed partial class IrBuilder
                 SrcPos.From(name), _file));
             return new(d.Type, Tok(name), new List<ParamInfo>(), false, DeclaresStatic(n.Arg0));
         }
-        return new(fn.Return, Tok(name), ps, d.Variadic, DeclaresStatic(n.Arg0));
+        return new(fn.Return, Tok(name), ps, d.Variadic, DeclaresStatic(n.Arg0), d.Scope);
     }
 
     /// <summary>The parameters of a <c>ParamList</c>, with <paramref name="variadic"/>
-    /// set by a trailing <c>...</c>. A null list (the optional ParamList of an empty
-    /// <c>()</c>) and <c>(void)</c> both declare no parameters.</summary>
-    private List<ParamInfo> BuildParams(Item? paramList, out bool variadic)
+    /// set by a trailing <c>...</c> and <paramref name="scope"/> to what the list declares. A null list
+    /// (the optional ParamList of an empty <c>()</c>) and <c>(void)</c> both declare no parameters.</summary>
+    private List<ParamInfo> BuildParams(Item? paramList, out bool variadic, out SymbolTable.Scope? scope)
     {
         var acc = new List<ParamInfo>();
-        if (paramList is null) { variadic = false; return acc; }
+        if (paramList is null)
+        {
+            (variadic, scope) = (false, null);
+            return acc;
+        }
         var vararg = false;
         var unnamed = 0;
         // A parameter's specifiers and attributes are its own, never the function's.
@@ -792,7 +791,9 @@ internal sealed partial class IrBuilder
             WarnPackedIgnored(Merge(SpecifierLayout(typeItem), PointerLayout(declarator)), typeItem);
             acc.Add(new(DecayParam(type), "_p" + unnamed++));
         }
+        scope = _symbols.EnterParameterList();
         Walk(paramList);
+        _symbols.ExitScope();
         _specAttrs = markers;
         variadic = vararg;
         // `(void)`: an unnamed parameter of type void as the only item means the
@@ -812,137 +813,7 @@ internal sealed partial class IrBuilder
         _ => t,
     };
 
-    // ---- enums -----------------------------------------------------------
-
-    /// <summary>Register an enum definition. Enumerator values auto-increment from
-    /// the previous (starting at 0), with an explicit <c>= expr</c> overriding (a
-    /// constant integer expression). A TAGGED or TYPEDEF-named enum becomes a real
-    /// C# enum: each enumerator is a <see cref="SymKind.EnumConst"/> typed AS the
-    /// enum (so it renders <c>EnumName.Member</c> and decays to its underlying int
-    /// only at C's plain-int contexts), and an <see cref="EnumTypeDef"/> is emitted.
-    /// An ANONYMOUS, un-typedef'd enum has no C# name, so its enumerators stay plain
-    /// constants (named constants) of its underlying type rather than synthesizing a
-    /// type: <see cref="CType.Int"/>, or the fixed underlying type of a C23
-    /// <c>enum : T { … }</c>. Returns the enum's <see cref="CType"/> (the
-    /// <see cref="CType.Enum"/>, or that underlying type for the anonymous form), so
-    /// a typedef caller can alias the name to it.</summary>
-    private CType RegisterEnum(string? tag, Item? baseType, Item enumList, string? typedefName = null, bool packed = false)
-    {
-        var underlying = baseType is { } bt ? ResolveType(bt) : CType.Int;
-        if (baseType is { } baseItem) { Gate(2023, "enum with a fixed underlying type", baseItem); }
-        // The C# enum name: the tag, else the typedef alias; anonymous + un-typedef'd
-        // ⇒ null ⇒ plain int constants.
-        var enumName = tag ?? typedefName;
-        CType.Enum? enumType = enumName is null ? null : new CType.Enum(enumName, underlying);
-        var members = new List<EnumMember>();
-        var declared = new List<Symbol>();
-        var values = new List<long>();
-        long next = 0;
-        void Walk(Item it)
-        {
-            switch (it.Content)
-            {
-                case C.EnumListCons c: Walk(c.Arg0); Walk(c.Arg2); break;
-                case C.EnumListOne o: Walk(o.Arg0); break;
-                case C.EnumListTrail t: Walk(t.Arg0); break;  // trailing `,` — no member
-                case C.EnumItem e: WarnPackedIgnored(LayoutOfRuns([e.Arg1]), e.Arg0); Add(Tok(e.Arg0), null); break;
-                case C.EnumItemInit e: WarnPackedIgnored(LayoutOfRuns([e.Arg1]), e.Arg0); Add(Tok(e.Arg0), e.Arg3); break;
-                default: throw new IrUnsupportedException(TypeName(it.Content));
-            }
-        }
-        void Add(string name, Item? valueItem)
-        {
-            if (valueItem is { } vi)
-            {
-                next = ConstEval(BuildExpr(vi))
-                    ?? throw new IrUnsupportedException("non-constant enum initializer for " + name);
-            }
-            declared.Add(_symbols.Declare(new Symbol
-            {
-                Name = name, Kind = SymKind.EnumConst,
-                Type = (CType?)enumType ?? underlying, ConstValue = next, IsGlobal = true,
-            }));
-            values.Add(next);
-            if (enumType is not null) { members.Add(new EnumMember(name, next)); }
-            next++;
-        }
-        Walk(enumList);
-        // GNU `packed`: the smallest integer type that holds every enumerator (a fixed
-        // underlying type stands). An untagged enum's constants stay `int`.
-        if (packed && baseType is null)
-        {
-            underlying = SmallestIntegerFor(values);
-            if (enumType is not null)
-            {
-                enumType = new CType.Enum(enumType.Name, underlying);
-                _packedEnums.Add(enumType.Name);
-                foreach (var sym in declared) { sym.Type = enumType; }
-            }
-        }
-        if (enumType is not null)
-        {
-            if (tag is not null) { _enumTypes[tag] = enumType; }
-            AddEnumDef(enumType.Name, underlying, members);
-        }
-        return (CType?)enumType ?? underlying;
-    }
-
-
-    /// <summary>The smallest integer type that holds every one of an enum's values, unsigned
-    /// when none is negative (gcc's choice for a <c>packed</c> enum).</summary>
-    private static CType SmallestIntegerFor(IReadOnlyList<long> values)
-    {
-        long min = 0, max = 0;
-        foreach (var v in values)
-        {
-            min = Math.Min(min, v);
-            max = Math.Max(max, v);
-        }
-        if (min >= 0)
-        {
-            return max <= byte.MaxValue ? CType.UChar : max <= ushort.MaxValue ? CType.UShort : max <= uint.MaxValue ? CType.UInt : CType.ULong;
-        }
-        return min >= sbyte.MinValue && max <= sbyte.MaxValue ? CType.SChar
-            : min >= short.MinValue && max <= short.MaxValue ? CType.Short
-            : min >= int.MinValue && max <= int.MaxValue ? CType.Int : CType.Long;
-    }
-
     // ---- structs / unions ------------------------------------------------
-
-    /// <summary>Define a struct/union. <paramref name="tag"/> is the C tag (null
-    /// for an anonymous <c>typedef struct {…} Alias</c>); <paramref name="alias"/>
-    /// the typedef name if any. Emits a C# struct under a canonical name, records
-    /// its fields for member-type resolution, and maps the typedef alias to it.
-    /// A body a synthetic header gives a runtime-owned aggregate (<paramref name="synthetic"/>, and
-    /// <see cref="RuntimeTypeNames.IsRuntimeOwnedAggregate"/>) is registered the same way, marked
-    /// <see cref="StructTypeDef.IsRuntimeOwned"/> so the backend emits no second type for it.
-    /// <paramref name="pack"/> is the <c>#pragma pack</c> cap it was written under (0: none).</summary>
-    private void BuildStructDef(string? tag, Item memberList, string? alias, bool isUnion, bool synthetic, int pack, GnuLayout layout)
-    {
-        var canonical = tag ?? alias ?? throw new IrUnsupportedException("struct with neither tag nor typedef name");
-        var priorPromoted = _promoted.TryGetValue(canonical, out var prior) ? new Dictionary<string, (string Hidden, string Nested)>(prior, StringComparer.Ordinal) : null;
-        var fields = BuildStructFields(memberList, canonical);
-        if (_emittedTypes.Add(canonical))
-        {
-            _structFields[canonical] = fields;
-            _structIsUnion[canonical] = isUnion;
-            RecordPack(canonical, pack);
-            ApplyGnuLayout(canonical, fields, isUnion, layout, memberList);
-            var runtimeOwned = synthetic && RuntimeTypeNames.IsRuntimeOwnedAggregate(canonical);
-            Types.Add(new StructTypeDef(canonical, fields, isUnion, IsRuntimeOwned: runtimeOwned, Pack: pack));
-        }
-        else
-        {
-            // Another unit's definition of a type already registered (a header struct every
-            // unit includes): the first definition's fields stand, and so must its anonymous
-            // members' routes, which building this one renumbered.
-            if (priorPromoted is null) { _promoted.Remove(canonical); }
-            else { _promoted[canonical] = priorPromoted; }
-        }
-        // `struct Tag` and the typedef alias both resolve to the canonical type.
-        if (alias is not null) { _typedefs[alias] = new CType.Named(canonical); }
-    }
-
 
     /// <summary>Promoted (anonymous-aggregate) field map: per owning struct/union,
     /// each promoted inner field name → (the hidden container field, the nested
@@ -1016,39 +887,6 @@ internal sealed partial class IrBuilder
     private int BitFieldWidth(Item width)
         => (int)(ConstEval(BuildExpr(width)) ?? throw new IrUnsupportedException("non-constant bit-field width"));
 
-    /// <summary>Add a C11 anonymous struct/union member: build it as a generated
-    /// nested aggregate type, add a hidden container field to the parent, and record
-    /// each inner field as promoted (so <c>parent.inner</c> rewrites to
-    /// <c>parent.hidden.inner</c> at access time, keeping the union's overlap /
-    /// the struct's sequential layout). <paramref name="quals"/> qualify every inner field.</summary>
-    private void AddAnonMember(Item innerMemberList, string owner, List<StructField> parentFields, bool isUnion, int pack,
-        GnuLayout layout, GnuLayout member, TypeQual quals)
-    {
-        var nested = AnonAggregateName(innerMemberList, isUnion, pack, layout);
-        if (!_structFields.TryGetValue(nested, out var innerFields))
-        {
-            innerFields = BuildStructFields(innerMemberList, nested);
-            _structFields[nested] = innerFields;
-            _structIsUnion[nested] = isUnion;
-            RecordPack(nested, pack);
-            ApplyGnuLayout(nested, innerFields, isUnion, layout, innerMemberList);
-            Types.Add(new StructTypeDef(nested, innerFields, isUnion, Pack: pack));
-        }
-
-        var hidden = "__anon_" + nested;
-        parentFields.Add(new StructField(hidden, new CType.Named(nested).WithQuals(quals), Packed: member.Packed, Align: member.Align));
-
-        if (!_promoted.TryGetValue(owner, out var pm)) { _promoted[owner] = pm = new(StringComparer.Ordinal); }
-        foreach (var f in innerFields) { pm[f.Name] = (hidden, nested); }
-        // The members an anonymous aggregate inside this one promotes are this one's too
-        // (C11 6.7.2.1p13 applies at every level): the first hop is through this hidden
-        // field, and `nested`'s own table takes the access the rest of the way.
-        if (_promoted.TryGetValue(nested, out var deeper))
-        {
-            foreach (var name in deeper.Keys) { pm[name] = (hidden, nested); }
-        }
-    }
-
     /// <summary>The CType of <paramref name="field"/> read off the struct/union
     /// that <paramref name="owner"/> names (pointer levels peeled), or
     /// <see cref="CType.Int"/> when unknown (e.g. an as-yet-unregistered struct).</summary>
@@ -1105,8 +943,8 @@ internal sealed partial class IrBuilder
         // tag is unknown (forward/opaque) or names an anonymous int-constant enum.
         C.TypeEnum te => EnumReference(te, it),
         // `struct Tag` / `union Tag` as a type — the canonical C# struct name.
-        C.TypeStruct t => TaggedReference(t.Arg1, t.Arg2),
-        C.TypeUnion t => TaggedReference(t.Arg1, t.Arg2),
+        C.TypeStruct t => TaggedReference(t.Arg1, t.Arg2, TagKind.Struct),
+        C.TypeUnion t => TaggedReference(t.Arg1, t.Arg2, TagKind.Union),
         // Tag definitions (C11 6.7.2.1 / 6.7.2.2): the type is defined once per
         // occurrence and the declaration goes on with it (`static const struct X
         // { … } t[] = …;`, `union { int i; float f; } u;`, `typedef enum { … } Mode;`).
@@ -1129,62 +967,6 @@ internal sealed partial class IrBuilder
         C.TypeofType t => TypeNameType(t.Arg2, TypeNameSite.Typeof),
         _ => throw new IrUnsupportedException(TypeName(it.Content)),
     };
-
-    private int _anonAggrSeq;
-
-    /// <summary>A synthesized <c>__AnonN</c> struct or union for an anonymous
-    /// aggregate definition. Each definition is a distinct type, and
-    /// <see cref="DefineAggregate"/> calls this once per definition (its cache is
-    /// keyed by the Type item), so the field that holds it and every member access
-    /// agree on one struct. A source position is no key: two headers can hold
-    /// anonymous definitions at the same line and column.</summary>
-    private CType ResolveAnonAggregate(Item memberListItem, bool isUnion, int pack, GnuLayout layout)
-    {
-        var name = AnonAggregateName(memberListItem, isUnion, pack, layout);
-        if (!_structFields.ContainsKey(name))
-        {
-            var fields = BuildStructFields(memberListItem, name);
-            _structFields[name] = fields;
-            _structIsUnion[name] = isUnion;
-            RecordPack(name, pack);
-            ApplyGnuLayout(name, fields, isUnion, layout, memberListItem);
-            Types.Add(new StructTypeDef(name, fields, isUnion, Pack: pack));
-        }
-        return new CType.Named(name);
-    }
-
-    /// <summary>Record the <c>#pragma pack</c> cap of an aggregate being registered, for
-    /// the layout model (<see cref="IrModule.StructPack"/>); natural alignment records
-    /// nothing.</summary>
-    private void RecordPack(string name, int pack)
-    {
-        if (pack > 0) { Module.StructPack[name] = pack; }
-    }
-
-    /// <summary><c>enum Tag</c> as a type: the registered enum, or plain int if the tag is
-    /// unknown (forward/opaque) or names an anonymous int-constant enum.</summary>
-    private CType EnumReference(C.TypeEnum te, Item it)
-    {
-        CheckTagReference(te.Arg1, it);
-        return _enumTypes.TryGetValue(Tok(te.Arg2), out var et) ? et : CType.Int;
-    }
-
-    private CType TaggedReference(Item? attrs, Item tag)
-    {
-        CheckTagReference(attrs, tag);
-        return TagReference(tag);
-    }
-
-    /// <summary>`struct Tag` / `union Tag` as a type: the canonical C# struct name. A tag the
-    /// program's own sources name is recorded (<see cref="IrModule.DeclaredTags"/>), so one it
-    /// never completes still gets a type; one a synthetic header names is the runtime's
-    /// (<see cref="IrModule.RuntimeTags"/>).</summary>
-    private CType TagReference(Item tag)
-    {
-        var name = Tok(tag);
-        (tag.Position.Line < SrcPos.SyntheticLineBase ? Module.DeclaredTags : Module.RuntimeTags).Add(name);
-        return new CType.Named(name);
-    }
 
     /// <summary>Resolve a type-name token: a user/library typedef resolves to its
     /// underlying type; an unknown name (a predefined opaque type like
@@ -1595,7 +1377,7 @@ internal sealed partial class IrBuilder
         }
         if (defaultArm is not null) { return defaultArm; }
         Diagnostics.Add(new Diagnostic(Severity.Error,
-            $"'_Generic' selector of type '{ctrl.Describe()}' is not compatible with any association",
+            $"'_Generic' selector of type '{SpelledType(ctrl)}' is not compatible with any association",
             SrcPos.From(it), _file));
         return null;
     }
@@ -1855,21 +1637,8 @@ internal sealed partial class IrBuilder
                 return CollectAttrs(s.Arg0, gnuSyntax: true).Fallthrough
                     ? new FallthroughMarker { Pos = pos }
                     : new Block(System.Array.Empty<CStmt>()) { Pos = pos };
-            case C.StmtIf s:
-            {
-                var cond = BuildExpr(s.Arg2);
-                var then = BuildStmt(s.Arg4);
-                return SetjmpGuardOf(cond, then, null, pos) ?? new If(cond, then, null) { Pos = pos };
-            }
-            case C.StmtIfElse s:
-            {
-                var cond = BuildExpr(s.Arg2);
-                var then = BuildStmt(s.Arg4);
-                var els = BuildStmt(s.Arg6);
-                return SetjmpGuardOf(cond, then, els, pos) ?? new If(cond, then, els) { Pos = pos };
-            }
-            case C.StmtWhile s: return new While(BuildExpr(s.Arg2), BuildStmt(s.Arg4)) { Pos = pos };
-            case C.StmtDoWhile s: return new DoWhile(BuildStmt(s.Arg1), BuildExpr(s.Arg4)) { Pos = pos };
+            case C.StmtIf or C.StmtIfElse or C.StmtWhile or C.StmtDoWhile or C.StmtForDecl or C.StmtForExpr or C.StmtSwitch:
+                return BuildControlStmt(it, pos);
             // `return;` has a null Expr (the optional slot absent).
             case C.StmtReturn { Arg1: null }: return new Return(null) { Pos = pos };
             case C.StmtReturn { Arg1: { } retExpr }:
@@ -1880,14 +1649,6 @@ internal sealed partial class IrBuilder
             }
             case C.StmtBreak: return new Break { Pos = pos };
             case C.StmtContinue: return new Continue { Pos = pos };
-            case C.StmtForDecl s: return BuildForDecl(s) with { Pos = pos };
-            // for ( init? ; cond? ; post? ) body: Arg2, Arg4, Arg6, each null when absent.
-            case C.StmtForExpr s:
-            {
-                var init = BuildForClause(s.Arg2) is { } initExpr ? new ExprStmt(initExpr) : null;
-                return new For(init, BuildForCond(s.Arg4), BuildForClause(s.Arg6), BuildStmt(s.Arg8)) { Pos = pos };
-            }
-            case C.StmtSwitch s: return BuildSwitch(s, pos);
             // A case/default label NESTED in a switch body statement (Duff's device).
             // BuildSwitch handles the top-level ones; a nested one reaches here.
             case C.CaseLabel cl: return new CaseLabelStmt(BuildExpr(cl.Arg1), BuildStmt(cl.Arg3)) { Pos = pos };
@@ -2509,20 +2270,6 @@ internal sealed partial class IrBuilder
     private StructInit BuildAggregateInit(CType type, Item initListItem) =>
         BuildStructPositional(type, ParseInitList(initListItem));
 
-    private For BuildForDecl(C.StmtForDecl s)
-    {
-        // for ( <decl> ; <cond>? ; <post>? ) <body>: Arg2 is the ScopeEnter epsilon;
-        // Decl=Arg3, cond=Arg5, post=Arg7 (each null when absent), body=Arg9.
-        _symbols.EnterScope();
-        Gate(1999, "for-loop initializer declaration", s.Arg3);
-        var init = BuildForInitDecl(s.Arg3);
-        var cond = BuildForCond(s.Arg5);
-        var post = BuildForClause(s.Arg7);
-        var body = BuildStmt(s.Arg9);
-        _symbols.ExitScope();
-        return new For(init, cond, post, body);
-    }
-
     /// <summary>A <c>for</c> condition (the optional comma-tier Expr), or null when
     /// it is absent (the loop runs until a jump leaves it).</summary>
     private CExpr? BuildForCond(Item? it) => it is null ? null : BuildExpr(it);
@@ -3123,7 +2870,7 @@ internal sealed partial class IrBuilder
             // function pointer) is used as surely as a call uses it: a library unit or an
             // import must supply it all the same.
             if (sym is { Kind: SymKind.Func, IsTuLocal: false }) { _referencedFuncs.Add(sym.Name); }
-            return new VarRef(sym) { Type = sym.Type, IsLValue = sym.Kind is SymKind.Var or SymKind.Param };
+            return new VarRef(sym) { Type = TypeHere(sym), IsLValue = sym.Kind is SymKind.Var or SymKind.Param };
         }
         // `__func__` (C99 §6.4.2.2) — a predefined identifier implicitly declared
         // at the start of every function body as `static const char __func__[] =
@@ -3214,7 +2961,7 @@ internal sealed partial class IrBuilder
                 Module.UnresolvedNames.Add(_symbols.Escape(name));
                 if (GenericBuiltinResult(name, args) is null) { ImplicitDeclaration(name, SrcPos.From(calleeItem)); }
             }
-            var fn = sym?.Type.Unqualified as CType.Func;
+            var fn = sym is null ? null : TypeHere(sym).Unqualified as CType.Func;
             if (sym is { Kind: SymKind.Var or SymKind.Param } && fn is null)
             {
                 // C11 6.5.2.2p1: an object called by name must be a function
@@ -3288,7 +3035,7 @@ internal sealed partial class IrBuilder
     /// once per name per function, and once per position at file scope.</summary>
     private void UndeclaredIdentifier(string name, SrcPos pos)
     {
-        var atFile = _symbols.AtFileScope;
+        var atFile = !_symbols.InBlock;
         if (!_undeclaredReported.Add(atFile ? $"{name}@{pos.Line}:{pos.Column}" : name)) { return; }
         Diagnostics.Add(new Diagnostic(Severity.Error,
             atFile ? $"'{name}' undeclared here (not in a function)" : $"'{name}' undeclared (first use in this function)",

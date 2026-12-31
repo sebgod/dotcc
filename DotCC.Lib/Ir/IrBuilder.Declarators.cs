@@ -54,8 +54,10 @@ internal sealed partial class IrBuilder
     /// takes its parameter names from it.</param>
     /// <param name="Variadic">Whether <paramref name="Params"/> ends in <c>...</c>.</param>
     /// <param name="VlaDims">See <see cref="Declarator.VlaDims"/>.</param>
+    /// <param name="Scope">What the list of <paramref name="Params"/> declares beside them: tags, enumerators.</param>
     private readonly record struct DeclaratorParts(
-        Item? Name, CType Type, List<ParamInfo>? Params = null, bool Variadic = false, IReadOnlyList<Item>? VlaDims = null);
+        Item? Name, CType Type, List<ParamInfo>? Params = null, bool Variadic = false, IReadOnlyList<Item>? VlaDims = null,
+        SymbolTable.Scope? Scope = null);
 
     /// <summary>
     /// Fold a declarator into the type it declares, inside out (C11 6.7.6): a pointer
@@ -76,9 +78,9 @@ internal sealed partial class IrBuilder
             case C.DeclaratorParen p: return DeclaratorType(t, p.Arg2);
             case C.DeclaratorFunction f:
             {
-                var fn = FunctionOver(t, f.Arg2, out var ps, out var variadic);
+                var fn = FunctionOver(t, f.Arg2, out var ps, out var variadic, out var scope);
                 var inner = DeclaratorType(fn, f.Arg0);
-                return IsBareName(f.Arg0) ? inner with { Params = ps, Variadic = variadic } : inner;
+                return IsBareName(f.Arg0) ? inner with { Params = ps, Variadic = variadic, Scope = scope } : inner;
             }
             case C.DeclaratorArray:
             {
@@ -99,7 +101,7 @@ internal sealed partial class IrBuilder
             case C.AbstractParen p: return DeclaratorType(t, p.Arg2);
             case C.AbstractFunction f:
             {
-                var fn = FunctionOver(t, f.Arg2, out _, out _);
+                var fn = FunctionOver(t, f.Arg2, out _, out _, out _);
                 return f.Arg0 is { } of ? DeclaratorType(fn, of) : new(null, fn);
             }
             case C.AbstractArray:
@@ -147,11 +149,11 @@ internal sealed partial class IrBuilder
     };
 
     /// <summary>The function type a parameter list gives over return type
-    /// <paramref name="ret"/>, with the parameters as declared (names included). A
+    /// <paramref name="ret"/>, with the parameters as declared (names included) and the list's scope. A
     /// null list (<c>()</c>) and <c>(void)</c> both declare no parameters.</summary>
-    private CType.Func FunctionOver(CType ret, Item? paramList, out List<ParamInfo> ps, out bool variadic)
+    private CType.Func FunctionOver(CType ret, Item? paramList, out List<ParamInfo> ps, out bool variadic, out SymbolTable.Scope? scope)
     {
-        ps = BuildParams(paramList, out variadic);
+        ps = BuildParams(paramList, out variadic, out scope);
         var types = new List<CType>(ps.Count);
         foreach (var p in ps) { types.Add(p.Type); }
         return new CType.Func(ret, types, variadic) { IsFunctionType = true };
@@ -312,7 +314,7 @@ internal sealed partial class IrBuilder
         var baseType = ResolveType(typeItem);
         // A typedef's naming hint belongs to its own type specifier only, never to
         // a type its declarators resolve (a parameter's anonymous struct).
-        _anonTagHint = null;
+        _untaggedHint = null;
 
         // A declaration that is no member list: `packed` does nothing there, and `aligned` is
         // only checked.
@@ -506,7 +508,7 @@ internal sealed partial class IrBuilder
                 var value = BuildExpr(init);
                 return StringArrayElems(arr, value)
                     ?? throw new IrUnsupportedException(value is LitStr or LitU16Str or LitU32Str
-                        ? $"'{d.Name}': a string literal of this width cannot initialize an array of '{arr.Element.Describe()}'"
+                        ? $"'{d.Name}': a string literal of this width cannot initialize an array of '{SpelledType(arr.Element)}'"
                         : $"'{d.Name}': an array initializer must be an initializer list or a string literal");
             }
         }
@@ -601,139 +603,7 @@ internal sealed partial class IrBuilder
     /// <summary>An element count as an <c>int</c> literal.</summary>
     private static LitInt CountLit(int n) => new(n.ToString(System.Globalization.CultureInfo.InvariantCulture), n) { Type = CType.Int };
 
-    // ---- tag definitions and typedefs -------------------------------------
-
-    /// <summary>The types the tag definitions resolved so far define, by their Type
-    /// item: however often a declaration's type is resolved, its definition runs once
-    /// (a re-included header brings new items, and is deduped by tag instead).</summary>
-    private readonly Dictionary<Item, CType> _tagDefs = new(ReferenceEqualityComparer.Instance);
-
-    /// <summary>The name an anonymous tag definition takes when it is the type of a
-    /// typedef's first, plain declarator (<c>typedef struct { … } Foo;</c> emits the
-    /// C# type <c>Foo</c>, not a synthesized <c>__AnonN</c>). Set by
-    /// <see cref="BuildTypedefs"/>, taken by the first anonymous definition resolved.</summary>
-    private string? _anonTagHint;
-
-    /// <summary>Take (and clear) <see cref="_anonTagHint"/>, so a nested anonymous
-    /// aggregate inside the named one never sees it.</summary>
-    private string? TakeAnonTagHint()
-    {
-        var hint = _anonTagHint;
-        _anonTagHint = null;
-        return hint;
-    }
-
-    /// <summary>A struct or union definition used as a type: defined under its tag,
-    /// under the typedef name an anonymous one is given, or as a synthesized
-    /// <c>__AnonN</c>.</summary>
-    private CType DefineAggregate(Item typeItem, string? tag, Item members, bool isUnion)
-    {
-        if (_tagDefs.TryGetValue(typeItem, out var done)) { return done; }
-        // Taken before the members resolve, tagged or not: the hint names the
-        // declaration's own type, never an anonymous aggregate nested inside it.
-        var hint = TakeAnonTagHint();
-        var synthetic = typeItem.Position.Line >= SrcPos.SyntheticLineBase;
-        var pack = PackOfDefinition(typeItem);
-        var layout = TagLayout(typeItem);
-        CType type;
-        if (tag is not null)
-        {
-            BuildStructDef(tag, members, null, isUnion, synthetic, pack, layout);
-            type = new CType.Named(tag);
-        }
-        else if (hint is { } alias)
-        {
-            BuildStructDef(null, members, alias, isUnion, synthetic, pack, layout);
-            type = new CType.Named(alias);
-        }
-        else
-        {
-            type = ResolveAnonAggregate(members, isUnion, pack, layout);
-        }
-        _tagDefs[typeItem] = type;
-        return type;
-    }
-
-    /// <summary>The <c>#pragma pack</c> cap a struct or union definition was written
-    /// under: the one <see cref="PragmaPackRewriter"/> stamped on its keyword, 0 for
-    /// natural alignment.</summary>
-    private static int PackOfDefinition(Item typeItem) => typeItem.Content switch
-    {
-        C.TypeStructDef t => PackedTagKeyword.Of(t.Arg0),
-        C.TypeUnionDef t => PackedTagKeyword.Of(t.Arg0),
-        _ => 0,
-    };
-
-    /// <summary>An enum definition used as a type: a real C# enum named by its tag or
-    /// by the typedef name an anonymous one is given, else (untagged, un-typedef'd)
-    /// plain int constants.</summary>
-    private CType DefineEnum(Item typeItem, string? tag, Item? baseType, Item list)
-    {
-        if (_tagDefs.TryGetValue(typeItem, out var done)) { return done; }
-        var hint = TakeAnonTagHint();
-        var layout = TagLayout(typeItem);
-        if (layout.Align > 0) { WarnLayout(typeItem, "'aligned' attribute on an enum is ignored"); }
-        var type = RegisterEnum(tag, baseType, list, tag is null ? hint : null, layout.Packed);
-        _tagDefs[typeItem] = type;
-        return type;
-    }
-
-    /// <summary>Whether a type specifier declares something on its own: a tag
-    /// (defined or forward-declared) or enumeration constants. An untagged struct or
-    /// union definition (a null tag) declares neither.</summary>
-    private static bool DeclaresTag(Item typeItem) => typeItem.Content switch
-    {
-        C.TypeStruct or C.TypeUnion or C.TypeEnum
-            or C.TypeStructDef { Arg2: not null } or C.TypeUnionDef { Arg2: not null }
-            or C.EnumSpecifier => true,
-        C.TypeDeclSpec q => DeclaresTag(q.Arg1),
-        C.TypeDeclSpecPost q => DeclaresTag(q.Arg0),
-        C.TypeConstPre q => DeclaresTag(q.Arg1),
-        C.TypeConstPost q => DeclaresTag(q.Arg0),
-        C.TypeVolatile q => DeclaresTag(q.Arg1),
-        C.TypeVolatilePost q => DeclaresTag(q.Arg0),
-        _ => false,
-    };
-
-    /// <summary>A declaration with no declarators (<c>struct Node { … };</c>,
-    /// <c>struct Node;</c>, <c>enum { A, B };</c>): resolving its type defines what it
-    /// declares. One that declares nothing gets gcc's warnings.</summary>
-    private void BuildTagDecl(Item typeItem)
-    {
-        CheckDeclSpecs(typeItem);
-        ResolveType(typeItem);
-        // Attributes before the keyword belong to the declared objects, and there are none.
-        var specs = Merge(SpecifierLayout(typeItem), _pendingLayout);
-        WarnPackedIgnored(specs, typeItem);
-        if (specs.Align > 0) { WarnLayout(typeItem, "'aligned' attribute ignored"); }
-        var core = typeItem;
-        while (core.Content is C.TypeDeclSpec or C.TypeDeclSpecPost)
-        {
-            core = core.Content switch { C.TypeDeclSpec pre => pre.Arg1, C.TypeDeclSpecPost post => post.Arg0, _ => core };
-        }
-        if (core.Content is C.TypeStructDef { Arg2: null } or C.TypeUnionDef { Arg2: null })
-        {
-            Diagnostics.Add(new Diagnostic(Severity.Warning, "unnamed struct/union that defines no instances", SrcPos.From(typeItem), _file));
-            return;
-        }
-        if (!DeclaresTag(core))
-        {
-            Diagnostics.Add(new Diagnostic(Severity.Warning, "useless type name in empty declaration", SrcPos.From(typeItem), _file));
-            return;
-        }
-        // A declaration that declares only a tag has no object for a specifier to
-        // apply to (C11 6.7p2); gcc's diagnostics.
-        foreach (var s in DeclSpecsOf(typeItem))
-        {
-            var (severity, msg) = s.Kw switch
-            {
-                SpecKw.Inline or SpecKw.Noreturn => (Severity.Error, $"'{Spelling(s.Kw)}' in empty declaration"),
-                SpecKw.ThreadLocal or SpecKw.Constexpr => (Severity.Warning, $"useless '{Spelling(s.Kw)}' in empty declaration"),
-                _ => (Severity.Warning, "useless storage class specifier in empty declaration"),
-            };
-            Diagnostics.Add(new Diagnostic(severity, msg, SrcPos.From(s.At), _file));
-        }
-    }
+    // ---- members without declarators, and typedefs ------------------------
 
     /// <summary>A struct or union member declaration with no declarators: a C11
     /// anonymous struct or union, whose members are promoted into the parent, or a
@@ -743,13 +613,9 @@ internal sealed partial class IrBuilder
         switch (typeItem.Content)
         {
             // An untagged definition (a null tag) is a C11 anonymous member.
-            case C.TypeStructDef { Arg2: null } a:
+            case C.TypeStructDef { Arg2: null } or C.TypeUnionDef { Arg2: null }:
                 Gate(2011, "anonymous struct/union member", member);
-                AddAnonMember(a.Arg4, owner, fields, isUnion: false, PackedTagKeyword.Of(a.Arg0), TagLayout(typeItem), default, TypeQual.None);
-                return;
-            case C.TypeUnionDef { Arg2: null } a:
-                Gate(2011, "anonymous struct/union member", member);
-                AddAnonMember(a.Arg4, owner, fields, isUnion: true, PackedTagKeyword.Of(a.Arg0), TagLayout(typeItem), default, TypeQual.None);
+                AddAnonMember(typeItem, owner, fields, default, TypeQual.None);
                 return;
         }
         // Specifiers around an anonymous aggregate are its member's.
@@ -775,16 +641,13 @@ internal sealed partial class IrBuilder
         {
             Gate(2011, "anonymous struct/union member", member);
             ResolveAlignas(typeItem);
-            var (list, isUnion, keyword) = core.Content is C.TypeStructDef s
-                ? (s.Arg4, false, s.Arg0)
-                : (((C.TypeUnionDef)core.Content).Arg4, true, ((C.TypeUnionDef)core.Content).Arg0);
             // As in gcc, `_Alignas` aligns the member, and a GNU attribute among its specifiers
             // does nothing (one after the `}` is the aggregate's own).
             var own = SpecifierLayout(typeItem, gnu: false);
             var asked = SpecifierLayout(typeItem);
             WarnPackedIgnored(asked, typeItem);
             if (asked.Align > own.Align) { WarnLayout(typeItem, "'aligned' attribute ignored"); }
-            AddAnonMember(list, owner, fields, isUnion, PackedTagKeyword.Of(keyword), TagLayout(core), own, quals);
+            AddAnonMember(core, owner, fields, own, quals);
             return;
         }
         ResolveType(typeItem);
@@ -797,12 +660,35 @@ internal sealed partial class IrBuilder
         }
     }
 
+    /// <summary>Add a C11 anonymous struct/union member, which <paramref name="definition"/> defines: add a
+    /// hidden container field of its type to the parent, and record
+    /// each inner field as promoted (so <c>parent.inner</c> rewrites to
+    /// <c>parent.hidden.inner</c> at access time, keeping the union's overlap /
+    /// the struct's sequential layout). <paramref name="quals"/> qualify every inner field.</summary>
+    private void AddAnonMember(Item definition, string owner, List<StructField> parentFields, GnuLayout member, TypeQual quals)
+    {
+        var type = ResolveType(definition);
+        var nested = NameOfType(type);
+        var hidden = "__anon_" + nested;
+        parentFields.Add(new StructField(hidden, type.WithQuals(quals), Packed: member.Packed, Align: member.Align));
+
+        if (!_promoted.TryGetValue(owner, out var pm)) { _promoted[owner] = pm = new(StringComparer.Ordinal); }
+        foreach (var f in _structFields[nested]) { pm[f.Name] = (hidden, nested); }
+        // The members an anonymous aggregate inside this one promotes are this one's too
+        // (C11 6.7.2.1p13 applies at every level): the first hop is through this hidden
+        // field, and `nested`'s own table takes the access the rest of the way.
+        if (_promoted.TryGetValue(nested, out var deeper))
+        {
+            foreach (var name in deeper.Keys) { pm[name] = (hidden, nested); }
+        }
+    }
+
     /// <summary><c>typedef T d1, d2…;</c> at file or block scope: each declarator
     /// names an alias of its full type (C11 6.7.8). An anonymous tag definition is
     /// named after the first declarator when that is a plain name.</summary>
     private void BuildTypedefs(Item typeItem, Item listItem, bool forInit = false)
     {
-        _anonTagHint = FirstPlainDeclarator(listItem);
+        _untaggedHint = FirstDeclared(listItem);
         try
         {
             WalkDeclList(typeItem, listItem, d =>
@@ -820,7 +706,7 @@ internal sealed partial class IrBuilder
         }
         finally
         {
-            _anonTagHint = null;
+            _untaggedHint = null;
         }
     }
 
@@ -829,13 +715,14 @@ internal sealed partial class IrBuilder
     private void ForInitNonVariable(Declarator d) =>
         _gate?.Report($"declaration of non-variable '{d.Name}' in 'for' loop initial declaration", d.At.Position.Line);
 
-    /// <summary>The name of a declarator list's first declarator when it is a plain
-    /// identifier (no pointer, array or function part), else null.</summary>
-    private static string? FirstPlainDeclarator(Item listItem) => listItem.Content switch
+    /// <summary>The name that a declarator list declares first, and whether the declarator is no more
+    /// than that name (no pointer, array or function part).</summary>
+    private static (string Name, bool IsPlain)? FirstDeclared(Item listItem) => listItem.Content switch
     {
-        C.InitDeclaratorListCons c => FirstPlainDeclarator(c.Arg0),
-        C.InitDeclaratorListOne o => FirstPlainDeclarator(o.Arg0),
-        C.InitDeclarator { Arg0.Content: C.Declarator { Arg0: null, Arg1.Content: C.DeclaratorName n } } => Tok(n.Arg0),
+        C.InitDeclaratorListCons c => FirstDeclared(c.Arg0),
+        C.InitDeclaratorListOne o => FirstDeclared(o.Arg0),
+        C.InitDeclarator d when DeclaredName(d.Arg0) is { } name =>
+            (Tok(name), d.Arg0.Content is C.Declarator { Arg0: null, Arg1.Content: C.DeclaratorName }),
         _ => null,
     };
 

@@ -2596,6 +2596,7 @@ internal sealed partial class CSharpBackend
         var store when CutByStore(store) is not null => RenderNode(store).Text,
         Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } step when StepsByAssignment(step.Operand)
             => RenderNode(SteppingAssign(step)).Text,
+        Call call => CallText(call),   // C# takes no cast there, and nothing needs one
         var other => Sub(other, PAssign),
     };
 
@@ -2868,9 +2869,7 @@ internal sealed partial class CSharpBackend
                      : v.Type.IsVolatile ? ($"({Cs(v.Type)}){VolatileRead(nintField)}", PUnary)
                      : ($"({Cs(v.Type)}){nintField}", PUnary);
             }
-            case VarRef v: return v.Sym.Kind == SymKind.Func
-                ? ($"&{v.Sym.TargetName}", PUnary)
-                : QualifiedRead(v, GlobalName(v.Sym), PPrimary);
+            case VarRef v: return v.Sym.Kind == SymKind.Func ? FunctionValue(v) : QualifiedRead(v, GlobalName(v.Sym), PPrimary);
             case IndirectCall ic:
                 // A function named as the callee (`(&S.f)()`) is an untyped method group until a cast gives it a type,
                 // and the call binds tighter than the cast, so the two are parenthesized together.
@@ -3056,7 +3055,7 @@ internal sealed partial class CSharpBackend
                 return va.Target.Unqualified is CType.Pointer or CType.Func or CType.Array
                     ? ($"({Cs(va.Target)})({Sub(va.Ap, PPostfix)}.NextPtr())", PUnary)
                     : ($"({Cs(va.Target)})({Sub(va.Ap, PPostfix)}.Next())", PUnary);
-            case Call c: return (CallText(c), PPostfix);
+            case Call c: return CallValue(c);
             // zig's `if (c) f() else {}` where its `void` is stored: C# has no `void` arm (CS0173), so each gives a `Unit`.
             case CondExpr { Type.Unqualified: CType.VoidType }: return (AsUnit(e), PPrimary);
             case CondExpr t:
@@ -3674,7 +3673,7 @@ internal sealed partial class CSharpBackend
         if (des is Unary { Op: UnOp.AddrOf, Operand: VarRef { Sym.Kind: SymKind.Func } } da) { des = da.Operand; }
         if (des is VarRef { Sym.Kind: SymKind.Func } fv && Cs(c.Target) != Cs(fv.Type))
         {
-            return ($"({Cs(c.Target)})({Cs(fv.Type)})&{fv.Sym.TargetName}", PUnary);
+            return ($"({Cs(c.Target)})({Cs(DefinedSignature(fv.Sym) ?? fv.Type)})&{fv.Sym.TargetName}", PUnary);
         }
         if (RenderFloat128Conversion(c) is { } quad) { return quad; }
         // A complex converted to a real type is its real part (C11 6.3.1.7p2), and to _Bool
@@ -4800,16 +4799,6 @@ internal sealed partial class CSharpBackend
     /// parameter (the C binder reads it as an empty list).</summary>
     internal static bool IsVoidParam(CType t) => t.Unqualified is CType.VoidType;
 
-    private string CallText(Call c)
-    {
-        if (c.CalleeSym is { FromSystemHeader: true } && c.Type.Unqualified is CType.Pointer { Pointee: var pointee }
-            && pointee.Unqualified is CType.Named { Name: var owned } && ProgramDefinesType(owned))
-        {
-            return $"(({Cs(c.Type.Unqualified)}){RuntimeCallText(c)})";
-        }
-        return RuntimeCallText(c);
-    }
-
     /// <summary>The struct and union names the program itself emits, which the runtime cannot name.</summary>
     private HashSet<string>? _programTypes;
 
@@ -4825,8 +4814,8 @@ internal sealed partial class CSharpBackend
     /// (<see cref="IrModule.CallsLibrary"/>).</summary>
     private bool CallsLibrary(Call c) => _module?.CallsLibrary(c) ?? true;
 
-    /// <summary>A call's text, before any cast of its result.</summary>
-    private string RuntimeCallText(Call c)
+    /// <summary>A call's text, before any conversion of its result (<see cref="CallValue"/>).</summary>
+    private string CallText(Call c)
     {
         var library = CallsLibrary(c);
         if (library && (LowerAtomicCall(c) ?? LowerVaCall(c)) is { } macro) { return macro; }
@@ -4836,6 +4825,7 @@ internal sealed partial class CSharpBackend
         // variadic tail (index ≥ fixed-param count) and unknown-signature callees
         // pass through unchanged.
         var a = new List<string>(c.Args.Count);
+        var defined = DefinedSignature(c.CalleeSym);
         for (var i = 0; i < c.Args.Count; i++)
         {
             // malloc's size arg: a bare `sizeof(T)` is already a C# int, so emit it
@@ -4852,7 +4842,9 @@ internal sealed partial class CSharpBackend
             // an enum decays to its underlying int (C# has no enum→int for `.Arg`).
             if (c.ParamTypes is { } vpts && i < vpts.Count && IsVoidParam(vpts[i])) { continue; }   // erased (see Func)
             a.Add(c.ParamTypes is { } pts && i < pts.Count
-                ? CoercedArg(c.Args[i], pts[i])
+                ? defined is not null && i < defined.Params.Count
+                    ? ArgumentTo(c.Args[i], pts[i], defined.Params[i])
+                    : CoercedArg(c.Args[i], pts[i])
                 // A function in a variadic tail (Py_BuildValue's "O&" converter) travels as a
                 // pointer: a VaArg converts from void*, never from a method group.
                 : c.Args[i].Type.Unqualified is CType.Func ? CoercedArg(c.Args[i], new CType.Pointer(CType.Void))

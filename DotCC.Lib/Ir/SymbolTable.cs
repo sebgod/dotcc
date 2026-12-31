@@ -101,6 +101,10 @@ public sealed class Symbol
     /// gives any address-taken local/param a linear-memory frame slot.</summary>
     public bool AddressTaken { get; set; }
 
+    /// <summary>For an object that a file declares <c>extern</c> with a type of that file's own (<see cref="ProgramTypes"/>): the
+    /// type it is defined with. Null for any other.</summary>
+    internal CType? DefinedType { get; set; }
+
     /// <summary>The number of elements of a variable-length array, as an expression that may be read again without
     /// running the bound again: a constant only C# can compute, or the hidden local that holds the bound's value.
     /// <c>sizeof</c> multiplies it by the element's size (C11 6.5.3.4p2). Null for every other symbol.</summary>
@@ -167,6 +171,25 @@ public sealed class Symbol
     public string? Deprecated { get; set; }
 }
 
+/// <summary>What a C tag stands for: tags of all three kinds share one name space (C11 6.2.3).</summary>
+internal enum TagKind { Struct, Union, Enum }
+
+/// <summary>A struct, union or enum tag where it is in scope (C11 6.7.2.3).</summary>
+internal sealed class Tag
+{
+    internal required TagKind Kind { get; init; }
+
+    /// <summary>The type, a <see cref="CType.Named"/>, or for an enum its <see cref="CType.Enum"/>.</summary>
+    internal required CType Type { get; set; }
+
+    /// <summary>Whether the scope has the type's definition by now. Until then the type is incomplete, and one in the same scope
+    /// completes it.</summary>
+    internal bool IsDefined { get; set; }
+
+    /// <summary>The fingerprint of the definition.</summary>
+    internal DotCC.Frontends.ParseFingerprints.Fp Text { get; set; }
+}
+
 /// <summary>
 /// Lexically-scoped symbol table, of one translation unit at a time (<see cref="BeginUnit"/>). Owns name
 /// resolution (<see cref="Resolve"/>) and the shadow alpha-rename, but only the
@@ -185,6 +208,12 @@ public sealed class SymbolTable
     {
         internal Dictionary<string, Symbol> Names { get; } = new(StringComparer.Ordinal);
         internal List<Action>? Swaps { get; set; }
+
+        /// <summary>The struct, union and enum tags declared in the scope.</summary>
+        internal Dictionary<string, Tag>? Tags { get; set; }
+
+        /// <summary>Whether this is the scope of a parameter list (C11 6.2.1p4).</summary>
+        internal bool IsParameterList { get; init; }
 
         /// <summary>The emitted names of the functions and file-scope objects used in this scope so far, or in one inside it.
         /// C's local begins where it is declared, and before that the name means the global one; C#'s has the whole block.</summary>
@@ -249,9 +278,30 @@ public sealed class SymbolTable
     /// <summary>How many names the file scope has.</summary>
     internal int FileScopeCount => _scopes[0].Names.Count;
 
-    /// <summary>While set, takes down each name looked up that no block declares, with what it means at file scope (null:
-    /// nothing the table has).</summary>
-    internal Dictionary<string, Symbol?>? FileScopeLookups { get; set; }
+    /// <summary>The names a piece of the program looked up that no block declares, with what they mean at file scope: a name's
+    /// symbol (null: nothing the table has), a tag's type.</summary>
+    internal sealed class Lookups
+    {
+        internal Dictionary<string, Symbol?> Names { get; } = new(StringComparer.Ordinal);
+        internal Dictionary<string, Tag> Tags { get; } = new(StringComparer.Ordinal);
+    }
+
+    private Lookups? _lookups;
+
+    /// <summary>Run <paramref name="bind"/> and return what it looked up at file scope.</summary>
+    internal Lookups Recorded(Action bind)
+    {
+        var (outer, own) = (_lookups, new Lookups());
+        _lookups = own;
+        try { bind(); }
+        finally { _lookups = outer; }
+        if (outer is not null)
+        {
+            foreach (var (name, meaning) in own.Names) { outer.Names.TryAdd(name, meaning); }
+            foreach (var (name, meaning) in own.Tags) { outer.Tags.TryAdd(name, meaning); }
+        }
+        return own;
+    }
 
     /// <summary>The emitted names of every function's parameters and locals so far (<see cref="IrModule.BlockNames"/>).</summary>
     internal HashSet<string> BlockNames { get; }
@@ -261,6 +311,26 @@ public sealed class SymbolTable
 
     public void EnterScope() => _scopes.Add(new Scope());
     public void ExitScope() { if (_scopes.Count > 1) { CloseInnermost(); } }
+
+    /// <summary>Open the scope of a parameter list. Of a function's definition it goes on in the body: close it, and open it
+    /// again there (<see cref="EnterScope(Scope)"/>).</summary>
+    internal Scope EnterParameterList()
+    {
+        var scope = new Scope { IsParameterList = true };
+        _scopes.Add(scope);
+        return scope;
+    }
+
+    /// <summary>Open <paramref name="scope"/>, closed before, again.</summary>
+    internal void EnterScope(Scope scope)
+    {
+        _scopes.Add(scope);
+        scope.Redo();
+    }
+
+    /// <summary>Whether a block is open: what is bound now is in a function, and not in the parameter list of a declaration at file
+    /// scope.</summary>
+    internal bool InBlock => _scopes.FindIndex(1, s => !s.IsParameterList) > 0;
 
     /// <summary>Close the innermost scope, undoing what was tied to it.</summary>
     private void CloseInnermost()
@@ -406,8 +476,40 @@ public sealed class SymbolTable
             if (_scopes[i].Names.TryGetValue(name, out var s)) { return s; }
         }
         var atFile = AtFile(name);
-        FileScopeLookups?.TryAdd(name, atFile);
+        _lookups?.Names.TryAdd(name, atFile);
         if (atFile is { Kind: SymKind.Func or SymKind.Var } && !AtFileScope) { (_scopes[^1].GlobalsUsed ??= new(StringComparer.Ordinal)).Add(atFile.TargetName); }
         return atFile;
     }
+
+    // ---- tags ------------------------------------------------------------
+
+    /// <summary>What the tag <paramref name="name"/> means here, or null for one that nothing in scope declares.</summary>
+    internal Tag? ResolveTag(string name)
+    {
+        for (var i = _scopes.Count - 1; i > 0; i--)
+        {
+            if (_scopes[i].Tags is { } tags && tags.TryGetValue(name, out var tag)) { return tag; }
+        }
+        if (_scopes[0].Tags?.GetValueOrDefault(name) is not { } atFile) { return null; }
+        _lookups?.Tags.TryAdd(name, atFile);
+        return atFile;
+    }
+
+    /// <summary>What the innermost scope itself declares <paramref name="name"/> to be, or null.</summary>
+    internal Tag? InnermostTag(string name) => _scopes[^1].Tags?.GetValueOrDefault(name);
+
+    /// <summary>Declare a tag in the innermost scope. With <paramref name="byMention"/>, a type specifier only names it. In a
+    /// parameter list C would give it that scope, where nothing else could ever have the type, so (as in C++) it goes to the
+    /// scope the function is declared in.</summary>
+    internal Tag DeclareTag(string name, Tag tag, bool byMention)
+    {
+        var i = _scopes.Count - 1;
+        while (byMention && i > 0 && _scopes[i].IsParameterList) { i--; }
+        (_scopes[i].Tags ??= new(StringComparer.Ordinal))[name] = tag;
+        if (i == 0) { _lookups?.Tags.TryAdd(name, tag); }
+        return tag;
+    }
+
+    /// <summary>Whether a tag that <see cref="DeclareTag"/> declares goes to file scope.</summary>
+    internal bool TagGoesToFileScope(bool byMention) => AtFileScope || byMention && !InBlock;
 }

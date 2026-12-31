@@ -319,7 +319,7 @@ internal sealed partial class IrBuilder
             }
             else if (!Settle(cursor))
             {
-                throw new IrUnsupportedException($"excess elements in the initializer of '{root.Type.Describe()}'");
+                throw new IrUnsupportedException($"excess elements in the initializer of '{SpelledType(root.Type)}'");
             }
             Assign(cursor, value);
         }
@@ -457,13 +457,13 @@ internal sealed partial class IrBuilder
                     cursor.Push((node, ix.Index));
                     break;
                 case IndexDesignator ix:
-                    throw new IrUnsupportedException($"array designator [{ix.Index}] in the initializer of '{node.Type.Describe()}'");
+                    throw new IrUnsupportedException($"array designator [{ix.Index}] in the initializer of '{SpelledType(node.Type)}'");
             }
             if (k < path.Count - 1)
             {
                 var (at, index) = cursor.Peek();
                 node = ChildFor(at, index, at.SubType(index))
-                    ?? throw new IrUnsupportedException($"a designator into '{at.SubType(index).Describe()}', which is not a struct, union or array");
+                    ?? throw new IrUnsupportedException($"a designator into '{SpelledType(at.SubType(index))}', which is not a struct, union or array");
             }
         }
     }
@@ -700,7 +700,7 @@ internal sealed partial class IrBuilder
         }
         var items = ParseInitList(initListItem);
         if (items is [InitVal one]) { return new Cast(type, one.Value) { Type = type, FromLiteral = true }; }
-        throw new IrUnsupportedException($"compound literal of non-aggregate type '{type.Describe()}' needs exactly one value");
+        throw new IrUnsupportedException($"compound literal of non-aggregate type '{SpelledType(type)}' needs exactly one value");
     }
 
     /// <summary>A compound literal <c>(T){ … }</c> (C99 6.5.2.5): an array type name

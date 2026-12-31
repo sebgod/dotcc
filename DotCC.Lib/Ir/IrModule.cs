@@ -40,6 +40,28 @@ internal sealed partial class IrModule
     // real enum (not plain int). Anonymous-but-typedef'd enums are reached through
     // _typedefs instead (the alias maps to the same CType.Enum).
     internal Dictionary<string, CType.Enum> EnumTypes { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The types that C files declare at file scope by a name that others of these have too (<see cref="ProgramTypes"/>),
+    /// with that C name. To C they can be compatible, as a <c>struct state</c> that one file defines and another only points
+    /// to is, so a value of one can turn up where another is wanted.</summary>
+    internal Dictionary<string, string> FileTypes { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Whether <paramref name="a"/> and <paramref name="b"/>, what two files say of one thing, have in the same place two
+    /// types that C calls by one name (<see cref="FileTypes"/>).</summary>
+    internal bool DifferByFile(CType a, CType b) => FileTypes.Count > 0 && (a.Unqualified, b.Unqualified) switch
+    {
+        (CType.Pointer p, CType.Pointer q) => DifferByFile(p.Pointee, q.Pointee),
+        (CType.Array p, CType.Array q) => DifferByFile(p.Element, q.Element),
+        (CType.Func f, CType.Func g) => DifferByFile(f.Return, g.Return) || f.Params.Zip(g.Params).Any(p => DifferByFile(p.First, p.Second)),
+        (CType.Named m, CType.Named n) => AreFileTypes(m.Name, n.Name),
+        (CType.Enum m, CType.Enum n) => AreFileTypes(m.Name, n.Name),
+        _ => false,
+    };
+
+    /// <summary>Whether <paramref name="a"/> and <paramref name="b"/> are two types that C calls by one name.</summary>
+    private bool AreFileTypes(string a, string b) =>
+        a != b && FileTypes.TryGetValue(a, out var name) && FileTypes.TryGetValue(b, out var other) && name == other;
+
     internal HashSet<string> EmittedTypes { get; } = new(StringComparer.Ordinal);
 
     /// <summary>True when this module is one translation unit compiled to an object
