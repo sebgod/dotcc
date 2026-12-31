@@ -123,9 +123,10 @@ public sealed class LinkageTests
     [Theory]
     [InlineData("static const int x;\n", "static const int x = 2;\n", "int {0} = 2;", "int {0};")]
     [InlineData("static const int x[2];\n", "static const int x[2] = { 1, 2 };\n", "int* {0} = Libc.L<int>(new int[]{{ 1, 2 }});", "int* {0} = Libc.GlobalArrayZeroed<int>(2);")]
+    [InlineData("static const int x[];\n", "static const int x[] = { 1, 2 };\n", "int* {0} = Libc.L<int>(new int[]{{ 1, 2 }});", "int* {0} = Libc.GlobalArrayZeroed<int>(1);")]
     public void A_header_s_tentative_definition_is_each_unit_s_own(string header, string definition, string defined, string tentative)
     {
-        const string f = "int f(void) { return *(&x + 0) != 0; }\n", g = "int g(void) { return *(&x + 0) != 0; }\n";
+        const string f = "int f(void) { return x != 0; }\n", g = "int g(void) { return x != 0; }\n";
         var firstSays = Program(header + definition + f, header + g, Main);
         firstSays.ShouldContain(string.Format(defined, "x"));
         firstSays.ShouldContain(string.Format(tentative, "x__2"));
