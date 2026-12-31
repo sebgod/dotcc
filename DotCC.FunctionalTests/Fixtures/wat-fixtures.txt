@@ -307,5 +307,6 @@ void-ternary-stmt
 volatile-access
 volatile-compound-assign
 volatile-pointer
+volatile-store-values
 wchar-io
 wchar-literals

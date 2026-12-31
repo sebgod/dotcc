@@ -199,10 +199,10 @@ public static class Atomic
         }
     }
 
-    // ---- volatile aggregates -----------------------------------------------
+    // ---- volatile ----------------------------------------------------------
     // C volatile access of a type System.Threading.Volatile has no overload for (a struct,
-    // union or enum): the access itself, fenced on the side C's ordering needs (a read
-    // before later accesses, a write after earlier ones).
+    // union or enum), or whose value the program reads: the access itself, fenced on the side
+    // C's ordering needs (a read before later accesses, a write after earlier ones).
 
     /// <summary>A volatile read of any unmanaged value.</summary>
     public static T VolatileLoad<T>(ref T loc) where T : unmanaged
@@ -218,6 +218,15 @@ public static class Atomic
         Interlocked.MemoryBarrier();
         loc = value;
         return value;
+    }
+
+    /// <summary>A volatile read of <paramref name="loc"/> and a volatile write of <paramref name="step"/> of what it held; returns
+    /// that, as C's <c>x++</c> does.</summary>
+    public static T VolatileFetchUpdate<T>(ref T loc, Func<T, T> step) where T : unmanaged
+    {
+        var old = VolatileLoad(ref loc);
+        VolatileStore(ref loc, step(old));
+        return old;
     }
 
     // ---- fences ------------------------------------------------------------

@@ -11,10 +11,10 @@ namespace DotCC.Tests;
 /// Unit tests for faithful <c>volatile</c> lowering (phase V1). A volatile lvalue
 /// of eligible scalar type reads through <c>Volatile.Read(ref …)</c> and writes
 /// through <c>Volatile.Write(ref …, …)</c> — C's "do not elide/reorder this
-/// access" guarantee, rather than the old erase-the-qualifier behaviour. A
-/// non-eligible volatile lvalue (struct / pointer / enum) falls back to a plain
-/// access for now. End-to-end behaviour is checked by the <c>volatile-access/</c>
-/// functional fixture.
+/// access" guarantee, rather than the old erase-the-qualifier behaviour. A type
+/// these have no overload for (a struct, an enum, a <c>_Bool</c>), and a store whose
+/// value something reads, go through the runtime's <c>Atomic</c>. End-to-end behaviour is
+/// checked by the <c>volatile-access/</c> and <c>volatile-store-values/</c> functional fixtures.
 /// </summary>
 [Collection("Runtime")]
 public sealed class VolatileTests
@@ -147,7 +147,7 @@ public sealed class VolatileTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("Atomic.VolatileStore(ref wakeup, w)");
+            emitted.ShouldContain("Atomic.VolatileStore<Wake>(ref wakeup, w)");
             emitted.ShouldContain("Volatile.Write(ref wakeup.fd, 4)");
         }
         finally { File.Delete(src); }
@@ -223,5 +223,97 @@ public sealed class VolatileTests
             emitted.ShouldContain("Volatile.Write(ref *p, 3)");      // but the pointee write fences
         }
         finally { File.Delete(src); }
+    }
+
+    /// <summary>The body <paramref name="statements"/> between objects of all kinds, emitted, with the short name of
+    /// <c>System.Threading.Volatile</c>.</summary>
+    private static string Emit(string statements)
+    {
+        var src = WriteTemp($$"""
+            struct s { int a; }; enum e { A, B }; typedef int *ip; typedef int (*fn)(int);
+            static int x[4]; static int take(int i) { return i; } static volatile struct s give(void) { struct s r = { 1 }; return r; }
+            volatile ip gp; static struct { volatile ip p; volatile fn f; } h;
+            int f(volatile int v, volatile unsigned char c, volatile enum e e, volatile _Bool b, volatile float d, volatile ip p, volatile struct s s, volatile int *m, int n, struct s t, ip q) {
+                volatile int w = 0;
+                {{statements}}
+                return w;
+            }
+            int main(void) { return 0; }
+            """);
+        try { return Compiler.EmitCSharp(new[] { src }, emit: EmitMode.Translation).Replace("global::System.Threading.Volatile", "Volatile"); }
+        finally { File.Delete(src); }
+    }
+
+    /// <summary>A store has a value (C11 6.5.16p3), which <c>Volatile.Write</c> does not return: where something reads it, the
+    /// runtime makes the store (GH #661).</summary>
+    [Theory]
+    [InlineData("int y = (v = 41);", "int y = Atomic.VolatileStore<int>(ref v, 41);")]
+    [InlineData("w = v = 21;", "Volatile.Write(ref w, Atomic.VolatileStore<int>(ref v, 21));")]
+    [InlineData("return v = n;", "return Atomic.VolatileStore<int>(ref v, n);")]
+    [InlineData("take(v = 42);", "take(Atomic.VolatileStore<int>(ref v, 42));")]
+    [InlineData("n = c = 300;", "n = Atomic.VolatileStore<byte>(ref c, unchecked((byte)(300)));")]
+    [InlineData("n = *m = 1;", "n = Atomic.VolatileStore<int>(ref *m, 1);")]
+    [InlineData("n = m[n] = 1;", "n = Atomic.VolatileStore<int>(ref m[n], 1);")]
+    [InlineData("n = v += 2;", "n = Atomic.VolatileStore<int>(ref v, Volatile.Read(ref v) + 2);")]
+    [InlineData("n = --c;", "n = Atomic.VolatileStore<byte>(ref c, (byte)(Volatile.Read(ref c) - 1));")]
+    [InlineData("if (v = n) { n = 1; }", "if (Atomic.VolatileStore<int>(ref v, n) != 0)")]
+    [InlineData("n = n && (v = 0, v = 1);", "(Atomic.VolatileStore<int>(ref v, 0), Atomic.VolatileStore<int>(ref v, 1)).Item2")]
+    [InlineData("for (; n < 3; n ? (void)(v = 1) : (void)0) { }", "for (; n < 3; _ = (n != 0 ? Unit.Of(Atomic.VolatileStore<int>(ref v, 1)) : Unit.Of(0)))")]
+    [InlineData("q = p = x;", "q = (int*)Atomic.VolatileStore<nint>(ref *(nint*)&p, (nint)(x));")]
+    public void The_value_of_a_store_can_be_read(string statement, string expected) => Emit(statement).ShouldContain(expected);
+
+    /// <summary>The value of a postfix <c>++</c> or <c>--</c> is the old one (C11 6.5.2.4p2). A pointer is stepped back, and
+    /// for another type the runtime keeps it: neither a <c>_Bool</c> nor a <c>float</c> tells it from the new one.</summary>
+    [Theory]
+    [InlineData("n = v++;", "n = Atomic.VolatileFetchUpdate<int>(ref v, static __old => __old + 1);")]
+    [InlineData("n = c--;", "n = Atomic.VolatileFetchUpdate<byte>(ref c, static __old => (byte)(__old - 1));")]
+    [InlineData("n = e++;", "n = (int)Atomic.VolatileFetchUpdate<e>(ref e, static __old => (e)((int)__old + 1));")]
+    [InlineData("n = b++;", "n = Atomic.VolatileFetchUpdate<CBool>(ref b, static __old => (CBool)((int)(__old) + 1));")]
+    [InlineData("d = d--;", "Volatile.Write(ref d, Atomic.VolatileFetchUpdate<float>(ref d, static __old => __old - 1));")]
+    [InlineData("n = m[n++]++;", "n = Atomic.VolatileFetchUpdate<int>(ref m[n++], static __old => __old + 1);")]
+    [InlineData("while (v--) { }", "while (Atomic.VolatileFetchUpdate<int>(ref v, static __old => __old - 1) != 0)")]
+    [InlineData("q = p++;", "q = (int*)Atomic.VolatileStore<nint>(ref *(nint*)&p, (nint)((int*)Volatile.Read(ref *(nint*)&p) + 1)) - 1;")]
+    public void The_value_of_a_postfix_step_is_the_old_one(string statement, string expected) => Emit(statement).ShouldContain(expected);
+
+    /// <summary>Where nothing reads the value, the store is a plain <c>Volatile.Write</c>.</summary>
+    [Theory]
+    [InlineData("v = 1;", "        Volatile.Write(ref v, 1);")]
+    [InlineData("(v = 1);", "        Volatile.Write(ref v, 1);")]
+    [InlineData("(void)(v = 1);", "        Volatile.Write(ref v, 1);")]
+    [InlineData("v++;", "        Volatile.Write(ref v, Volatile.Read(ref v) + 1);")]
+    [InlineData("--v;", "        Volatile.Write(ref v, Volatile.Read(ref v) - 1);")]
+    [InlineData("p++;", "        Volatile.Write(ref *(nint*)&p, (nint)((int*)Volatile.Read(ref *(nint*)&p) + 1));")]
+    [InlineData("v = 1, n = 2;", "        Volatile.Write(ref v, 1);\n        n = 2;")]
+    [InlineData("n = (v = 1, 2);", "        Volatile.Write(ref v, 1);\n        n = 2;")]
+    [InlineData("n ? (void)(v = 1) : (void)(v = 2);", "Volatile.Write(ref v, 2);")]
+    [InlineData("for (v = 0; v < 3; v++) { }", "for (Volatile.Write(ref v, 0); Volatile.Read(ref v) < 3; Volatile.Write(ref v, Volatile.Read(ref v) + 1))")]
+    public void A_store_whose_value_nothing_reads_is_a_write(string statement, string expected)
+    {
+        var emitted = Emit(statement);
+        emitted.ShouldContain(expected);
+        emitted.ShouldNotContain("Atomic.VolatileStore");
+    }
+
+    /// <summary>What an expression gives is a value, with no qualifiers (C11 6.3.2.1p2, 6.5.16p3), so nothing about its members is
+    /// volatile.</summary>
+    [Theory]
+    [InlineData("n = (s = t).a;", "n = Atomic.VolatileStore<s>(ref s, t).a;")]
+    [InlineData("n = give().a;", "n = give().a;")]
+    public void A_member_of_a_value_is_not_volatile(string statement, string expected) => Emit(statement).ShouldContain(expected);
+
+    /// <summary>A pointer at file scope is an <c>nint</c>, because a <c>ref</c> of a pointer cannot be a type argument (CS0306)
+    /// and a static field has no address (CS0212); one in a struct there is reached by a pointer to the struct.</summary>
+    [Theory]
+    [InlineData("gp = x;", "Volatile.Write(ref gp, (nint)(x));")]
+    [InlineData("q = gp;", "q = (int*)Volatile.Read(ref gp);")]
+    [InlineData("q = gp = x;", "q = (int*)Atomic.VolatileStore<nint>(ref gp, (nint)(x));")]
+    [InlineData("q = gp--;", "q = (int*)Atomic.VolatileStore<nint>(ref gp, (nint)((int*)Volatile.Read(ref gp) - 1)) + 1;")]
+    [InlineData("h.p = x;", "Unsafe.AsPointer(ref h))->p, (nint)(x));")]
+    [InlineData("h.f = take;", "Unsafe.AsPointer(ref h))->f, (nint)(delegate*<int, int>)(&take));")]
+    public void A_volatile_pointer_at_file_scope_has_a_slot(string statement, string expected)
+    {
+        var emitted = Emit(statement);
+        emitted.ShouldContain(expected);
+        emitted.ShouldContain("public static unsafe nint gp;");
     }
 }
