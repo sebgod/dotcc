@@ -33,7 +33,7 @@ Bird's-eye scorecard — the detailed per-area tables below are the source of tr
 
 🟡 entries in the last column are **implemented but partial** — they work for the common case and fail loudly outside it (see the per-area table for the caveat); they are *not* missing. E.g. `setjmp`/`longjmp` handles the standard `if (setjmp(env)) …` idiom (and multi-frame unwind) AND value-capture (`switch (setjmp(env))`, `int r = setjmp(env)` dispatched by `switch`/`if`), just not setjmp buried in a loop/ternary condition or a nested sub-expression (those are rejected loudly).
 
-**No known silent miscompiles** — every gap fails loudly at parse/lex time, and `-pedantic` turns dialect violations into diagnostics.
+**A missing feature fails loudly**, at parse or lex time, and `-pedantic` turns dialect violations into diagnostics. Where dotcc takes a program and gets it wrong, that is a bug: see [Known issues](#known-issues).
 
 ## Lexical
 
@@ -589,8 +589,9 @@ A consolidated quick-reference of C *syntax* (grammar) not yet supported, groupe
 by the standard that introduced it. The detailed per-feature rows above are the
 source of truth; this is the at-a-glance roadmap. **Severity:** ⛔ parse/lex
 error (fails loudly — safe, never a wrong answer) · 🟡 partial · ❌ roadmap
-(would-implement) · 🚫 deliberately out of scope. **There are no known silent
-miscompiles** — every gap below fails at parse/lex time or is explicitly flagged.
+(would-implement) · 🚫 deliberately out of scope. Every gap below fails at parse/lex
+time or is explicitly flagged; programs that dotcc takes and gets wrong are under
+[Known issues](#known-issues).
 
 **C89 / C90** — **complete** (every parseable C89 syntax feature is supported).
 - 🚫 K&R function definitions. (`auto` ✅ — storage-class dropped, C23 inference → `var`; `register` ✅ — constraints checked, no lowering effect.) Nested-brace init handles the regular fully-flat and fully-nested shapes with C's zero-fill; irregular *mixed* brace/scalar elision raises a clear error rather than miscompile.
@@ -679,9 +680,9 @@ standards-versioned client.
 
 ## Known issues
 
-No open **correctness** bugs are tracked. (The former `sizeof(struct S) * N` operator-drop — the only entry in the now-removed `BUGS.md` — is fixed: the grammar's cast-expression tier (C11 6.5.4) keeps a cast out of `sizeof`'s operand, so `* - & +` after an unfoldable `sizeof(struct/union/enum)` bind as binary operators; see the `sizeof(Type)` row.)
+Known bugs are GitHub issues in the milestone [C front end](https://github.com/sebgod/dotcc/milestone/5). The label [`bad-emit`](https://github.com/sebgod/dotcc/issues?q=is%3Aissue%20state%3Aopen%20label%3Abad-emit%20milestone%3A%22C%20front%20end%22) has those where dotcc exits 0 and the emitted program does not compile, or does something else than the C says, like a struct tag that two functions or two files declare with different members ([#660](https://github.com/sebgod/dotcc/issues/660)).
 
-What remains is **partial / best-effort behaviour**, tracked inline as 🟡 rows rather than as bugs — the POSIX-surface fidelity tiers, the recognised `setjmp`/`longjmp` shapes (`if`/`if-else` guard + value-capture; strays rejected loudly). (`<threads.h>` is now complete, with documented fidelity notes on `tss_*` destructors / `thrd_exit` / `thrd_sleep`.) Each is conformant-but-degraded and documented at its row. The invariant holds throughout: **anything dotcc cannot do fails loudly at compile or run time — never a silent miscompile.**
+Beside them there is **partial / best-effort behaviour**, tracked inline as 🟡 rows rather than as bugs — the POSIX-surface fidelity tiers, the recognised `setjmp`/`longjmp` shapes (`if`/`if-else` guard + value-capture; strays rejected loudly). (`<threads.h>` is now complete, with documented fidelity notes on `tss_*` destructors / `thrd_exit` / `thrd_sleep`.) Each is conformant-but-degraded and documented at its row. The rule for all of it: **anything dotcc cannot do fails loudly at compile or run time, never with a silent miscompile.** An open `bad-emit` issue is a case where that does not hold yet.
 
 ## Out of scope (won't implement)
 
