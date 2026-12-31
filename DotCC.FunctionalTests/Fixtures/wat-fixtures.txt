@@ -182,6 +182,7 @@ malloc-stackalloc
 math-basic
 math-float-args
 math-fmin-fmax-nan
+member-named-like-struct
 multi-decl
 multi-declarator
 multi-tu-struct

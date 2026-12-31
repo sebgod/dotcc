@@ -46,7 +46,7 @@ internal sealed partial class CSharpBackend
             }
             if (wide) { CheckWideField(t.Name, places, i, size); }
             var type = Cs(f.Type);
-            var id = DotCC.EmitHelpers.Id(f.Name);
+            var id = FieldName(t.Name, f.Name);
             if (!f.IsBitField)
             {
                 sb.Append("    [System.Runtime.InteropServices.FieldOffset(").Append(place.Offset).Append(")]\n    public ")
@@ -169,7 +169,7 @@ internal sealed partial class CSharpBackend
         {
             if (IsPackedProperty(m)) { found = (m, new List<string>(path)); }
             if (m.Arrow) { break; }
-            path.Insert(0, m.Field);
+            path.Insert(0, FieldName(m));
         }
         return found;
     }
@@ -205,8 +205,8 @@ internal sealed partial class CSharpBackend
         }
         var (first, again) = EvaluatedOnce(through.Property);
         string With(string read, int i) =>
-            $"{read} with {{ {DotCC.EmitHelpers.Id(through.Path[i])} = "
-            + (i + 1 < through.Path.Count ? With($"{read}.{DotCC.EmitHelpers.Id(through.Path[i])}", i + 1) : value) + " }";
+            $"{read} with {{ {through.Path[i]} = "
+            + (i + 1 < through.Path.Count ? With($"{read}.{through.Path[i]}", i + 1) : value) + " }";
         return ($"{Sub(first, PUnary)} = {With(Sub(again, PPostfix), 0)}", PAssign);
     }
 

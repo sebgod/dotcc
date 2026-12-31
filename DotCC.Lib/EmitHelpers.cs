@@ -135,9 +135,12 @@ internal static class EmitHelpers
     /// <c>string</c> do.)
     /// </summary>
     internal static string Id(string name) =>
-        IsTaken(name) ? "__dotcc_id_" + name
+        IsTaken(name) ? Renamed(name)
         : IsKeyword(name) ? "@" + name
         : name;
+
+    /// <summary>The C# identifier of what cannot have its own name <paramref name="name"/> there.</summary>
+    internal static string Renamed(string name) => "__dotcc_id_" + name;
 
     // ---- C string/char escape decoding ----------------------------------
     // One element of a decoded body: either a literal source character, as its whole
