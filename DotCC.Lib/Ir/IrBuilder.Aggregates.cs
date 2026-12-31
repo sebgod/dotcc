@@ -711,6 +711,7 @@ internal sealed partial class IrBuilder
         if (c.Arg1.Content is not C.TypeNameOf tn) { throw new IrUnsupportedException(TypeName(c.Arg1.Content)); }
         CompoundLitType(tn.Arg0);
         var type = AbstractType(tn);
+        CheckDefined(type, SrcPos.From(c.Arg1));
         if (c.Arg4 is not { } init)
         {
             if (type.Unqualified is CType.Array) { throw new IrUnsupportedException("an empty array compound literal"); }
