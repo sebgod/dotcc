@@ -1782,9 +1782,18 @@ internal sealed partial class CSharpBackend
     /// once.</summary>
     private Assign SteppingAssign(Unary step)
     {
+        var (assign, op) = StepOf(step);
+        return WrittenOut(assign, op);
+    }
+
+    /// <summary>The <c>++</c>/<c>--</c> <paramref name="step"/> as the compound assignment that C says it is (C11
+    /// 6.5.3.1p2).</summary>
+    private static (Assign Assign, BinOp Op) StepOf(Unary step)
+    {
         var op = step.Op is UnOp.PreInc or UnOp.PostInc ? BinOp.Add : BinOp.Sub;
+        var type = step.Operand.Type;
         var one = new LitInt("1", 1) { Type = CType.Int };
-        return WrittenOut(new Assign(op, step.Operand, one) { Type = step.Operand.Type, Pos = step.Pos }, op);
+        return (new Assign(op, step.Operand, one) { Type = type, OpType = type.IsArithmetic ? CType.UsualArithmetic(type, CType.Int) : null, Pos = step.Pos }, op);
     }
 
     /// <summary>The value of a <c>++</c>/<c>--</c> written as an assignment (<see cref="StepsByAssignment"/>, or of a volatile
@@ -1805,11 +1814,17 @@ internal sealed partial class CSharpBackend
     private Assign WrittenOut(Assign a, BinOp op)
     {
         var (target, again) = EvaluatedOnce(a.Target);
+        return a with { CompoundOp = null, OpType = null, Target = target, Value = Stepped(a, op, again) };
+    }
+
+    /// <summary>The value that the compound assignment <paramref name="a"/> stores, <c>(T)(x op y)</c>, with
+    /// <paramref name="held"/> for the <c>x</c>.</summary>
+    private CExpr Stepped(Assign a, BinOp op, CExpr held)
+    {
         var type = a.Target.Type.Unqualified;
         var common = (a.OpType ?? (type is CType.Prim { Integer: true } integer ? integer.Computed : type.IsArithmetic ? CType.UsualArithmetic(type, type) : type)).Unqualified;
-        CExpr value = new Binary(op, _module?.Promoted(again) ?? again, a.Value) { Type = common, UsualConversions = op is not (BinOp.Shl or BinOp.Shr), Pos = a.Pos };
-        if (Cs(common) != Cs(type) || common != type && type is CType.Prim { FillsStorage: false }) { value = new Cast(type, value) { Type = type, Pos = a.Pos }; }
-        return a with { CompoundOp = null, OpType = null, Target = target, Value = value };
+        var value = new Binary(op, _module?.Promoted(held) ?? held, a.Value) { Type = common, UsualConversions = op is not (BinOp.Shl or BinOp.Shr), Pos = a.Pos };
+        return Cs(common) != Cs(type) || common != type && type is CType.Prim { FillsStorage: false } ? new Cast(type, value) { Type = type, Pos = a.Pos } : value;
     }
 
     /// <summary>An lvalue as the two mentions of one object that a written-out compound assignment makes: the first
@@ -1870,19 +1885,6 @@ internal sealed partial class CSharpBackend
     /// <summary>A pointer value that also declares <paramref name="Name"/>, a <c>void*</c> holding it for the rest of the
     /// statement (the runtime's <c>EvalOnce</c>).</summary>
     private sealed record PointerCapture(CExpr Pointer, string Name) : CExpr;
-
-    /// <summary>The <c>Atomic.*Fetch</c> helper for a compound assignment / step
-    /// that returns the NEW value (C's <c>x op= n</c> result), or null for an
-    /// operator with no lock-free primitive.</summary>
-    private static string? AtomicFetchHelper(BinOp op) => op switch
-    {
-        BinOp.Add => "AddFetch",
-        BinOp.Sub => "SubFetch",
-        BinOp.BitAnd => "AndFetch",
-        BinOp.BitOr => "OrFetch",
-        BinOp.BitXor => "XorFetch",
-        _ => null,
-    };
 
     /// <summary>True for an access to a value of size zero (GH #483, task #135): a field, element or pointee of a type
     /// with no storage, which a read gives the default of and a store discards. An array is not one, since it decays to
@@ -2034,13 +2036,13 @@ internal sealed partial class CSharpBackend
     /// guard scopes this to file-scope/function-static fields: locals are emitted as real
     /// pointers (no moveable-field/Unsafe constraints apply), so an address-taken local —
     /// which now also carries the neutral fact — must NOT be reinterpreted as <c>nint</c>.
-    /// Each access to a volatile one takes a <c>ref</c> of it, for the same two reasons.
+    /// Each access to a volatile or atomic one takes a <c>ref</c> of it, for the same two reasons.
     /// In an object, a pointer global with external linkage is always an <c>nint</c> slot:
     /// whether some unit takes its address (genobject.c's <c>&amp;PyExc_GeneratorExit</c>, a
     /// global exceptions.c defines) is a whole-program fact no one object knows, and every
     /// object must agree on the field's type.</summary>
     private bool NintStorage(Symbol s) => s is { IsGlobal: true, Kind: SymKind.Var } && s.Type.IsPointerLowered
-        && (s.AddressTaken || s.Type.IsVolatile || _module is { IsObject: true } && !s.IsTuLocal && !s.FromSystemHeader);
+        && (s.AddressTaken || s.Type.IsVolatile || s.Type.IsAtomic || _module is { IsObject: true } && !s.IsTuLocal && !s.FromSystemHeader);
 
     /// <summary>The text of a pointer value stored into an <c>nint</c> slot. A function designator
     /// renders as a method group, which converts only to a function-pointer type (CS8812), so it
@@ -2521,7 +2523,7 @@ internal sealed partial class CSharpBackend
     private string Effect(CExpr e) => PeelDiscard(e) switch
     {
         var store when CutByStore(store) is not null => RenderNode(store).Text,
-        var store when VolatileEffect(store) is { } write => write,
+        var store when (AtomicStore(store) ?? VolatileEffect(store)) is { } write => write,
         Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } step when StepsByAssignment(step.Operand)
             => RenderNode(SteppingAssign(step)).Text,
         Call call => CallText(call),   // C# takes no cast there, and nothing needs one
@@ -2786,17 +2788,10 @@ internal sealed partial class CSharpBackend
             case EnumConstRef ec: return ($"{TypeInExpression(ec.Sym.Type)}.{DotCC.EmitHelpers.Id(ec.Sym.Name)}", PPostfix);
             // A bare function name used as a value decays to its address — C#
             // needs the explicit `&` to form a delegate* (C allows the bare name).
-            // A pointer global stored as `nint` (its address was taken): a value read
-            // fences through Volatile/Atomic on the nint field, then casts back to the
-            // pointer type. Assignment targets / `&` / ref-args use BareLValue (raw
-            // field), so they never hit this read-cast.
-            case VarRef v when NintStorage(v.Sym):
-            {
-                var nintField = GlobalName(v.Sym);
-                return v.Type.IsAtomic ? ($"({Cs(v.Type)})Atomic.Load(ref {nintField})", PUnary)
-                     : v.Type.IsVolatile ? ($"({Cs(v.Type)}){VolatileRead(nintField)}", PUnary)
-                     : ($"({Cs(v.Type)}){nintField}", PUnary);
-            }
+            // A pointer global stored as `nint`: a plain read casts back to the pointer type. Assignment
+            // targets / `&` / ref-args use BareLValue (raw field), so they never hit this read-cast.
+            case VarRef v when NintStorage(v.Sym) && !v.Type.IsVolatile && !v.Type.IsAtomic:
+                return ($"({Cs(v.Type)}){GlobalName(v.Sym)}", PUnary);
             case VarRef v: return v.Sym.Kind == SymKind.Func ? FunctionValue(v) : QualifiedRead(v, GlobalName(v.Sym), PPrimary);
             case IndirectCall ic:
                 // A function named as the callee (`(&S.f)()`) is an untyped method group until a cast gives it a type,
@@ -3099,31 +3094,7 @@ internal sealed partial class CSharpBackend
             // A store to a field of a value that a packed struct's property gives (`v.n.y = 3`) goes through a copy of it.
             case Assign a when StoreThroughProperty(a.Target) is { } through:
                 return RenderThroughProperty(a, through);
-            case Assign a when a.Target.Type.IsAtomic:
-                {
-                    // An atomic lvalue stores seq-cst (Atomic.Store, returns the stored
-                    // value); a compound op maps to the *Fetch helper that returns the
-                    // NEW value (C's `x op= n` result). The rhs is cast to the lvalue
-                    // type so the generic Atomic.* call infers one element type.
-                    var lv = BareLValue(a.Target);
-                    var cs = Cs(a.Target.Type.Unqualified);
-                    if (a.CompoundOp is not { } cop)
-                    {
-                        return ($"Atomic.Store(ref {lv}, ({cs})({Sub(a.Value, PAssign)}))", PPrimary);
-                    }
-                    if (IsCSharpCompound(a, cop) && AtomicFetchHelper(cop) is { } helper)
-                    {
-                        return ($"Atomic.{helper}(ref {lv}, ({cs})({Sub(a.Value, PAssign)}))", PPrimary);
-                    }
-                    // Any other step is written out, over the value read and the right operand (evaluated once), for
-                    // the helper's compare-and-swap loop.
-                    var step = WrittenOut(a with
-                    {
-                        Target = new NameRef("__old") { Type = a.Target.Type.Unqualified, IsLValue = true },
-                        Value = new NameRef("__arg") { Type = a.Value.Type.Unqualified },
-                    }, cop).Value;
-                    return ($"Atomic.UpdateFetch<{cs}, {Cs(a.Value.Type.Unqualified)}>(ref {lv}, {Sub(a.Value, PAssign)}, static (__old, __arg) => {Expr(step)})", PPrimary);
-                }
+            case Assign when AtomicStore(e) is { } atomic: return AtomicValue(e.Type, atomic);
             // C's volatile compound assignment is a fenced read, the step, and a fenced write.
             case Assign { CompoundOp: { } wop } a when a.Target.Type.IsVolatile || !IsCSharpCompound(a, wop):
                 return RenderNode(WrittenOut(a, wop));
@@ -3197,19 +3168,7 @@ internal sealed partial class CSharpBackend
         {
             return u.Op == UnOp.AddrOf && place is Unary { Op: UnOp.Deref, Operand: var held } ? RenderNode(held) : RenderUnary(u with { Operand = place });
         }
-        // ++/-- of an atomic lvalue is a seq-cst step: prefix yields the NEW value
-        // (AddFetch/SubFetch), postfix the OLD (FetchAdd/FetchSub) — matching C.
-        if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && u.Operand.Type.IsAtomic)
-        {
-            var lv = BareLValue(u.Operand);
-            var cs = Cs(u.Operand.Type.Unqualified);
-            var helper = u.Op switch
-            {
-                UnOp.PreInc => "AddFetch", UnOp.PreDec => "SubFetch",
-                UnOp.PostInc => "FetchAdd", _ => "FetchSub",
-            };
-            return ($"Atomic.{helper}(ref {lv}, ({cs})1)", PPrimary);
-        }
+        if (AtomicStore(u) is { } atomic) { return AtomicValue(u.Operand.Type, atomic); }
         if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && u.Operand.Type.IsVolatile) { return VolatileStep(u); }
         if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && StepsByAssignment(u.Operand))
         {
@@ -4503,118 +4462,6 @@ internal sealed partial class CSharpBackend
             : $"((System.Func<{(last.Type.Unqualified is CType.VoidType ? CSharpTarget.UnitType : Cs(last.Type))}>)(() => {{ {body}return {Expr(last)}; }}))()";
     }
 
-    // ---- <stdatomic.h> generic functions ---------------------------------
-    // C11's atomic_* "generic functions" are type-generic in a real header; dotcc
-    // intercepts them by NAME and lowers onto the seq-cst Atomic.* helpers
-    // (DotCC.Libc/AtomicLib.cs). arg0 is always a pointer to the atomic object —
-    // `*(arg0)` is the location, and its pointee type casts the value args (C's
-    // int→uint/float conversions aren't implicit in C#). The `_explicit` variants'
-    // trailing memory_order args are ignored (every order maps to a full barrier —
-    // the safe over-approximation, same as volatile).
-
-    /// <summary>C# types Atomic.* covers: the 1-, 2-, 4- and 8-byte scalars.</summary>
-    private static readonly HashSet<string> _atomicEligible = new(StringComparer.Ordinal)
-    {
-        "byte", "sbyte", "short", "ushort", "char", "CBool",
-        "int", "uint", "long", "ulong", "nint", "nuint", "float", "double",
-    };
-
-    /// <summary>Lower a recognised <c>atomic_*</c> generic function to its
-    /// <c>Atomic.*</c> form, or null when <paramref name="c"/> isn't one (so the
-    /// normal call path runs).</summary>
-    private string? LowerAtomicCall(Call c)
-    {
-        if (c.Callee.StartsWith("__atomic_", StringComparison.Ordinal)) { return LowerGnuAtomicCall(c); }
-        if (!c.Callee.StartsWith("atomic_", StringComparison.Ordinal)) { return null; }
-        var args = c.Args;
-        var name = c.Callee.EndsWith("_explicit", StringComparison.Ordinal)
-            ? c.Callee[..^"_explicit".Length] : c.Callee;
-
-        // Pointee C# type of arg0 (a `T*`), or null if undeterminable.
-        string? Pointee() => args.Count > 0 && args[0].Type.Unqualified is CType.Pointer p
-            ? Cs(p.Pointee.Unqualified) : null;
-        // The atomic object as a ref-able location: `*(arg0)`.
-        string Obj() => $"*({Expr(args[0])})";
-        bool Eligible() => Pointee() is string p && _atomicEligible.Contains(p);
-        // Cast a value arg to the element type so the generic Atomic.* call infers T.
-        string Cast(int i) => Pointee() is string p ? $"({p})({Expr(args[i])})" : Expr(args[i]);
-
-        switch (name)
-        {
-            case "atomic_load":
-                return Eligible() ? $"Atomic.Load(ref {Obj()})" : $"({Obj()})";
-            case "atomic_store":
-            case "atomic_init":   // init is a (non-atomic) plain store in C anyway
-                // The plain-store form is a bare assignment (void in C, so only ever
-                // in statement position) — no outer parens (CS0201 wraps `(x = y);`).
-                return name == "atomic_init" || !Eligible()
-                    ? $"{Obj()} = {Cast(1)}"
-                    : $"Atomic.Store(ref {Obj()}, {Cast(1)})";
-            case "atomic_exchange":
-                return $"Atomic.Exchange(ref {Obj()}, {Cast(1)})";
-            case "atomic_compare_exchange_strong":
-            case "atomic_compare_exchange_weak":
-                return $"((CBool)Atomic.CompareExchange(ref {Obj()}, ref *({Expr(args[1])}), {Cast(2)}))";
-            case "atomic_fetch_add": return $"Atomic.FetchAdd(ref {Obj()}, {Cast(1)})";
-            case "atomic_fetch_sub": return $"Atomic.FetchSub(ref {Obj()}, {Cast(1)})";
-            case "atomic_fetch_or":  return $"Atomic.FetchOr(ref {Obj()}, {Cast(1)})";
-            case "atomic_fetch_and": return $"Atomic.FetchAnd(ref {Obj()}, {Cast(1)})";
-            case "atomic_fetch_xor": return $"Atomic.FetchXor(ref {Obj()}, {Cast(1)})";
-            // atomic_flag — dotcc models the opaque flag as an int (see <stdatomic.h>).
-            case "atomic_flag_test_and_set": return $"((CBool)(Atomic.Exchange(ref {Obj()}, 1) != 0))";
-            case "atomic_flag_clear": return $"Atomic.Store(ref {Obj()}, 0)";
-            case "atomic_thread_fence": return "Atomic.ThreadFence()";
-            case "atomic_signal_fence": return "Atomic.SignalFence()";
-            // Our eligible atomics are always lock-free; report 1, else 0.
-            case "atomic_is_lock_free": return Eligible() ? "1" : "0";
-            default: return null;
-        }
-    }
-
-    /// <summary>Lower one of GCC's <c>__atomic_*</c> builtins onto the same <c>Atomic.*</c>
-    /// helpers as the C11 generic functions: the <c>_n</c> loads, stores and exchanges, the
-    /// fetch-and-op and op-and-fetch arithmetic, the compare-exchange (always strong, which a
-    /// weak one may be), the byte flag's test-and-set and clear, the fences, and the lock-free
-    /// queries (true for 1, 2, 4 and 8 bytes). The memory-order arguments are ignored, every
-    /// order being a full barrier, as for <c>&lt;stdatomic.h&gt;</c>. Null for any other
-    /// <c>__atomic_</c> name, which then lowers as an ordinary call.</summary>
-    private string? LowerGnuAtomicCall(Call c)
-    {
-        var args = c.Args;
-        string? Pointee() => args.Count > 0 && args[0].Type.Unqualified is CType.Pointer p ? Cs(p.Pointee.Unqualified) : null;
-        string Obj() => $"*({Expr(args[0])})";
-        bool Eligible() => Pointee() is string p && _atomicEligible.Contains(p);
-        string Cast(int i) => Pointee() is string p ? $"({p})({Expr(args[i])})" : Expr(args[i]);
-        // The flag of __atomic_test_and_set / __atomic_clear is one byte, whatever its pointer's type.
-        string Flag() => $"*(byte*)({Expr(args[0])})";
-        string LockFree() => _module?.ConstEval(args[0]) is { } size
-            ? size is 1 or 2 or 4 or 8 ? "true" : "false"
-            : $"({Expr(args[0])} is 1 or 2 or 4 or 8)";
-        return c.Callee switch
-        {
-            "__atomic_load_n" => Eligible() ? $"Atomic.Load(ref {Obj()})" : $"({Obj()})",
-            "__atomic_store_n" => Eligible() ? $"Atomic.Store(ref {Obj()}, {Cast(1)})" : $"{Obj()} = {Cast(1)}",
-            "__atomic_exchange_n" => $"Atomic.Exchange(ref {Obj()}, {Cast(1)})",
-            "__atomic_compare_exchange_n" => $"((CBool)Atomic.CompareExchange(ref {Obj()}, ref *({Expr(args[1])}), {Cast(2)}))",
-            "__atomic_fetch_add" => $"Atomic.FetchAdd(ref {Obj()}, {Cast(1)})",
-            "__atomic_fetch_sub" => $"Atomic.FetchSub(ref {Obj()}, {Cast(1)})",
-            "__atomic_fetch_and" => $"Atomic.FetchAnd(ref {Obj()}, {Cast(1)})",
-            "__atomic_fetch_or" => $"Atomic.FetchOr(ref {Obj()}, {Cast(1)})",
-            "__atomic_fetch_xor" => $"Atomic.FetchXor(ref {Obj()}, {Cast(1)})",
-            "__atomic_add_fetch" => $"Atomic.AddFetch(ref {Obj()}, {Cast(1)})",
-            "__atomic_sub_fetch" => $"Atomic.SubFetch(ref {Obj()}, {Cast(1)})",
-            "__atomic_and_fetch" => $"Atomic.AndFetch(ref {Obj()}, {Cast(1)})",
-            "__atomic_or_fetch" => $"Atomic.OrFetch(ref {Obj()}, {Cast(1)})",
-            "__atomic_xor_fetch" => $"Atomic.XorFetch(ref {Obj()}, {Cast(1)})",
-            "__atomic_test_and_set" => $"((CBool)(Atomic.Exchange(ref {Flag()}, (byte)1) != 0))",
-            "__atomic_clear" => $"Atomic.Store(ref {Flag()}, (byte)0)",
-            "__atomic_thread_fence" => "Atomic.ThreadFence()",
-            "__atomic_signal_fence" => "Atomic.SignalFence()",
-            "__atomic_always_lock_free" or "__atomic_is_lock_free" => $"((CBool){LockFree()})",
-            _ => null,
-        };
-    }
-
     /// <summary>Lower the <c>&lt;stdarg.h&gt;</c> control macros onto the
     /// <c>VaList</c> runtime: <c>va_start(ap, last)</c> → <c>ap = new VaList(_va)</c>
     /// (the synthesized params array; <c>last</c> is ignored), <c>va_end(ap)</c> →
@@ -4709,7 +4556,7 @@ internal sealed partial class CSharpBackend
     private string CallText(Call c)
     {
         var library = CallsLibrary(c);
-        if (library && (LowerAtomicCall(c) ?? LowerVaCall(c)) is { } macro) { return macro; }
+        if (library && (LowerAtomicCall(c)?.Statement ?? LowerVaCall(c)) is { } macro) { return macro; }
         if (c.ElementArg is { } element) { return AllocHelperText(c, element); }
         // Coerce each argument to its parameter type (C's implicit conversion at
         // a call C# requires explicit) when the callee's signature is known; the
@@ -4773,13 +4620,12 @@ internal sealed partial class CSharpBackend
         // Id(Callee) for every normal function (the C# legalizer's Escape IS
         // EmitHelpers.Id), differing only for a static renamed out of the way of another
         // unit's (IrModule.LinkNames). Falls back to the escaped raw name
-        // for libc builtins / unresolved callees. A fn-ptr variable callee spells
-        // like any other reference to it (a static local's mangled field, a
-        // constant static's that is noted as named). One stored as an nint slot
-        // (an external fn-pointer global in an object, CPython's PyOS_InputHook) is read
-        // back to its pointer type first.
+        // for libc builtins / unresolved callees. A fn-ptr variable callee is a read
+        // of the variable like any other: a static local's mangled field, a volatile
+        // or atomic one, or one stored as an nint slot (an external fn-pointer global
+        // in an object, CPython's PyOS_InputHook), which goes back to its pointer type.
         var target = c.CalleeSym is { Kind: SymKind.Var or SymKind.Param } v
-                ? NintStorage(v) ? $"({Expr(new VarRef(v) { Type = v.Type, IsLValue = true })})" : GlobalName(v)
+                ? Sub(new VarRef(v) { Type = v.Type, IsLValue = true }, PPostfix)
             : c.CalleeSym is { } fn ? OwnName(fn) : DotCC.EmitHelpers.Id(c.Callee);
         return $"{target}({string.Join(", ", a)})";
     }

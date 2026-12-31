@@ -23,8 +23,8 @@ namespace DotCC.Libc;
 /// The width is exact: a 1-byte atomic touches only its byte (CPython's
 /// <c>_PyOnceFlag</c> and <c>PyMutex</c> are <c>uint8_t</c> beside other fields). Any
 /// other size (an <c>_Atomic</c> struct) throws <see cref="System.NotSupportedException"/>
-/// rather than reach past the object. A pointer type can't be a generic argument, so
-/// pointers have their own overloads below.
+/// rather than reach past the object. A pointer type can't be a generic argument (CS0306),
+/// so a pointer is operated on as the <c>nint</c> it is in memory.
 /// Fence note (same as <c>volatile</c>): on .NET these are full barriers, which is
 /// at least as strong as C11 seq-cst requires.
 /// <para>
@@ -139,10 +139,15 @@ public static class Atomic
 
     /// <summary>Atomically replace the value at <paramref name="loc"/> by <paramref name="step"/> of it and
     /// <paramref name="arg"/>, and return the NEW value: a compound assignment that is none of the operations here
-    /// (<c>a *= 3</c>) or that C computes in another type (<c>a -= 0.5</c> on an <c>int</c>). The step runs again when
-    /// another thread stored in between, so it must have no effect of its own.</summary>
+    /// (<c>a *= 3</c>), that C computes in another type (<c>a -= 0.5</c> on an <c>int</c>), or to an object that is no
+    /// number in C# (an enum, a <c>_Bool</c>, a pointer). The step runs again when another thread stored in between, so
+    /// it must have no effect of its own.</summary>
     public static T UpdateFetch<T, TArg>(ref T loc, TArg arg, Func<T, TArg, T> step) where T : unmanaged
     { T old, neu; do { old = Load(ref loc); neu = step(old, arg); } while (!TryCas(ref loc, neu, old)); return neu; }
+
+    /// <summary><see cref="UpdateFetch"/>, but returning the OLD value, as C's <c>x++</c> does.</summary>
+    public static T FetchUpdate<T, TArg>(ref T loc, TArg arg, Func<T, TArg, T> step) where T : unmanaged
+    { T old; do { old = Load(ref loc); } while (!TryCas(ref loc, step(old, arg), old)); return old; }
 
     // ---- bitwise RMW (IBinaryInteger) --------------------------------------
 
@@ -160,44 +165,6 @@ public static class Atomic
     { T old; do { old = Load(ref loc); } while (!TryCas(ref loc, old ^ arg, old)); return old; }
     public static T XorFetch<T>(ref T loc, T arg) where T : unmanaged, IBinaryInteger<T>
     { T old, neu; do { old = Load(ref loc); neu = old ^ arg; } while (!TryCas(ref loc, neu, old)); return neu; }
-
-    // ---- pointers ----------------------------------------------------------
-    // A pointer cannot be a generic argument (CS0306), so the pointer forms (CPython's
-    // _Py_atomic_*_ptr over `void **`) take the location as `ref void*` and run the same
-    // Interlocked operations on it as an 8-byte integer.
-
-    /// <summary>Atomically read a pointer.</summary>
-    public static unsafe void* Load(ref void* loc)
-    {
-        fixed (void** p = &loc) { return (void*)Interlocked.Read(ref *(long*)p); }
-    }
-
-    /// <summary>Atomically store a pointer; returns it, as the C assignment yields it.</summary>
-    public static unsafe void* Store(ref void* loc, void* value)
-    {
-        fixed (void** p = &loc) { Interlocked.Exchange(ref *(nint*)p, (nint)value); }
-        return value;
-    }
-
-    /// <summary>Atomically replace a pointer and return the old one.</summary>
-    public static unsafe void* Exchange(ref void* loc, void* value)
-    {
-        fixed (void** p = &loc) { return (void*)Interlocked.Exchange(ref *(nint*)p, (nint)value); }
-    }
-
-    /// <summary><see cref="CompareExchange{T}"/> for a pointer: store <paramref name="desired"/> iff
-    /// the location holds <paramref name="expected"/>, else load the actual pointer into it.</summary>
-    public static unsafe bool CompareExchange(ref void* loc, ref void* expected, void* desired)
-    {
-        fixed (void** p = &loc)
-        {
-            var e = (nint)expected;
-            var actual = Interlocked.CompareExchange(ref *(nint*)p, (nint)desired, e);
-            if (actual == e) { return true; }
-            expected = (void*)actual;
-            return false;
-        }
-    }
 
     // ---- volatile ----------------------------------------------------------
     // C volatile access of a type System.Threading.Volatile has no overload for (a struct,

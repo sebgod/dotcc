@@ -29,6 +29,7 @@ assert-basic
 atomic-compound-assign
 atomic-counter
 atomic-narrow
+atomic-pointers
 atomic-stdlib
 auto-infer
 bitfield-assign-value

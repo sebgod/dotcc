@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.IO;
 using DotCC;
 using Shouldly;
@@ -34,8 +35,8 @@ public sealed class AtomicTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
             emitted.ShouldContain("int x = 0");                 // init is a plain store (non-atomic)
-            emitted.ShouldContain("Atomic.Store(ref x, (int)(5))");
-            emitted.ShouldContain("Atomic.Load(ref x)");
+            emitted.ShouldContain("Atomic.Store<int>(ref x, 5)");
+            emitted.ShouldContain("Atomic.Load<int>(ref x)");
         }
         finally { File.Delete(src); }
     }
@@ -50,7 +51,7 @@ public sealed class AtomicTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
             // `x += 3` yields the NEW value → AddFetch.
-            emitted.ShouldContain("Atomic.AddFetch(ref x, (int)(3))");
+            emitted.ShouldContain("Atomic.AddFetch<int>(ref x, 3)");
         }
         finally { File.Delete(src); }
     }
@@ -65,7 +66,7 @@ public sealed class AtomicTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
             // post-inc yields the OLD value → FetchAdd.
-            emitted.ShouldContain("Atomic.FetchAdd(ref x, (int)1)");
+            emitted.ShouldContain("Atomic.FetchAdd<int>(ref x, 1)");
         }
         finally { File.Delete(src); }
     }
@@ -80,7 +81,7 @@ public sealed class AtomicTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
             emitted.ShouldContain("uint m = 0");
-            emitted.ShouldContain("Atomic.OrFetch(ref m, (uint)(4u))");
+            emitted.ShouldContain("Atomic.OrFetch<uint>(ref m, 4u)");
         }
         finally { File.Delete(src); }
     }
@@ -96,9 +97,9 @@ public sealed class AtomicTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("Atomic.AddFetch(ref s->hits, (long)(n))");
-            emitted.ShouldContain("Atomic.Store(ref s.hits, (long)(0))");
-            emitted.ShouldContain("Atomic.Load(ref s.hits)");
+            emitted.ShouldContain("Atomic.AddFetch<long>(ref s->hits, n)");
+            emitted.ShouldContain("Atomic.Store<long>(ref s.hits, 0)");
+            emitted.ShouldContain("Atomic.Load<long>(ref s.hits)");
         }
         finally { File.Delete(src); }
     }
@@ -139,12 +140,12 @@ public sealed class AtomicTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("Atomic.Load(ref *(&x))");
-            emitted.ShouldContain("Atomic.Store(ref *(&x), (int)(9))");
-            emitted.ShouldContain("Atomic.FetchAdd(ref *(&x), (int)(2))");
-            emitted.ShouldContain("Atomic.Exchange(ref *(&x), (int)(4))");
+            emitted.ShouldContain("Atomic.Load<int>(ref x)");
+            emitted.ShouldContain("Atomic.Store<int>(ref x, 9)");
+            emitted.ShouldContain("Atomic.FetchAdd<int>(ref x, 2)");
+            emitted.ShouldContain("Atomic.Exchange<int>(ref x, 4)");
             // atomic_init is a plain (non-atomic) store.
-            emitted.ShouldContain("*(&x) = (int)(1)");
+            emitted.ShouldContain(" x = 1;");
         }
         finally { File.Delete(src); }
     }
@@ -166,7 +167,7 @@ public sealed class AtomicTests
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
             // _explicit stripped, the two memory_order args ignored; expected is a ref.
-            emitted.ShouldContain("(CBool)Atomic.CompareExchange(ref *(&x), ref *(&e), (int)(2))");
+            emitted.ShouldContain("(CBool)(Atomic.CompareExchange<int>(ref x, ref e, 2))");
         }
         finally { File.Delete(src); }
     }
@@ -187,8 +188,8 @@ public sealed class AtomicTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("(CBool)(Atomic.Exchange(ref *(&f), 1) != 0)");
-            emitted.ShouldContain("Atomic.Store(ref *(&f), 0)");
+            emitted.ShouldContain("(CBool)(Atomic.Exchange<int>(ref f, 1) != 0)");
+            emitted.ShouldContain("Atomic.Store<int>(ref f, 0)");
             emitted.ShouldContain("Atomic.ThreadFence()");
         }
         finally { File.Delete(src); }
@@ -213,10 +214,10 @@ public sealed class AtomicTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("Atomic.CompareExchange(ref *((byte*)&v), ref *(&want), (byte)(1))");
+            emitted.ShouldContain("Atomic.CompareExchange<byte>(ref *(byte*)&v, ref want, 1)");
             // atomic_load of an atomic_bool is a _Bool and atomic_is_lock_free a _Bool (C11
             // 7.17), each promoted to int in the sum.
-            emitted.ShouldContain("return won + Atomic.Load(ref *((byte*)&v)) + (int)(Atomic.Load(ref *(&flag))) + (int)(1);");
+            emitted.ShouldContain("return won + Atomic.Load<byte>(ref *(byte*)&v) + (int)(Atomic.Load<CBool>(ref flag)) + (int)(1);");
         }
         finally { File.Delete(src); }
     }
@@ -233,9 +234,99 @@ public sealed class AtomicTests
             var emitted = Compiler.EmitCSharp(new[] { src });
             // the typedef lowers to the underlying int, and the var is atomic.
             emitted.ShouldContain("int n = 0");
-            emitted.ShouldContain("Atomic.Store(ref n, (int)(5))");
-            emitted.ShouldContain("Atomic.Load(ref n)");
+            emitted.ShouldContain("Atomic.Store<int>(ref n, 5)");
+            emitted.ShouldContain("Atomic.Load<int>(ref n)");
         }
         finally { File.Delete(src); }
     }
+
+    // ---- pointers, enums and _Bool (GH #667) ------------------------------
+
+    /// <summary>The body of <c>f</c> in C#, one statement of C in it, and an atomic object of every kind.</summary>
+    private static string EmitStatement(string statement)
+    {
+        var src = WriteTemp("""
+            #include <stdatomic.h>
+            enum level { LOW, HIGH }; typedef int (*op)(int); typedef int row[3];
+            struct node { int v; struct node *_Atomic next; }; struct node *_Atomic head;
+            int one(int n) { return n; }
+            void f(int *_Atomic p, int *_Atomic *pp, _Atomic op fp, _Atomic enum level e, _Atomic _Bool b, _Atomic(row *) rows, int *_Atomic all[2], int *x, int n, struct node *q) {
+
+            """ + statement + "\n}\nint main(void) { return 0; }\n");
+        try
+        {
+            var emitted = Compiler.EmitCSharp(new[] { src }, emit: EmitMode.Translation);
+            var body = emitted.IndexOf(" f(", StringComparison.Ordinal);
+            return emitted[body..emitted.IndexOf("    }", body, StringComparison.Ordinal)];
+        }
+        finally { File.Delete(src); }
+    }
+
+    /// <summary>A pointer cannot be a type argument in C# (CS0306): the operations are on the <c>nint</c> of its slot. An enum and a
+    /// <c>_Bool</c> are no numbers in C# (CS0315), so a step of one goes through the compare-and-swap loop, as a pointer's.</summary>
+    [Theory]
+    [InlineData("x = p;", "x = (int*)Atomic.Load<nint>(ref *(nint*)&p);")]
+    [InlineData("p = x;", "Atomic.Store<nint>(ref *(nint*)&p, (nint)(x));")]
+    [InlineData("x = p = 0;", "x = (int*)Atomic.Store<nint>(ref *(nint*)&p, (nint)(null));")]
+    [InlineData("*p = 1;", "*(int*)Atomic.Load<nint>(ref *(nint*)&p) = 1;")]
+    [InlineData("p++;", "Atomic.FetchUpdate<nint, int>(ref *(nint*)&p, 1, static (__old, __arg) => (nint)((int*)__old + __arg));")]
+    [InlineData("x = p--;", "x = (int*)Atomic.FetchUpdate<nint, int>(ref *(nint*)&p, 1, static (__old, __arg) => (nint)((int*)__old - __arg));")]
+    [InlineData("x = ++p;", "x = (int*)Atomic.UpdateFetch<nint, int>(ref *(nint*)&p, 1, static (__old, __arg) => (nint)((int*)__old + __arg));")]
+    [InlineData("x = p -= n;", "x = (int*)Atomic.UpdateFetch<nint, int>(ref *(nint*)&p, n, static (__old, __arg) => (nint)((int*)__old - __arg));")]
+    [InlineData("rows++;", "static (__old, __arg) => (nint)((int*)__old + __arg * 3));")]
+    [InlineData("*pp = x;", "Atomic.Store<nint>(ref *(nint*)&*pp, (nint)(x));")]
+    [InlineData("all[n++] = x;", "Atomic.Store<nint>(ref *(nint*)&all[n++], (nint)(x));")]
+    [InlineData("q->next = head;", "Atomic.Store<nint>(ref *(nint*)&q->next, (nint)((node*)Atomic.Load<nint>(ref head)));")]
+    [InlineData("n = head->v;", "n = ((node*)Atomic.Load<nint>(ref head))->v;")]
+    [InlineData("fp = one;", "Atomic.Store<nint>(ref *(nint*)&fp, (nint)(delegate*<int, int>)(&one));")]
+    [InlineData("n = fp(3);", "n = ((delegate*<int, int>)Atomic.Load<nint>(ref *(nint*)&fp))(3);")]
+    [InlineData("e = HIGH;", "Atomic.Store<level>(ref e, level.HIGH);")]
+    [InlineData("n = e++;", "n = (int)Atomic.FetchUpdate<level, int>(ref e, 1, static (__old, __arg) => (level)((int)__old + __arg));")]
+    [InlineData("e |= n;", "Atomic.UpdateFetch<level, int>(ref e, n, static (__old, __arg) => (level)((int)__old | __arg));")]
+    [InlineData("b--;", "Atomic.FetchUpdate<CBool, int>(ref b, 1, static (__old, __arg) => (CBool)((int)(__old) - __arg));")]
+    [InlineData("_Atomic unsigned char c; c = 300;", "Atomic.Store<byte>(ref c, unchecked((byte)(300)));")]
+    public void An_operator_on_an_atomic_pointer_enum_or_bool(string statement, string expected) =>
+        EmitStatement(statement).ShouldContain(expected);
+
+    /// <summary>The functions take the same way. <c>atomic_fetch_add</c> counts the elements of a pointer (C11 7.17.7.5, as clang and MSVC
+    /// have it; gcc counts bytes), and <c>__atomic_fetch_add</c> the bytes.</summary>
+    [Theory]
+    [InlineData("x = atomic_load(pp);", "x = (int*)Atomic.Load<nint>(ref *(nint*)&*pp);")]
+    [InlineData("atomic_store(&p, x);", "Atomic.Store<nint>(ref *(nint*)&p, (nint)(x));")]
+    [InlineData("atomic_init(&p, x);", " p = x;")]
+    [InlineData("x = atomic_exchange(&p, 0);", "x = (int*)Atomic.Exchange<nint>(ref *(nint*)&p, (nint)(null));")]
+    [InlineData("n = atomic_compare_exchange_strong(&p, &x, x + 1);", "n = ((CBool)(Atomic.CompareExchange<nint>(ref *(nint*)&p, ref *(nint*)&x, (nint)(x + 1))));")]
+    [InlineData("atomic_compare_exchange_weak(&p, &x, x);", " Atomic.CompareExchange<nint>(ref *(nint*)&p, ref *(nint*)&x, (nint)(x));")]
+    [InlineData("x = atomic_fetch_add(&p, 2);", "x = (int*)Atomic.FetchAdd<nint>(ref *(nint*)&p, (nint)((long)2 * (long)((ulong)(sizeof(int)))));")]
+    [InlineData("x = __atomic_fetch_add(&p, 4, 5);", "x = (int*)Atomic.FetchAdd<nint>(ref *(nint*)&p, (nint)(4));")]
+    [InlineData("n = atomic_load(all) == 0;", "Atomic.Load<nint>(ref *(nint*)&*all) == null")]
+    [InlineData("atomic_store(&fp, one);", "Atomic.Store<nint>(ref *(nint*)&fp, (nint)(delegate*<int, int>)(&one));")]
+    [InlineData("e = atomic_fetch_or(&e, 1);", "Atomic.FetchUpdate<level, level>(ref e, (level)1, static (__old, __arg) => (level)((int)__old | (int)__arg))")]
+    [InlineData("n = atomic_load(&e);", "n = (int)Atomic.Load<level>(ref e);")]
+    [InlineData("atomic_flag g = ATOMIC_FLAG_INIT; atomic_flag_test_and_set(&g);", " Atomic.Exchange<int>(ref g, 1);")]
+    public void A_function_on_an_atomic_pointer_or_enum(string statement, string expected) =>
+        EmitStatement(statement).ShouldContain(expected);
+
+    [Theory]
+    [InlineData("_Atomic row r;", "'_Atomic'-qualified array type")]
+    [InlineData("_Atomic(row) r;", "'_Atomic'-qualified array type")]
+    [InlineData("typedef int fn(int); extern _Atomic(fn) g;", "'_Atomic'-qualified function type")]
+    [InlineData("_Atomic(const int) c;", "'_Atomic' applied to a qualified type")]
+    [InlineData("struct { _Atomic int bits : 3; } s;", "bit-field 'bits' has atomic type")]
+    [InlineData("atomic_fetch_add(&b, 1);", "operand type '_Bool*' is incompatible with argument 1 of 'atomic_fetch_add'")]
+    [InlineData("_Atomic float g; atomic_fetch_add_explicit(&g, 1, memory_order_relaxed);", "operand type 'float*' is incompatible with argument 1 of 'atomic_fetch_add_explicit'")]
+    [InlineData("__atomic_or_fetch(&b, 1, 5);", "operand type '_Bool*' is incompatible with argument 1 of '__atomic_or_fetch'")]
+    [InlineData("int *_Atomic const g = x; g++;", "increment of read-only variable 'g'")]
+    [InlineData("int *const _Atomic g = x; g = 0;", "assignment of read-only variable 'g'")]
+    public void What_cannot_be_atomic_is_refused(string statement, string error) =>
+        Should.Throw<CompileException>(() => EmitStatement(statement)).Message.ShouldContain(error);
+
+    /// <summary>After a <c>*</c>, <c>_Atomic</c> is a qualifier, in any order with the others and also before a parenthesis.</summary>
+    [Theory]
+    [InlineData("int *_Atomic (g) = x; x = g;")]
+    [InlineData("int *_Atomic volatile g = x; x = g;")]
+    [InlineData("int *restrict _Atomic g = x; x = g;")]
+    [InlineData("int *_Atomic const g = x; x = g;")]
+    public void Atomic_after_a_star_is_a_qualifier(string statement) =>
+        EmitStatement(statement).ShouldContain("x = (int*)Atomic.Load<nint>(ref *(nint*)&g);");
 }
