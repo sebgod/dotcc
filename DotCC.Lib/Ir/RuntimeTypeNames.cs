@@ -4,43 +4,40 @@ using System.Collections.Generic;
 
 namespace DotCC.Ir;
 
-/// <summary>The top-level type names the spliced runtime (<c>DotCC.Libc</c>, see
-/// <c>Compiler.LoadRuntimeBlock</c>) declares in the emitted program's GLOBAL namespace. A user type
-/// emitted under one of these names would collide with the runtime's own (C# CS0101 — the emitted
-/// program would transpile "successfully" and then not build), so every front-end has to keep its type
-/// names off this list: the Zig front-end QUALIFIES a colliding root-module container
-/// (<c>root__Allocator</c>, invisible to the program, which still spells <c>Allocator</c>), and the IR's
-/// aggregate registries refuse one loudly — which is what the C front-end reaches, since renaming a C tag
-/// would mean rewriting every reference to it.
-/// <para>Kept in sync with the runtime by <c>RuntimeTypeNamesTests</c>, which reflects over the compiled
-/// <c>DotCC.Libc</c> (the same sources that are spliced) for its non-nested types and fails on any drift in
-/// either direction. Types NESTED in <c>Libc</c> (<c>VaList</c>, <c>VaArg</c>) are not top-level, so they
-/// are not reserved.</para></summary>
+/// <summary>The types that the runtime (<c>DotCC.Libc</c>) provides and the IR refers to by name (<see cref="CType.Named"/>).
+/// A program may declare a type of any name, so what dotcc brings in itself has names that no program declares: zig's are no
+/// identifiers, and C reserves those that begin with two underscores. A C <c>struct Alignment</c> beside zig's
+/// <c>std.mem.Alignment</c> stays another type that way. How a target spells them is its own business
+/// (<c>CSharpTarget.TypeName</c>).</summary>
 internal static class RuntimeTypeNames
 {
-    private static readonly HashSet<string> Names = new(System.StringComparer.Ordinal)
-    {
-        "Alignment", "Allocator", "AllocatorVTable", "ArenaAllocator", "ArenaChunk", "Atomic", "CBool",
-        "ConstPtrSlice", "ConstSlice", "ErrUnion", "FixedBufferAllocator", "Float128", "IZigArrayValue", "IZigMemory", "IZigZeroSize", "Libc", "NativeImports",
-        "PrintfBuilder", "PtrSlice", "ScanfReader", "Slice", "Unit", "VTableMemory",
-        "ZigAlloc", "ZigAllocRules", "ZigErrorReturn", "ZigList", "ZigListOptionals", "ZigMath", "ZigMem", "ZigTesting", "ZigVec",
-        "ZeroErrUnion", "ZeroOptional",
-    };
+    /// <summary>The empty struct that stands for zig's <c>void</c> as data.</summary>
+    internal const string Unit = "dotcc.Unit";
 
-    /// <summary>The classes the C# program SHELL emits around the user code (<c>CSharpBackend.BuildShell</c>
-    /// and the emit modes) — reserved for the same reason, but not part of the runtime sources the sync
-    /// test scans.</summary>
-    private static readonly HashSet<string> ShellNames = new(System.StringComparer.Ordinal)
-    {
-        "Cond", "DotCcProgram", "DotCcGlobals", "DotCcExports", "DotCcImports", "DotCcStaticImports", "DotCcLib",
-        "DotCcUser",
-    };
+    /// <summary>zig's fixed-buffer allocator, the second concrete allocator.</summary>
+    internal const string FixedBufferAllocator = "std.heap.FixedBufferAllocator";
+
+    /// <summary>zig's arena, the third concrete allocator (Milestone U).</summary>
+    internal const string ArenaAllocator = "std.heap.ArenaAllocator";
+
+    /// <summary>The table of functions <c>{ alloc, resize, remap, free }</c> that a <c>std.mem.Allocator</c> made by the program
+    /// carries by value (Milestone W, part 1b).</summary>
+    internal const string AllocatorVTable = "std.mem.Allocator.VTable";
+
+    /// <summary>zig's alignment, which goes through the functions of that table.</summary>
+    internal const string Alignment = "std.mem.Alignment";
+
+    /// <summary>What <c>&lt;stdarg.h&gt;</c> makes C's <c>va_list</c> of, by the name gcc and clang give it.</summary>
+    internal const string VaList = "__builtin_va_list";
+
+    /// <summary>What <c>&lt;setjmp.h&gt;</c> makes C's <c>jmp_buf</c> of.</summary>
+    internal const string JmpBuf = "__dotcc_jmp_buf";
 
     /// <summary>The C aggregates the runtime OWNS: C# structs nested in <c>Libc</c> (<c>Libc.tm</c>,
     /// <c>Libc.div_t</c>, ...) that the runtime's own functions take and return. The synthetic headers
     /// declare their bodies so the IR knows every field's type and the layout model covers them
     /// (<c>sizeof</c>, <c>offsetof</c>, initializers), but the backend emits no C# struct for one defined
-    /// there: the bare name keeps resolving to the runtime's type through <c>using static Libc;</c>.
+    /// there: the bare name keeps resolving to the runtime's type through <c>using static DotCC.Libc.Libc;</c>.
     /// <para>Kept in sync with the runtime by <c>RuntimeOwnedAggregateTests</c>, which checks each header
     /// body against the nested C# type field by field, offset by offset.</para></summary>
     private static readonly HashSet<string> RuntimeOwned = new(System.StringComparer.Ordinal)
@@ -54,11 +51,4 @@ internal static class RuntimeTypeNames
     /// <summary>True when <paramref name="name"/> is an aggregate the runtime supplies as a type nested in
     /// <c>Libc</c>, whose body a synthetic header declares for the IR only.</summary>
     internal static bool IsRuntimeOwnedAggregate(string name) => RuntimeOwned.Contains(name);
-
-    /// <summary>The runtime-declared set, for the sync test (the shell names are separate).</summary>
-    internal static IReadOnlyCollection<string> RuntimeDeclared => Names;
-
-    /// <summary>True when <paramref name="name"/> is a type the runtime or the program shell declares at
-    /// the top level of the emitted program.</summary>
-    internal static bool IsReserved(string name) => Names.Contains(name) || ShellNames.Contains(name);
 }

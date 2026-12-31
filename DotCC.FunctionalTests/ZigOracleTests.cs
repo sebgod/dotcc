@@ -12635,6 +12635,38 @@ public sealed class ZigOracleTests
             true true 2
             true false true true true true
             """ },
+        // Names of .NET, of dotcc's runtime and of what dotcc writes around a program, for the program's own things, beside the
+        // runtime's types of the same names (GH #644): 4 + 5 + 6 + 7 + 8 + 1 + (9 + 2) + 6 = 48.
+        new object[] { "names_of_dotnet", """
+            const std = @import("std");
+            const Allocator = struct { budget: u8 };
+            const FixedBufferAllocator = struct { ArenaAllocator: u8 };
+            const Alignment = struct { Cond: u8 };
+            const Unit = enum { head, Equals };
+            const System = union(enum) { Int32: u8, Path: u8 };
+            var Libc: u8 = 1;
+            const stderr: u8 = 2;
+            fn Cond(DotCC: u8) u8 { return DotCC + Libc; }
+            fn ErrUnion(Unsafe: u8) !u8 { if (Unsafe == 0) return error.GetType; return Unsafe; }
+            fn Exception(Atomic: bool) !void { if (Atomic) return error.System; }
+            pub fn main() !u8 {
+                var Buffer: [64]u8 = undefined;
+                var ZigAlloc = std.heap.FixedBufferAllocator.init(&Buffer);
+                const Slice = try ZigAlloc.allocator().alloc(Alignment, 2);
+                Slice[0] = .{ .Cond = 4 };
+                Slice[1] = .{ .Cond = 5 };
+                const Math: Allocator = .{ .budget = 6 };
+                const File: FixedBufferAllocator = .{ .ArenaAllocator = 7 };
+                const Program: System = .{ .Path = 8 };
+                const GetHashCode: Unit = .Equals;
+                const ToString: ?u8 = ErrUnion(0) catch null;
+                Exception(true) catch |Console| { if (Console == error.System) Libc += 1; };
+                std.debug.print("{d}\n", .{stderr});
+                const Path = switch (Program) { .Int32 => 0, .Path => |Value| Value };
+                const Thread: u8 = if (GetHashCode == .Equals and ToString == null) 1 else 0;
+                return Slice[0].Cond + Slice[1].Cond + Math.budget + File.ArenaAllocator + Path + Thread + Cond(try ErrUnion(9)) + @clz(Libc);
+            }
+            """, 48, "" },
     }.Concat(ZigUnreachableValuePrograms.Programs.Concat(ZigOrElseOptionalPrograms.Programs)
         .Select(p => new object[] { p.Name, p.Source, 42, "" }))
         .Concat(ZigUnionVariantPrograms.Programs.Select(p => new object[] { p.Name, p.Source, p.Exit, "" }))

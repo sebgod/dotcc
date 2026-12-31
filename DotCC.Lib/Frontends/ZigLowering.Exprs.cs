@@ -473,7 +473,7 @@ internal sealed partial class ZigLowering
     }
 
     /// <summary>True for <c>void</c> and for void as data (the runtime <c>Unit</c>, task #114).</summary>
-    private static bool IsVoidValueType(CType? t) => t?.Unqualified is CType.VoidType or CType.Named { Name: "Unit" };
+    private static bool IsVoidValueType(CType? t) => t?.Unqualified is CType.VoidType or CType.Named { Name: RuntimeTypeNames.Unit };
 
     /// <summary><c>try e</c> over the already-lowered operand <paramref name="inner"/>: unwrap the error union's payload, or
     /// propagate its error by throwing ZigErrorReturn (caught at the enclosing <c>!T</c> function's emitted try/catch, the
@@ -1262,7 +1262,7 @@ internal sealed partial class ZigLowering
         long bytes = (long)n * a.Element.Unqualified.SizeOf;
         var cap = new LitInt(bytes.ToString(CultureInfo.InvariantCulture), bytes) { Type = CType.ULong };
         return new Call("FixedBufferAllocator.Init", new List<CExpr> { bytePtr, cap },
-            new List<CType> { new CType.Pointer(CType.UChar), CType.ULong }, null) { Type = new CType.Named(FbaTypeName) };
+            new List<CType> { new CType.Pointer(CType.UChar), CType.ULong }, null) { Type = new CType.Named(RuntimeTypeNames.FixedBufferAllocator) };
     }
 
     /// <summary>Lower <c>std.heap.ArenaAllocator.init(backing)</c> (Milestone U) to
@@ -1283,7 +1283,7 @@ internal sealed partial class ZigLowering
                 $"zig `ArenaAllocator.init` expects a `std.mem.Allocator` backing, got {backing.Type.Describe()}");
         }
         return new Call("ArenaAllocator.Init", new List<CExpr> { backing },
-            new List<CType> { new CType.Allocator() }, null) { Type = new CType.Named(ArenaTypeName) };
+            new List<CType> { new CType.Allocator() }, null) { Type = new CType.Named(RuntimeTypeNames.ArenaAllocator) };
     }
 
     /// <summary>Resolve the container name a receiver expression's type names — a

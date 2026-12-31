@@ -5906,24 +5906,17 @@ internal sealed partial class WatBackend
     /// arithmetic writes a frame slot (see <see cref="EmitComplexArith"/>).</summary>
     private static bool IsComplex(CType t) => t.Unqualified is CType.ComplexType;
 
-    /// <summary>The runtime type <c>&lt;stdarg.h&gt;</c> names <c>va_list</c>: here an 8-byte
-    /// object in memory (an aggregate, so it is passed as a copy) holding the cursor.</summary>
-    private const string VaListName = "VaList";
-
-    /// <summary>The runtime type <c>&lt;setjmp.h&gt;</c> names <c>jmp_buf</c>: here an 8-byte
-    /// object holding the token its latest <c>setjmp</c> armed it with.</summary>
-    private const string JmpBufName = "LongJmpToken";
-
     /// <summary>The bytes of each type a header names but the C# runtime defines (opaque to C, so
     /// the layout model has no size for it), as the wat libc lays it out, aligned to 8:
-    /// <c>va_list</c> and <c>jmp_buf</c> above, and <c>&lt;threads.h&gt;</c>'s, whose insides
+    /// <c>va_list</c> (an aggregate, so it is passed as a copy) holding the cursor, <c>jmp_buf</c>
+    /// holding the token its latest <c>setjmp</c> armed it with, and <c>&lt;threads.h&gt;</c>'s, whose insides
     /// the libc's <c>threads_impl.h</c> defines (a thread or a key is a pointer's or an int's
     /// eight bytes, a mutex or a condition four ints).</summary>
     internal static readonly IReadOnlyDictionary<string, (int Size, int Align)> RuntimeObjects =
         new Dictionary<string, (int Size, int Align)>(StringComparer.Ordinal)
         {
-            [VaListName] = (8, 8),
-            [JmpBufName] = (8, 8),
+            [RuntimeTypeNames.VaList] = (8, 8),
+            [RuntimeTypeNames.JmpBuf] = (8, 8),
             ["thrd_t"] = (8, 8),
             ["tss_t"] = (8, 8),
             ["mtx_t"] = (16, 8),

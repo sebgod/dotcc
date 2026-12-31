@@ -6,8 +6,8 @@
 
 #include <stdio.h>
 
-int vfscanf(FILE *restrict f, const char *restrict fmt, VaList ap);
-int vsscanf(const char *restrict s, const char *restrict fmt, VaList ap);
-int vscanf(const char *restrict fmt, VaList ap);
+int vfscanf(FILE *restrict f, const char *restrict fmt, __builtin_va_list ap);
+int vsscanf(const char *restrict s, const char *restrict fmt, __builtin_va_list ap);
+int vscanf(const char *restrict fmt, __builtin_va_list ap);
 
 #endif

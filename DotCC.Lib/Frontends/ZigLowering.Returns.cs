@@ -146,7 +146,7 @@ internal sealed partial class ZigLowering
     /// <c>Unit</c>.</summary>
     private static bool IsVoidOptional(CType? type)
         => type?.Unqualified is CType.Optional { Inner: var inner }
-            && inner.Unqualified is CType.VoidType or CType.Named { Name: IrModule.UnitName };
+            && inner.Unqualified is CType.VoidType or CType.Named { Name: RuntimeTypeNames.Unit };
 
     /// <summary>Lower a <c>catch</c> with a value fallback: the statements that must run first and the value. The payload and the
     /// fallback are each brought to the type of the <paramref name="place"/> that the whole lands at; with none they meet at a

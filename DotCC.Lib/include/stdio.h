@@ -68,12 +68,12 @@ int fprintf(FILE* stream, const char* fmt, ...);
 int sprintf(char* dst, const char* fmt, ...);
 int snprintf(char* dst, size_t n, const char* fmt, ...);
 
-/* The same with the arguments in a va_list (C99 7.21.6.8-13). VaList is the
-   predefined type name <stdarg.h>'s va_list aliases, so these need no include. */
-int vprintf(const char* fmt, VaList ap);
-int vfprintf(FILE* stream, const char* fmt, VaList ap);
-int vsprintf(char* dst, const char* fmt, VaList ap);
-int vsnprintf(char* dst, size_t n, const char* fmt, VaList ap);
+/* The same with the arguments in a va_list (C99 7.21.6.8-13). __builtin_va_list is
+   the predefined type name <stdarg.h>'s va_list aliases, so these need no include. */
+int vprintf(const char* fmt, __builtin_va_list ap);
+int vfprintf(FILE* stream, const char* fmt, __builtin_va_list ap);
+int vsprintf(char* dst, const char* fmt, __builtin_va_list ap);
+int vsnprintf(char* dst, size_t n, const char* fmt, __builtin_va_list ap);
 
 /* Formatted input (from stdin / a buffer / a stream). */
 int scanf(const char* restrict fmt, ...);

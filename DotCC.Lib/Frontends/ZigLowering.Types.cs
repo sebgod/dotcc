@@ -109,7 +109,7 @@ internal sealed partial class ZigLowering
             && Tok(afld.Arg2) == "allocator"
             && afld.Arg0.Content is Zig.Ident fbaId
             && _symbols.Resolve(Tok(fbaId.Arg0)) is { } fbaSym
-            && fbaSym.Type.Unqualified is CType.Named { Name: FbaTypeName })
+            && fbaSym.Type.Unqualified is CType.Named { Name: RuntimeTypeNames.FixedBufferAllocator })
         {
             _defaultAllocatorBindings.Bind(name, AllocKind.Fba);
             _fbaAllocatorSites.Bind(name, fbaSym);
@@ -671,7 +671,7 @@ internal sealed partial class ZigLowering
         var fbaRef = new VarRef(fbaSym) { Type = fbaSym.Type, IsLValue = true };   // &fba direct, not a copy
         var addr = new Unary(UnOp.AddrOf, fbaRef) { Type = new CType.Pointer(fbaSym.Type) };
         return new Call("ZigAlloc.FbaAllocator", new List<CExpr> { addr },
-            new List<CType> { new CType.Pointer(new CType.Named(FbaTypeName)) }, null) { Type = new CType.Allocator() };
+            new List<CType> { new CType.Pointer(new CType.Named(RuntimeTypeNames.FixedBufferAllocator)) }, null) { Type = new CType.Allocator() };
     }
 
     private CType LowerType(Item type) => type.Content switch
@@ -1084,7 +1084,7 @@ internal sealed partial class ZigLowering
 
     /// <summary>zig's <c>void</c> as DATA (task #114): the runtime's empty <c>Unit</c> struct, since C# has no <c>void</c>
     /// element, generic argument or storage.</summary>
-    private static readonly CType ZigUnitType = new CType.Named("Unit");
+    private static readonly CType ZigUnitType = new CType.Named(RuntimeTypeNames.Unit);
 
     /// <summary>Lower an element type of a slice, many-item pointer, array, optional or tuple. A <c>void</c> element
     /// (std.StaticStringMap(void)'s <c>[*]const V</c>, a <c>?void</c> result, <c>[3]void{ {}, {}, {} }</c>, task #114) is

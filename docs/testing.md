@@ -11,7 +11,7 @@ Two projects, both xUnit v3 on Microsoft.Testing.Platform.
 
 **The runtime is compiled once per test host** (`EmittedCSharp`, GH #641). Every emitted program ends with its own copy of `DotCC.Libc`, more than 15,000 lines, and compiling that copy again took 1.7 of the 1.8 seconds of CPU of a test. So the host compiles the runtime once, into an assembly in memory, and a program without its copy against that. Each program still loads a runtime of its own into its load context, because the runtime has state (open files, `errno`, what `atexit` registered). This asks for one thing: what emitted code uses of the runtime is `public`. A program that is linked against a managed library (`-shared -fassembly`) needs that as well, since the runtime is the library's there.
 
-`DOTCC_TEST_WHOLE_PROGRAMS=1` compiles every program whole, as a user gets it. CI's `build-test` and `zig-oracle` jobs run that way, so whatever differs between the two shows up there. The tests of libraries always compile them whole.
+`DOTCC_TEST_WHOLE_PROGRAMS=1` compiles every program whole, as a user gets it. CI's `build-test` and `zig-oracle` jobs run that way, so whatever differs between the two shows up there. The tests of libraries always compile them whole, and so do those that give a program every name that occurs in the C# around it (`ProgramNamesWinTests`, GH #644).
 
 ## Differential oracles (opt-in, snapshot model)
 

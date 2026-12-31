@@ -598,7 +598,7 @@ internal sealed partial class IrModule
     private CExpr Splice(ComptimeValue v) => v switch
     {
         // A `std.mem.Alignment` (its byte units, task #108): rebuilt through the carrier's constructor.
-        CtInt { Type.Unqualified: CType.Named { Name: "Alignment" } } al => new Call("Alignment.fromByteUnits",
+        CtInt { Type.Unqualified: CType.Named { Name: RuntimeTypeNames.Alignment } } al => new Call("Alignment.fromByteUnits",
             new List<CExpr> { SpliceInt(new CtInt(al.Value, CType.ULong)) }, new List<CType> { CType.ULong }, null) { Type = al.Type },
         CtInt i => SpliceInt(i),
         CtFloat f => new LitFloat(FormatComptimeFloat(f.Value)) { Type = f.Type },
@@ -868,7 +868,7 @@ internal sealed partial class IrModule
         // `{}`, the void value (a `context: anytype` passed `{}` to std.mem.sortUnstable).
         if (u is CType.VoidType) { return CtVoid.Value; }
         // The runtime `std.mem.Alignment` carrier: its byte units, zero as a default-constructed C# value is (task #108).
-        if (u is CType.Named { Name: "Alignment" }) { return new CtInt(System.Int128.Zero, t); }
+        if (u is CType.Named { Name: RuntimeTypeNames.Alignment }) { return new CtInt(System.Int128.Zero, t); }
         // A bare enum literal (task #113): its value is its type's name.
         if (u is CType.EnumLiteral enumLiteral) { return new CtEnumLiteral(enumLiteral.Name); }
         // An enum tag zeroes to its first value; an optional / pointer to null; a slice to the empty one.
@@ -893,7 +893,7 @@ internal sealed partial class IrModule
         }
         // The zig front end's `void` as data (`[N]void`, std.StaticStringMap(void)'s values, task #114): the runtime's
         // empty `Unit`, which no struct registry holds, is the void value.
-        if (u is CType.Named { Name: "Unit" }) { return CtVoid.Value; }
+        if (u is CType.Named { Name: RuntimeTypeNames.Unit }) { return CtVoid.Value; }
         // A tuple (std.meta.stringToEnum's `var kvs_array: [n]struct { []const u8, T } = undefined;`, task #116): a struct keyed
         // by position, the shape a tuple literal evaluates to.
         if (u is CType.Tuple tuple)

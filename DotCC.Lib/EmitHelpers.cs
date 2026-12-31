@@ -90,15 +90,54 @@ internal static class EmitHelpers
         "virtual", "void", "volatile", "while",
     };
 
+    /// <summary>The names that mean something in the C# that dotcc writes around and into a program. If the program declared
+    /// one there, C# would find the program's: a local called <c>System</c> where dotcc writes <c>System.Math.Max(…)</c>, a
+    /// function called <c>Cond</c> where it writes <c>Cond.B(…)</c>. So a program's own <c>System</c> gets another name
+    /// (<see cref="Id"/>, <c>CSharpTarget.TypeName</c>), and the program notices nothing (GH #644).
+    /// <para>The list is short, because dotcc writes the names of .NET in full, and because a type with type parameters is not
+    /// meant by a name without them: the runtime's <c>Slice&lt;T&gt;</c> leaves <c>Slice</c> free. It depends on the name
+    /// alone, never on the program, since each object file is written without a look at the others.
+    /// <c>TakenNamesTests</c> compares it with the runtime.</para></summary>
+    private static readonly HashSet<string> _takenNames = new(StringComparer.Ordinal)
+    {
+        // The start of every name of .NET.
+        "System",
+        // The runtime's namespace and its types.
+        "DotCC",
+        "Alignment", "Allocator", "AllocatorVTable", "ArenaAllocator", "ArenaChunk", "Atomic", "CBool", "ErrUnion",
+        "FixedBufferAllocator", "Float128", "IZigArrayValue", "IZigMemory", "IZigZeroSize", "Libc", "NativeImports",
+        "PrintfBuilder", "ScanfReader", "Unit", "VTableMemory", "ZigAlloc", "ZigAllocRules", "ZigErrorReturn",
+        "ZigListOptionals", "ZigMath", "ZigMem", "ZigTesting", "ZigVec",
+        // The types nested in its class Libc that dotcc writes for itself, and the parameter that holds the arguments of a
+        // variadic function.
+        "LongJmpToken", "VaArg", "VaList", "_va",
+        // The shell's classes, beside those that start with DotCc, and the one C# makes for the statements of the file.
+        "Cond", "Program",
+        // What every class and struct has from System.Object.
+        "Equals", "Finalize", "GetHashCode", "GetType", "MemberwiseClone", "ReferenceEquals", "ToString",
+        // Words with a meaning of their own only as long as nothing is declared so: the operator, and the discard.
+        "nameof", "_",
+    };
+
+    /// <summary>The taken names, but for the many that start with DotCc, for the test that compares them with the runtime.</summary>
+    internal static IReadOnlyCollection<string> TakenNames => _takenNames;
+
+    /// <summary>Whether the C# around a program already means something by <paramref name="name"/>.</summary>
+    internal static bool IsTaken(string name) => _takenNames.Contains(name) || name.StartsWith("DotCc", StringComparison.Ordinal);
+
+    /// <summary>Whether <paramref name="name"/> is a reserved word of C#.</summary>
+    internal static bool IsKeyword(string name) => _csReservedKeywords.Contains(name);
+
     /// <summary>
-    /// Escape a C identifier for emission as a C# identifier: prefix it with
-    /// <c>@</c> when it collides with a C# reserved keyword, otherwise return
-    /// it unchanged. (Most C keywords here — <c>int</c>, <c>for</c>, … — can
-    /// never be C identifiers, so the rule fires only for the C#-only reserved
-    /// words like <c>new</c>/<c>lock</c>/<c>string</c>.)
+    /// The C# identifier for the C or zig identifier <paramref name="name"/>, which names anything but a type: the same, with an
+    /// <c>@</c> before a reserved word of C#, and another name for one that is taken (<see cref="IsTaken"/>). (Many of the
+    /// reserved words are C's too, like <c>int</c> and <c>for</c>, and never come up. <c>new</c>, <c>lock</c> and
+    /// <c>string</c> do.)
     /// </summary>
     internal static string Id(string name) =>
-        _csReservedKeywords.Contains(name) ? "@" + name : name;
+        IsTaken(name) ? "__dotcc_id_" + name
+        : IsKeyword(name) ? "@" + name
+        : name;
 
     // ---- C string/char escape decoding ----------------------------------
     // One element of a decoded body: either a literal source character, as its whole

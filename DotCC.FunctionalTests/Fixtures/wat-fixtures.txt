@@ -93,6 +93,7 @@ declarators
 deref-incr-decr
 designated-paths
 digit-separators
+dotnet-names
 embed-basic
 empty-initializer
 enum-arithmetic

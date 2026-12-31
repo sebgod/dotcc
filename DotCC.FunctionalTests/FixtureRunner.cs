@@ -88,11 +88,12 @@ internal static class FixtureRunner
     /// real Zig) writes to stderr, not stdout. A program linked against a managed
     /// library compiles against <paramref name="extraReferences"/> and runs in
     /// <paramref name="loadContext"/>, the context the library is loaded in, where its
-    /// reference to the library resolves.
+    /// reference to the library resolves. For <paramref name="whole"/> see
+    /// <see cref="EmittedCSharp.LoadProgram"/>.
     /// </summary>
     public static (string stdout, string stderr, int exit) CompileAndRunCapturingStreams(
         string csharpSource, string[] args,
-        IReadOnlyList<MetadataReference>? extraReferences = null, AssemblyLoadContext? loadContext = null)
+        IReadOnlyList<MetadataReference>? extraReferences = null, AssemblyLoadContext? loadContext = null, bool whole = false)
     {
         // Fresh ALC so each fixture run is isolated. NON-collectible on purpose:
         // emitted programs take the address of file-scope statics via
@@ -111,7 +112,7 @@ internal static class FixtureRunner
         // contract and removes the relocation, at the cost of not unloading the
         // per-fixture assemblies (they were never explicitly unloaded anyway).
         var alc = loadContext ?? new AssemblyLoadContext($"dotcc-fixture-{Guid.NewGuid():N}", isCollectible: false);
-        var asm = EmittedCSharp.LoadProgram(csharpSource, alc, extraReferences ?? []);
+        var asm = EmittedCSharp.LoadProgram(csharpSource, alc, extraReferences ?? [], whole);
         var entry = asm.EntryPoint
             ?? throw new InvalidOperationException("emitted assembly has no entry point");
 

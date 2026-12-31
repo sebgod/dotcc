@@ -49,7 +49,6 @@ internal sealed partial class IrBuilder
     private int AlignOfConst(CType t) => Module.AlignOfConst(t);
     private int? OffsetOfConstPath(string structName, IReadOnlyList<string> path) => Module.OffsetOfConstPath(structName, path);
     private static string? StructCanonical(CType t) => IrModule.StructCanonical(t);
-    private static void RejectReservedTypeName(string name, string kind) => IrModule.RejectReservedTypeName(name, kind);
     private bool AddEnumDef(string name, CType underlying, List<EnumMember> members) => Module.AddEnumDef(name, underlying, members);
     private IReadOnlyList<StructField>? StructFieldsOf(string name) => Module.StructFieldsOf(name);
     internal long? ConstEval(CExpr e) => Module.ConstEval(e);
@@ -1162,7 +1161,6 @@ internal sealed partial class IrBuilder
     private void BuildStructDef(string? tag, Item memberList, string? alias, bool isUnion, bool synthetic, int pack, GnuLayout layout)
     {
         var canonical = tag ?? alias ?? throw new IrUnsupportedException("struct with neither tag nor typedef name");
-        RejectReservedTypeName(canonical, isUnion ? "union" : "struct");
         var priorPromoted = _promoted.TryGetValue(canonical, out var prior) ? new Dictionary<string, (string Hidden, string Nested)>(prior, StringComparer.Ordinal) : null;
         var fields = BuildStructFields(memberList, canonical);
         if (_emittedTypes.Add(canonical))

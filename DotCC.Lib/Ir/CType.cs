@@ -92,6 +92,8 @@ public abstract partial record CType
             + (a.Sentinel is { } last ? ":" + last.Describe() : "") + "]",
         Vector v => "@Vector(" + v.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + ", " + v.Element.Describe() + ")",
         Func f => f.Return.Describe() + "(*)(" + string.Join(", ", f.Params.Select(p => p.Describe())) + ")",
+        Named { Name: RuntimeTypeNames.VaList } => "va_list",
+        Named { Name: RuntimeTypeNames.JmpBuf } => "jmp_buf",
         Named n => n.Name,
         Enum e => "enum " + e.Name,
         ComplexType => "_Complex",

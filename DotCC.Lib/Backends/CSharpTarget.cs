@@ -82,22 +82,40 @@ internal sealed class CSharpTarget : ITarget
     /// aggregates the backend emits (<see cref="IrModule.PrunableTypes"/>, task #194).</summary>
     internal HashSet<string> RenderedNamedTypes { get; } = new(System.StringComparer.Ordinal);
 
-    /// <summary>The C# spelling of a struct, union or enum tag: the raw C name, <c>@</c>-escaped when it is a C# keyword.
-    /// Every point the backend writes a type name goes through here; side tables keep the raw name.</summary>
+    /// <summary>The C# spelling of a struct, union or enum tag: the raw C name, <c>@</c>-escaped when it is a C# keyword, and
+    /// another name for one that is taken. Every point the backend writes a type name goes through here; side tables keep the
+    /// raw name.</summary>
     internal static string TypeName(string rawName) =>
-        _capturedTypeNames.Contains(rawName) ? CapturedPrefix + rawName
-        : _escapedTypeNames.Contains(rawName) || DotCC.EmitHelpers.Id(rawName) != rawName ? "@" + rawName
+        _runtimeTypes.TryGetValue(rawName, out var runtimes) ? runtimes
+        : _capturedTypeNames.Contains(rawName) || DotCC.EmitHelpers.IsTaken(rawName) ? CapturedPrefix + rawName
+        : _escapedTypeNames.Contains(rawName) || DotCC.EmitHelpers.IsKeyword(rawName) ? "@" + rawName
         : rawName;
 
-    /// <summary>Prefix of the spelling a C tag gets when its name is a contextual keyword the emitted program or the
+    /// <summary>The runtime's empty struct, zig's <c>void</c> as data.</summary>
+    internal const string UnitType = "Unit";
+
+    /// <summary>How the runtime spells the types that the IR calls by names of its own.</summary>
+    private static readonly Dictionary<string, string> _runtimeTypes = new(System.StringComparer.Ordinal)
+    {
+        [RuntimeTypeNames.Unit] = UnitType,
+        [RuntimeTypeNames.FixedBufferAllocator] = "FixedBufferAllocator",
+        [RuntimeTypeNames.ArenaAllocator] = "ArenaAllocator",
+        [RuntimeTypeNames.AllocatorVTable] = "AllocatorVTable",
+        [RuntimeTypeNames.Alignment] = "Alignment",
+        [RuntimeTypeNames.VaList] = "VaList",
+        [RuntimeTypeNames.JmpBuf] = "LongJmpToken",
+    };
+
+    /// <summary>Prefix of the spelling a C tag gets when its name is taken, or a contextual keyword the emitted program or the
     /// spliced runtime uses. C reserves a leading double underscore, so no C program can declare a clash.</summary>
     private const string CapturedPrefix = "__dotcc_tag_";
 
     /// <summary>Contextual keywords C# refuses as a type name but accepts after an <c>@</c> escape (Roslyn CS9029,
-    /// CS9056, CS9062, CS9306 for <c>extension</c>, and the CS8860 warning for <c>record</c>).</summary>
+    /// CS9056, CS9062, CS9306 for <c>extension</c>, and the CS8860 warning for <c>record</c>), or takes for a modifier where
+    /// a method returns the type (CS0267 for <c>partial</c>).</summary>
     private static readonly HashSet<string> _escapedTypeNames = new(System.StringComparer.Ordinal)
     {
-        "record", "required", "file", "scoped", "extension",
+        "record", "required", "file", "scoped", "extension", "partial",
     };
 
     /// <summary>Names the emitted shell and the runtime use as contextual keywords. The type declarations sit at the
@@ -263,7 +281,7 @@ internal sealed class CSharpTarget : ITarget
                 ? ArrayValueName(array)
                 : ZeroArrayName(array.FlatElement.Unqualified, align);
         }
-        return align > 1 ? ZeroArrayName(CType.IntegerOf(align, signed: false), align) : IrModule.UnitName;
+        return align > 1 ? ZeroArrayName(CType.IntegerOf(align, signed: false), align) : UnitType;
     }
 
     /// <summary>The module being emitted, whose layout model says which types have size zero.</summary>
@@ -282,7 +300,7 @@ internal sealed class CSharpTarget : ITarget
 
     /// <summary>The type argument of the runtime <c>ErrUnion&lt;P&gt;</c> over <paramref name="payload"/>: <c>Unit</c> for
     /// <c>!void</c> (C# has no generic over <c>void</c>), else the payload's stand-in (GH #482), which keeps its own room.</summary>
-    internal string ErrorPayloadArg(CType payload) => payload is CType.VoidType ? "Unit" : ValueArgument(payload);
+    internal string ErrorPayloadArg(CType payload) => payload is CType.VoidType ? UnitType : ValueArgument(payload);
 
     /// <summary>The runtime error union over <paramref name="payload"/>: <c>ErrUnion&lt;P&gt;</c>, or, for a payload of
     /// size zero, <c>ZeroErrUnion&lt;P&gt;</c>, which is the code alone (GH #483).</summary>
@@ -293,7 +311,7 @@ internal sealed class CSharpTarget : ITarget
     /// <summary>The C# type that stands for the payload of size zero <paramref name="payload"/> in an optional: its own,
     /// or <c>Unit</c> for <c>void</c>.</summary>
     internal string ZeroPayloadName(CType payload)
-        => payload.Unqualified is CType.VoidType ? IrModule.UnitName : RenderType(payload);
+        => payload.Unqualified is CType.VoidType ? UnitType : RenderType(payload);
 
     /// <summary>Whether <see cref="TypeArgument"/> names something else than <paramref name="element"/> itself.</summary>
     internal bool HasStandIn(CType element)

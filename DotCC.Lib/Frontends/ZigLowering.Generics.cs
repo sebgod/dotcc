@@ -1175,7 +1175,7 @@ internal sealed partial class ZigLowering
             CType.Func { IsNativeCallConv: true } native => "cc_" + MangleType(native with { IsNativeCallConv = false }),
             // `fn () u8` is not `*const fn () u8`, though both are one CType.Func here (GH #488).
             CType.Func { IsFunctionType: true } body => "body_" + SanitizeIdent(body.Describe()) + MangleErrorSetsIn(body),
-            CType.Named n => n.Name,
+            CType.Named n => SanitizeIdent(n.Name),   // the runtime's are no identifiers (RuntimeTypeNames)
             CType.Enum e => e.Name,
             // Spelled out, since `?T` and `E!T` sanitize to one name and would share an instantiation.
             CType.Optional o => "opt_" + MangleType(o.Inner),

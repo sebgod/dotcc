@@ -495,7 +495,7 @@ internal sealed partial class CSharpBackend
         if (_zeroInitFields.Contains((structName, f.Name))
             || f.Type.Unqualified is not CType.VoidType && _module is { IsObject: true })
         {
-            var holder = f.Type.Unqualified is CType.Array or CType.VoidType ? IrModule.UnitName : Cs(f.Type);
+            var holder = f.Type.Unqualified is CType.Array or CType.VoidType ? CSharpTarget.UnitType : Cs(f.Type);
             sb.Append("    public ").Append(holder).Append(' ').Append(DotCC.EmitHelpers.Id(f.Name)).Append(" { set { } }\n");
         }
     }
@@ -2304,7 +2304,7 @@ internal sealed partial class CSharpBackend
         }
 
         // A `void` value is the value of a `?void` (whose payload is the runtime's Unit), and C# has none for it (GH #483).
-        if (tgt is CType.Optional { Inner.Unqualified: CType.VoidType or CType.Named { Name: IrModule.UnitName } }
+        if (tgt is CType.Optional { Inner.Unqualified: CType.VoidType or CType.Named { Name: RuntimeTypeNames.Unit } }
             && src is CType.VoidType)
         {
             text = AsUnit(value);
@@ -2685,7 +2685,7 @@ internal sealed partial class CSharpBackend
                 {
                     return (Coalesced($"ErrUnion.OrNull({Expr(c.Union)})", caught, c.Fallback, c.Type), PPrimary);
                 }
-                var cts = c.Type is CType.VoidType ? "Unit" : Cs(c.Type);
+                var cts = c.Type is CType.VoidType ? CSharpTarget.UnitType : Cs(c.Type);
                 return ($"ErrUnion.Catch<{cts}>({Expr(c.Union)}, {Coerced(c.Fallback, c.Type)})", PPrimary);
             }
             // A Zig slice fat pointer `{ ptr, len }` (Milestone E): array→slice coercion or
@@ -4024,7 +4024,7 @@ internal sealed partial class CSharpBackend
         {
             case { Type.Unqualified: not CType.VoidType }: return AsUnit(value);
             case var trap when IsUnreachableCall(trap):
-                return $"(true ? {UnreachableThrow(trap)} : default({IrModule.UnitName}))";
+                return $"(true ? {UnreachableThrow(trap)} : default({CSharpTarget.UnitType}))";
             // Neither arm may be hoisted, and the condition runs after the operands to its left.
             case CondExpr choice:
                 return NoHoist(() => $"({Parenthesized(Truth(choice.Cond), PCond + 1)} ? {AsUnit(choice.Then)} : {AsUnit(choice.Else)})");
@@ -4034,7 +4034,7 @@ internal sealed partial class CSharpBackend
                     $"a `void` call of this shape (more than {MaxFuncParams} operands, or no plain call) where its value is stored: "
                     + "make the call a statement of its own, and store `{}`");
             // What is left has a `Unit` in the runtime: `try`, `catch`, `orelse`, `.?`.
-            default: return HasEffect(value) ? Expr(value) : $"default({IrModule.UnitName})";
+            default: return HasEffect(value) ? Expr(value) : $"default({CSharpTarget.UnitType})";
         }
     }
 
@@ -4042,7 +4042,7 @@ internal sealed partial class CSharpBackend
     private string UnitSequence(IEnumerable<CExpr> values)
     {
         var units = values.Where(HasEffect).Select(AsUnit).ToList();
-        if (units.Count == 0) { return $"default({IrModule.UnitName})"; }
+        if (units.Count == 0) { return $"default({CSharpTarget.UnitType})"; }
         var text = units[^1];
         for (var i = units.Count - 2; i >= 0; i--) { text = $"Unit.After({units[i]}, {text})"; }
         return text;
@@ -4079,7 +4079,7 @@ internal sealed partial class CSharpBackend
         // Nothing of the body may be hoisted: it names the lambda's parameters.
         var body = NoHoist(() => Expr(call));
         var names = string.Join(", ", passed.Select((_, i) => $"__a{i}"));
-        return $"((System.Func<{string.Join(", ", lambdaTypes.Append(IrModule.UnitName))}>)(static ({names}) => {{ {body}; return default; }}))({string.Join(", ", passed)})";
+        return $"((System.Func<{string.Join(", ", lambdaTypes.Append(CSharpTarget.UnitType))}>)(static ({names}) => {{ {body}; return default; }}))({string.Join(", ", passed)})";
 
         // An operand at the type its parameter has.
         CExpr Pass(CExpr operand, CType type)
@@ -4095,7 +4095,7 @@ internal sealed partial class CSharpBackend
         // the helper to convert. A `void` element is a `Unit` to the helper.
         CExpr PassAt(CExpr operand, CType? type)
             => IsConstantOperand(operand) || type is null && IsVoidParam(operand.Type) ? operand
-                : Pass(operand, IsVoidParam(operand.Type) ? new CType.Named(IrModule.UnitName) : type?.Unqualified ?? operand.Type);
+                : Pass(operand, IsVoidParam(operand.Type) ? new CType.Named(RuntimeTypeNames.Unit) : type?.Unqualified ?? operand.Type);
 
         CExpr PassOwn(CExpr operand) => PassAt(operand, null);
 
@@ -4631,7 +4631,7 @@ internal sealed partial class CSharpBackend
         // A pointer value can't be a Func<> type argument either — round-trip nint.
         return IsPointerType(last.Type)
             ? $"(({Cs(last.Type)})((System.Func<nint>)(() => {{ {body}return (nint)({Expr(last)}); }}))())"
-            : $"((System.Func<{(last.Type.Unqualified is CType.VoidType ? IrModule.UnitName : Cs(last.Type))}>)(() => {{ {body}return {Expr(last)}; }}))()";
+            : $"((System.Func<{(last.Type.Unqualified is CType.VoidType ? CSharpTarget.UnitType : Cs(last.Type))}>)(() => {{ {body}return {Expr(last)}; }}))()";
     }
 
     // ---- <stdatomic.h> generic functions ---------------------------------
@@ -5001,7 +5001,7 @@ internal sealed partial class CSharpBackend
     /// does not take (GH #483). The payload is a constant, so <paramref name="left"/> is still read once.</summary>
     private string CoalescedZero(string left, CType payload, CExpr right, CType type)
     {
-        var whole = type.Unqualified is CType.VoidType ? IrModule.UnitName : Cs(type.Unqualified);
+        var whole = type.Unqualified is CType.VoidType ? CSharpTarget.UnitType : Cs(type.Unqualified);
         if (IsNullPtr(right) && whole == Cs(new CType.Optional(payload.Unqualified))) { return left; }
         var own = _target.ZeroPayloadName(payload);
         var some = whole == own ? $"default({own})" : $"({whole})default({own})";

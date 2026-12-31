@@ -49,11 +49,13 @@ internal static class EmittedCSharp
     }
 
     /// <summary>Compile the program <paramref name="source"/>, against <paramref name="libraries"/> if it is linked against managed
-    /// ones, and load it into <paramref name="context"/>.</summary>
-    internal static Assembly LoadProgram(string source, AssemblyLoadContext context, IReadOnlyList<MetadataReference> libraries)
+    /// ones, and load it into <paramref name="context"/>. A test that is about the program and the runtime in one file asks for
+    /// it <paramref name="whole"/>.</summary>
+    internal static Assembly LoadProgram(
+        string source, AssemblyLoadContext context, IReadOnlyList<MetadataReference> libraries, bool whole = false)
     {
         var name = "DotCCEmitted_" + Guid.NewGuid().ToString("N");
-        if (!WholePrograms && Compiler.WithoutRuntime(source) is var (program, pieces))
+        if (!whole && !WholePrograms && Compiler.WithoutRuntime(source) is var (program, pieces))
         {
             var runtime = Runtimes[(int)pieces].Value;
             var image = Compile(Parse(program), name, OutputKind.ConsoleApplication, [.. libraries, runtime.Reference],
