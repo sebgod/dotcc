@@ -2462,20 +2462,21 @@ internal sealed partial class IrBuilder
             && _promoted.TryGetValue(canonical, out var pm)
             && pm.TryGetValue(field, out var p))
         {
-            var quals = MemberQuals(owner, arrow) | MemberType(owner, p.Hidden).Quals;   // `const struct { int a; };`
+            var quals = MemberQuals(base_, owner, arrow) | MemberType(owner, p.Hidden).Quals;   // `const struct { int a; };`
             var hidden = new Member(base_, p.Hidden, arrow) { Type = new CType.Named(p.Nested).WithQuals(quals), IsLValue = true };
             return BuildMemberAccess(hidden, field, arrow: false);
         }
-        return new Member(base_, field, arrow) { Type = MemberType(owner, field).WithQuals(MemberQuals(owner, arrow)), IsLValue = true };
+        return new Member(base_, field, arrow) { Type = MemberType(owner, field).WithQuals(MemberQuals(base_, owner, arrow)), IsLValue = true };
     }
 
     /// <summary>The qualifiers a member access inherits from its object (C11 6.5.2.3p3, p4): a member
     /// of a <c>const</c> or <c>volatile</c> struct or union is itself so qualified, through <c>.</c> or
-    /// through a pointer to one.</summary>
-    private static TypeQual MemberQuals(CType owner, bool arrow)
+    /// through a pointer to one. A value that is no object, as a function returns it, has nothing volatile about it
+    /// (6.3.2.1p2).</summary>
+    private static TypeQual MemberQuals(CExpr base_, CType owner, bool arrow)
     {
         var obj = arrow ? (owner.Unqualified as CType.Pointer)?.Pointee : owner;
-        return obj is null ? TypeQual.None : obj.Quals & (TypeQual.Const | TypeQual.Volatile);
+        return obj is null ? TypeQual.None : obj.Quals & (arrow || base_.IsLValue ? TypeQual.Const | TypeQual.Volatile : TypeQual.Const);
     }
 
 
@@ -2672,6 +2673,7 @@ internal sealed partial class IrBuilder
     /// 6.3.2.1p3), anything else its own unqualified type.</summary>
     private static CType Decayed(CType t) => t.Unqualified is CType.Array a ? new CType.Pointer(a.Element) : t.Unqualified;
 
+    /// <summary>An assignment. Its value has the type of the left operand without the qualifiers (C11 6.5.16p3).</summary>
     private CExpr Asn(BinOp? op, Item l, Item r)
     {
         var le = BuildExpr(l);
@@ -2682,11 +2684,11 @@ internal sealed partial class IrBuilder
         if (op is not { } o)
         {
             CheckConversion(re, le.Type, SrcPos.From(l), "assignment");
-            return new Assign(null, le, re) { Type = le.Type, IsLValue = false };
+            return new Assign(null, le, re) { Type = le.Type.Unqualified, IsLValue = false };
         }
         re = Module.Promoted(re);
         if (o is BinOp.Add or BinOp.Sub) { ReportUnknownRowStep(le, SrcPos.From(l)); }
-        return new Assign(op, le, re) { Type = le.Type, IsLValue = false, OpType = BinaryType(o, Module.PromotedBitField(le) ?? le.Type, re.Type) };
+        return new Assign(op, le, re) { Type = le.Type.Unqualified, IsLValue = false, OpType = BinaryType(o, Module.PromotedBitField(le) ?? le.Type, re.Type) };
     }
 
     /// <summary>Diagnose arithmetic on a pointer to an array of unknown extent (<c>int (*p)[]</c>, <c>&amp;vla</c>): the
@@ -2845,7 +2847,7 @@ internal sealed partial class IrBuilder
                 CType.Array a => a.Element,
                 _ => oe.Type,
             },
-            _ => oe.Type,
+            _ => oe.Type.Unqualified,   // ++ and --, whose value is no object
         };
         // `*fp` designates the function, which converts straight back to the pointer
         // (C11 6.5.3.2p4, 6.3.2.1p4): `iternext = *tp->tp_iternext;` stores `fp` itself.

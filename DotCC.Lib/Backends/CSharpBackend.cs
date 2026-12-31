@@ -1719,21 +1719,6 @@ internal sealed partial class CSharpBackend
         _module?.OffsetOfConst(owner, field)
             ?? throw new IrUnsupportedException($"the offset of '{field}' in '{owner}' is not modeled");
 
-    // ---- volatile / atomic access ----------------------------------------
-
-    /// <summary>Render a READ of an lvalue, fencing it when the lvalue's type is
-    /// qualified: atomic → seq-cst <c>Atomic.Load</c>, volatile →
-    /// <c>Volatile.Read</c>, neither → the bare text at its natural precedence.</summary>
-    private (string, int) QualifiedRead(CExpr lv, string bare, int barePrec) =>
-        lv.Type.IsAtomic ? ($"Atomic.Load(ref {bare})", PPrimary)
-        // A pointer/fn-ptr volatile lvalue can't be a Volatile.Read<T> type arg
-        // (CS0306): reinterpret its slot as `nint` through its address, cast back.
-        : lv.Type.IsVolatile && lv.Type.IsPointerLowered
-            ? ($"({Cs(lv.Type.Unqualified)}){VolatileRead($"*(nint*)&{bare}")}", PUnary)
-        : lv.Type.IsVolatile && !HasVolatileOverload(lv.Type) ? ($"Atomic.VolatileLoad(ref {bare})", PPrimary)
-        : lv.Type.IsVolatile ? (VolatileRead(bare), PPrimary)
-        : (bare, barePrec);
-
     /// <summary>Whether <paramref name="b"/> is unsigned <c>+</c>, <c>-</c> or <c>*</c> over constants whose
     /// exact result leaves the type's range: C wraps it (C11 6.2.5p9), where C# rejects the
     /// constant's overflow in its checked folding (CS0220).</summary>
@@ -1752,32 +1737,6 @@ internal sealed partial class CSharpBackend
     /// reads zig's comptime variables (by now at their last value) and top-level constants, which are no constants to
     /// C#.</summary>
     private (Int128 Value, bool Wrapped)? ConstantEvaluation(CExpr e) => IsConstExpr(e) ? _module?.ConstEval128Noting(e) : null;
-
-    /// <summary>The text of a member access's base. A <c>.</c> member of a volatile struct or union
-    /// is reached through the aggregate's own storage: the member itself is the volatile access (it
-    /// carries the qualifier, C11 6.5.2.3p3), and a whole-value Atomic.VolatileLoad would be a copy
-    /// a store cannot assign (CS1612; signalmodule.c's <c>wakeup.fd = fd</c>).</summary>
-    private string MemberBaseText(Member m)
-    {
-        if (m.Arrow || !m.Base.IsLValue || !m.Base.Type.IsVolatile || HasVolatileOverload(m.Base.Type))
-        {
-            return Sub(m.Base, PPostfix);
-        }
-        var storage = BareLValue(m.Base);
-        return Unparen(m.Base) is Unary { Op: UnOp.Deref } ? $"({storage})" : storage;
-    }
-
-    /// <summary>The C# types <c>System.Threading.Volatile</c> has a Read/Write overload for.</summary>
-    private static readonly HashSet<string> _volatileOverloads = new(StringComparer.Ordinal)
-    {
-        "bool", "byte", "sbyte", "short", "ushort", "int", "uint", "long", "ulong", "nint", "nuint", "float", "double",
-    };
-
-    /// <summary>Whether a volatile access of <paramref name="t"/> goes through
-    /// <c>System.Threading.Volatile</c>; a struct, union or enum (CPython's volatile
-    /// <c>_PyOnceFlag</c>-like aggregates) has no overload (CS0452) and uses the generic
-    /// <c>Atomic.VolatileLoad</c> / <c>VolatileStore</c> instead.</summary>
-    private bool HasVolatileOverload(CType t) => _volatileOverloads.Contains(Cs(t.Unqualified));
 
     // ---- compound assignment ---------------------------------------------
 
@@ -1858,14 +1817,14 @@ internal sealed partial class CSharpBackend
         return WrittenOut(new Assign(op, step.Operand, one) { Type = step.Operand.Type, Pos = step.Pos }, op);
     }
 
-    /// <summary>The value of a <c>++</c>/<c>--</c> written as an assignment (<see cref="StepsByAssignment"/>): the stored
-    /// pointer for a prefix one, and that stepped back for a postfix one. A statement takes the assignment alone
-    /// (<see cref="Effect"/>).</summary>
+    /// <summary>The value of a <c>++</c>/<c>--</c> written as an assignment (<see cref="StepsByAssignment"/>, or of a volatile
+    /// pointer): the stored pointer for a prefix one, and that stepped back for a postfix one. A statement takes the assignment
+    /// alone (<see cref="Effect"/>).</summary>
     private (string, int) SteppedValue(Unary step)
     {
         var (text, prec) = RenderNode(SteppingAssign(step));
         // The value of an assignment to an `nint` slot is the `nint`: cast back before it is stepped or read.
-        if (StoredAsNint(step.Operand)) { (text, prec) = ($"({Cs(step.Operand.Type.Unqualified)})({text})", PUnary); }
+        if (StoredAsNint(step.Operand) && !step.Operand.Type.IsVolatile) { (text, prec) = ($"({Cs(step.Operand.Type.Unqualified)})({text})", PUnary); }
         if (step.Op is UnOp.PreInc or UnOp.PreDec) { return (text, prec); }
         var back = step.Op == UnOp.PostInc ? "-" : "+";
         return ($"{(prec < PAdd ? $"({text})" : text)} {back} {Stride(step.Operand.Type)}", PAdd);
@@ -1954,9 +1913,6 @@ internal sealed partial class CSharpBackend
         BinOp.BitXor => "XorFetch",
         _ => null,
     };
-
-    /// <summary>The fenced read of a volatile lvalue text — C's volatile read.</summary>
-    private static string VolatileRead(string lv) => $"global::System.Threading.Volatile.Read(ref {lv})";
 
     /// <summary>True for an access to a value of size zero (GH #483, task #135): a field, element or pointee of a type
     /// with no storage, which a read gives the default of and a store discards. An array is not one, since it decays to
@@ -2108,12 +2064,13 @@ internal sealed partial class CSharpBackend
     /// guard scopes this to file-scope/function-static fields: locals are emitted as real
     /// pointers (no moveable-field/Unsafe constraints apply), so an address-taken local —
     /// which now also carries the neutral fact — must NOT be reinterpreted as <c>nint</c>.
+    /// Each access to a volatile one takes a <c>ref</c> of it, for the same two reasons.
     /// In an object, a pointer global with external linkage is always an <c>nint</c> slot:
     /// whether some unit takes its address (genobject.c's <c>&amp;PyExc_GeneratorExit</c>, a
     /// global exceptions.c defines) is a whole-program fact no one object knows, and every
     /// object must agree on the field's type.</summary>
     private bool NintStorage(Symbol s) => s is { IsGlobal: true, Kind: SymKind.Var } && s.Type.IsPointerLowered
-        && (s.AddressTaken || _module is { IsObject: true } && !s.IsTuLocal && !s.FromSystemHeader);
+        && (s.AddressTaken || s.Type.IsVolatile || _module is { IsObject: true } && !s.IsTuLocal && !s.FromSystemHeader);
 
     /// <summary>The text of a pointer value stored into an <c>nint</c> slot. A function designator
     /// renders as a method group, which converts only to a function-pointer type (CS8812), so it
@@ -2594,6 +2551,7 @@ internal sealed partial class CSharpBackend
     private string Effect(CExpr e) => PeelDiscard(e) switch
     {
         var store when CutByStore(store) is not null => RenderNode(store).Text,
+        var store when VolatileEffect(store) is { } write => write,
         Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } step when StepsByAssignment(step.Operand)
             => RenderNode(SteppingAssign(step)).Text,
         Call call => CallText(call),   // C# takes no cast there, and nothing needs one
@@ -3200,24 +3158,7 @@ internal sealed partial class CSharpBackend
             case Assign { CompoundOp: { } wop } a when a.Target.Type.IsVolatile || !IsCSharpCompound(a, wop):
                 return RenderNode(WrittenOut(a, wop));
             case Assign a when a.Target.Type.IsVolatile:
-                {
-                    // A volatile lvalue stores through Volatile.Write(ref lv, …).
-                    // (Returns void, so only valid in statement position.)
-                    var lv = BareLValue(a.Target);
-                    var stored = Coerced(a.Value, a.Target.Type);
-                    // A pointer/fn-ptr volatile target can't be a Volatile.Write<T>
-                    // type arg (CS0306): reinterpret the slot as `nint` (a global
-                    // stored-as-nint already IS a nint field; otherwise via address)
-                    // and cast the stored value to nint.
-                    if (a.Target.Type.IsPointerLowered)
-                    {
-                        var slot = StoredAsNint(a.Target) ? lv : $"*(nint*)&{lv}";
-                        return ($"global::System.Threading.Volatile.Write(ref {slot}, {NintValue(stored, a.Value)})", PPrimary);
-                    }
-                    return HasVolatileOverload(a.Target.Type)
-                        ? ($"global::System.Threading.Volatile.Write(ref {lv}, {stored})", PPrimary)
-                        : ($"Atomic.VolatileStore(ref {lv}, {stored})", PPrimary);
-                }
+                return VolatileStore(a, valueRead: true);
             case Assign a when StoredAsNint(a.Target):
                 {
                     // A pointer global stored as `nint`: write the raw field and cast
@@ -3299,13 +3240,7 @@ internal sealed partial class CSharpBackend
             };
             return ($"Atomic.{helper}(ref {lv}, ({cs})1)", PPrimary);
         }
-        // ++/-- of a volatile lvalue is `+= 1` / `-= 1` (6.5.3.1p2), whose store returns void:
-        // statement position only. Handled before the plain forms.
-        if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && u.Operand.Type.IsVolatile)
-        {
-            var one = new LitInt("1", 1) { Type = CType.Int };
-            return RenderNode(new Assign(u.Op is UnOp.PreInc or UnOp.PostInc ? BinOp.Add : BinOp.Sub, u.Operand, one) { Type = u.Operand.Type, Pos = u.Pos });
-        }
+        if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && u.Operand.Type.IsVolatile) { return VolatileStep(u); }
         if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && StepsByAssignment(u.Operand))
         {
             return SteppedValue(u);
@@ -4473,24 +4408,10 @@ internal sealed partial class CSharpBackend
         var leadingVoid = false;
         for (var i = 0; i < items.Count - 1; i++)
         {
-            if (items[i].Type.Unqualified is CType.VoidType || RendersVoid(items[i])) { leadingVoid = true; break; }
+            if (items[i].Type.Unqualified is CType.VoidType) { leadingVoid = true; break; }
         }
         return !leadingVoid && items.Count <= 7 ? CommaTuple(items) : CommaDelegate(items);
     }
-
-    /// <summary>True when an expression with a value in C renders as a void C# call: a store to,
-    /// or <c>++</c>/<c>--</c> of, a volatile (not atomic) lvalue, which goes through
-    /// <c>Volatile.Write</c>. A tuple cannot hold it (CS8210), so a comma operand of that shape
-    /// renders as a statement of the delegate form (bufferedio's ENTER_BUFFERED:
-    /// <c>(self-&gt;owner = PyThread_get_thread_ident(), 1)</c>).</summary>
-    private static bool RendersVoid(CExpr e) => e switch
-    {
-        Assign a => a.Target.Type.IsVolatile && !a.Target.Type.IsAtomic,
-        Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } u =>
-            u.Operand.Type.IsVolatile && !u.Operand.Type.IsAtomic,
-        Paren p => RendersVoid(p.Inner),
-        _ => false,
-    };
 
     /// <summary>True when an expression has no side effects — so a non-final comma
     /// operand can be dropped without changing observable behavior. Conservative:
