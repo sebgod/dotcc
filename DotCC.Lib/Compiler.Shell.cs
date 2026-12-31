@@ -709,8 +709,9 @@ public static partial class Compiler
             {{exportsBlock}}}
 
             {{importsClass}}
-            // ---- Type declarations (top-level — same as exe mode). ----
-            {{structDecls}}
+            // ---- Type declarations (top-level, as in exe mode). Public, since the
+            //      signatures of the public DotCcExports name them. ----
+            {{PublicTypes(structDecls)}}
 
             // C file-scope variables, collected as static fields (same as
             // exe mode).

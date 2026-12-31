@@ -119,6 +119,47 @@ public sealed class LibraryModeTests
         }
     }
 
+    /// <summary>The exports are public methods, so every type of the program that a signature names is public too (GH #658):
+    /// a struct by address and by value, an enum, a union, one that is only declared. Called as a C program does, through the
+    /// native entry points.</summary>
+    [Fact]
+    public unsafe void An_exported_function_may_have_any_type_of_the_program_in_its_signature()
+    {
+        var tempC = Path.GetTempFileName() + ".c";
+        File.WriteAllText(tempC, """
+            struct pair { int a, b; };
+            struct pairs { struct pair p[2]; struct pair *last; };
+            struct opaque;
+            union word { int i; float f; };
+            enum color { RED, GREEN };
+            int sum(const struct pair *p) { return p->a + p->b; }
+            struct pair swapped(struct pair p) { return (struct pair){ p.b, p.a }; }
+            struct pair *second(struct pairs *ps) { ps->last = &ps->p[1]; return ps->last; }
+            enum color other(enum color c) { return c == RED ? GREEN : RED; }
+            int bits(union word w) { return w.i; }
+            int known(struct opaque *o) { return o != 0; }
+            int apply(int (*f)(const struct pair *), const struct pair *p) { return f(p); }
+            """);
+        try
+        {
+            var exports = CompileLibrary(Compiler.EmitCSharp([tempC], emit: EmitMode.SharedLib)).GetType("DotCcExports", throwOnError: true).ShouldNotBeNull();
+            nint Entry(string name) => exports.GetMethod(name, BindingFlags.Static | BindingFlags.Public).ShouldNotBeNull().MethodHandle.GetFunctionPointer();
+
+            // Two ints fill a register as one long does.
+            var pairs = stackalloc int[6] { 1, 2, 3, 4, 0, 0 };
+            ((delegate* unmanaged<int*, int>)Entry("sum"))(pairs).ShouldBe(3);
+            ((delegate* unmanaged<long, long>)Entry("swapped"))(5 | 6L << 32).ShouldBe(6 | 5L << 32);
+            (((delegate* unmanaged<int*, int*>)Entry("second"))(pairs) == pairs + 2).ShouldBeTrue();
+            ((delegate* unmanaged<int, int>)Entry("other"))(0).ShouldBe(1);
+            ((delegate* unmanaged<int, int>)Entry("bits"))(42).ShouldBe(42);
+            ((delegate* unmanaged<nint, int>)Entry("known"))(8).ShouldBe(1);
+        }
+        finally
+        {
+            File.Delete(tempC);
+        }
+    }
+
     [Fact]
     public void Lib_mode_does_not_require_main()
     {
