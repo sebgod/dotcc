@@ -318,7 +318,7 @@ internal sealed partial class IrBuilder
             // array, fn-ptr, fn-ptr table), dispatched on the storage class. A table that a header
             // defines (chibi sexp.h's `static const unsigned char sexp_uvector_sizes[] = {…};`)
             // comes with every unit that includes it.
-            case C.GlobalDeclList g when StorageClassOf(g.Arg0) is SpecKw.Static && !DeclaresFunction(g.Arg1):
+            case C.GlobalDeclList g when DeclaresInternal(g.Arg0) && !DeclaresFunction(g.Arg1):
             {
                 var print = Fingerprints.Of(fn);
                 if (ReuseHeaderDefinition(print)) { break; }
@@ -362,9 +362,8 @@ internal sealed partial class IrBuilder
         {
             case SpecKw.Typedef: BuildTypedefs(typeItem, listItem); break;
             case SpecKw.Extern: BuildGlobalDecls(typeItem, listItem, Storage.Extern, internalLinkage: false, print); break;
-            case SpecKw.Static: BuildGlobalDecls(typeItem, listItem, Storage.Static, internalLinkage: true, print); break;
             case SpecKw.Auto: BuildGlobalDecls(typeItem, listItem, Storage.Auto, internalLinkage: false, print); break;
-            default: BuildGlobalDecls(typeItem, listItem, Storage.Static, internalLinkage: false, print); break;
+            default: BuildGlobalDecls(typeItem, listItem, Storage.Static, internalLinkage: DeclaresInternal(typeItem), print); break;
         }
     }
 
@@ -1290,23 +1289,16 @@ internal sealed partial class IrBuilder
         }
     }
 
-    /// <summary>The storage class a declaration's Type carries, or null for none (the
-    /// first, when there are several, which <see cref="CheckDeclSpecs(Item)"/> rejects).</summary>
-    private static SpecKw? StorageClassOf(Item typeItem)
-    {
-        foreach (var s in DeclSpecsOf(typeItem))
-        {
-            if (IsStorageClass(s.Kw)) { return s.Kw; }
-        }
-        return null;
-    }
-
     /// <summary>Whether a declaration's Type carries the <c>register</c> storage class.</summary>
     private static bool DeclaresRegister(Item typeItem) => DeclSpecsOf(typeItem).Exists(s => s.Kw == SpecKw.Register);
 
     /// <summary>Whether a declaration's Type carries the <c>static</c> storage class
     /// (internal linkage for a function).</summary>
     private static bool DeclaresStatic(Item typeItem) => DeclSpecsOf(typeItem).Exists(s => s.Kw == SpecKw.Static);
+
+    /// <summary>Whether the objects of a declaration at file scope have internal linkage: with <c>static</c>, and in C23 with
+    /// <c>constexpr</c> (6.2.2p3).</summary>
+    private static bool DeclaresInternal(Item typeItem) => DeclSpecsOf(typeItem).Exists(s => s.Kw is SpecKw.Static or SpecKw.Constexpr);
 
     /// <summary>The first storage-class or function specifier of a Type in source
     /// order, if any.</summary>
