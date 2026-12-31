@@ -56,6 +56,18 @@ public sealed class LinkageTests
         program.ShouldContain("return ++n__2;");
     }
 
+    /// <summary>So is a <c>constexpr</c> one in C23 (6.2.2p3). A header's is there once.</summary>
+    [Fact]
+    public void A_constexpr_object_is_its_unit_s()
+    {
+        const string header = "constexpr int m = 3; ";
+        var program = With([header + "constexpr int n = 1; int f(void) { return n + m; }", header + "constexpr int n = 2; int g(void) { return n + m; }", Main],
+            paths => Compiler.EmitCSharp(paths, emit: EmitMode.Translation, dialect: CDialect.Parse("c23")));
+        program.ShouldContain("public static int n = 1;");
+        program.ShouldContain("public static int n__2 = 2;");
+        Count(program, @"static int m(__2)? = 3;").ShouldBe(1);
+    }
+
     /// <summary>A static keeps out of the way of every other thing that has a field's or a method's name.</summary>
     [Theory]
     [InlineData("static int x(void) { return 1; } int f(void) { return x(); }", "static int x = 2; int g(void) { return x; }", "return x();", "return x__2;")]
