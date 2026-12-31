@@ -119,8 +119,9 @@ internal sealed partial class CSharpBackend
         // A function the program only declares (`int add(int, int);`, no body anywhere in it) may be bound at link time to
         // a native import, a `delegate* unmanaged` field of DotCcImports (`-l`), whose call needs an unsafe context.
         Call { CalleeSym: { } ps } when _module?.ProtoOnlyReferenced.ContainsKey(ps.Name) == true => false,
+        // A variable that holds a pointer to a function has the type of the function, and its call needs an unsafe context.
         Call c => c.Args.All(IsSafeExpr) && (c.ParamTypes is null || c.ParamTypes.All(IsSafeType))
-                  && (c.CalleeSym is null || c.CalleeSym.Type is CType.Func { Variadic: false } cf
+                  && (c.CalleeSym is null || c.CalleeSym is { Kind: SymKind.Func, Type: CType.Func { Variadic: false } cf }
                       && cf.Params.All(IsSafeType) && IsSafeType(cf.Return)),
         _ => false,
     };

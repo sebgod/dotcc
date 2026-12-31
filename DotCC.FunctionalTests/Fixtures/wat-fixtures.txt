@@ -126,6 +126,7 @@ fnptr-compare
 fnptr-deref-call
 fnptr-field-comma
 fnptr-local
+fnptr-only-call
 fnptr-param
 fnptr-raw-declarators
 fnptr-sort
