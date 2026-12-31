@@ -29,12 +29,16 @@ public sealed class SharedLibOracleTests
 
     // The library under test: two plain exports, one double-typed export, an
     // internal (`static`) helper that must NOT be exported but IS callable from
-    // an exported function. Mirrors examples/smoke-lib/math.c.
+    // an exported function (as in examples/smoke-lib/math.c), and two that take a
+    // struct, by address and by value (GH #658).
     private const string LibSource = """
         int add(int a, int b) { return a + b; }
         double scale(double v, double k) { return v * k; }
         static int helper(int x) { return x * 2; }
         int double_it(int x) { return helper(x); }
+        struct pair { int a, b; };
+        int difference(const struct pair *p) { return p->a - p->b; }
+        struct pair swapped(struct pair p) { return (struct pair){ p.b, p.a }; }
         """;
 
     // A real C program that links the published native library and calls the
@@ -44,10 +48,15 @@ public sealed class SharedLibOracleTests
         extern int add(int, int);
         extern double scale(double, double);
         extern int double_it(int);
+        struct pair { int a, b; };
+        extern int difference(const struct pair *);
+        extern struct pair swapped(struct pair);
         int main(void) {
+            struct pair p = { 9, 4 }, q = swapped(p);
             printf("add(2,3)=%d\n", add(2, 3));
             printf("double_it(21)=%d\n", double_it(21));
             printf("scale(2.5,4)=%g\n", scale(2.5, 4.0));
+            printf("difference=%d %d\n", difference(&p), difference(&q));
             return 0;
         }
         """;
@@ -77,7 +86,10 @@ public sealed class SharedLibOracleTests
             int    (*add)(int, int)         = (int    (*)(int, int))      dlsym(h, "add");
             int    (*double_it)(int)        = (int    (*)(int))           dlsym(h, "double_it");
             double (*scale)(double, double) = (double (*)(double, double))dlsym(h, "scale");
-            if (add == NULL || double_it == NULL || scale == NULL) {
+            struct pair { int a, b; } p = { 9, 4 };
+            int (*difference)(const struct pair *) = (int (*)(const struct pair *))dlsym(h, "difference");
+            struct pair (*swapped)(struct pair) = (struct pair (*)(struct pair))dlsym(h, "swapped");
+            if (add == NULL || double_it == NULL || scale == NULL || difference == NULL || swapped == NULL) {
                 printf("dlsym failed: %s\n", dlerror());
                 return 1;
             }
@@ -85,12 +97,14 @@ public sealed class SharedLibOracleTests
             printf("add(2,3)=%d\n", add(2, 3));
             printf("double_it(21)=%d\n", double_it(21));
             printf("scale(2.5,4)=%g\n", scale(2.5, 4.0));
+            struct pair q = swapped(p);
+            printf("difference=%d %d\n", difference(&p), difference(&q));
             fflush(stdout);
             return 0;
         }
         """;
 
-    private const string ExpectedOutput = "add(2,3)=5\ndouble_it(21)=42\nscale(2.5,4)=10";
+    private const string ExpectedOutput = "add(2,3)=5\ndouble_it(21)=42\nscale(2.5,4)=10\ndifference=5 -5";
 
     [Fact]
     public void native_shared_lib_is_callable_from_a_real_c_program()
