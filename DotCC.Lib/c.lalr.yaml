@@ -34,6 +34,7 @@
 #
 # Precedence ladder (lowest → highest):
 #   E       : assignment (right-associative)
+#   Conditional : ? :                           (right-associative)
 #   LOr     : ||
 #   LAnd    : &&
 #   Equ     : == !=
@@ -513,6 +514,7 @@ symbols:
   - '__attribute__' # 213 keyword (GNU): attribute specifier
   - GnuAttr        # 214 non-terminal: one `__attribute__((AttrList?))` specifier
   - GnuAttrs       # 215 non-terminal: a run of GnuAttr, wherever gcc takes one
+  - Conditional    # 216 non-terminal: C11 6.5.15's conditional-expression
 
 productions:
   # Start production. Single-non-terminal — trimmed at parse time so the root
@@ -1132,28 +1134,32 @@ productions:
       - { lhs: Expr, rhs: [Expr, ',', E], action: commaOp }
       - { lhs: Expr, rhs: [E] }
 
-  # Assignment (incl. compound) is right-associative — all E rules share the
-  # rightmost group so on lookahead `=`/`+=`/... at state `[..LOr]` the
-  # parser shifts. Compound assigns lower to `(lhs OP= rhs)` literally —
-  # C# has the same operators with identical semantics.
+  # Assignment (incl. compound) is right-associative. C's left operand is a
+  # unary-expression (C11 6.5.16p1). Any Conditional parses here, and the binder
+  # refuses what is no lvalue: `a ? b : c = d` is `(a ? b : c) = d`.
+  # A compound assignment lowers to `(lhs OP= rhs)` literally: C# has the same
+  # operators with identical semantics.
   - derivation: rightmost
     rules:
-      - { lhs: E, rhs: [LOr, '=',  E], action: assign }
-      - { lhs: E, rhs: [LOr, '+=', E], action: addAssign }
-      - { lhs: E, rhs: [LOr, '-=', E], action: subAssign }
-      - { lhs: E, rhs: [LOr, '*=', E], action: mulAssign }
-      - { lhs: E, rhs: [LOr, '/=', E], action: divAssign }
-      - { lhs: E, rhs: [LOr, '%=', E], action: modAssign }
-      - { lhs: E, rhs: [LOr, '&=',  E], action: andAssign }
-      - { lhs: E, rhs: [LOr, '|=',  E], action: orAssign  }
-      - { lhs: E, rhs: [LOr, '^=',  E], action: xorAssign }
-      - { lhs: E, rhs: [LOr, '<<=', E], action: shlAssign }
-      - { lhs: E, rhs: [LOr, '>>=', E], action: shrAssign }
-      # Ternary `c ? a : b` — between LOr and assignment in real C precedence.
-      # Both branches are `E` so nested ternaries chain right-associative,
-      # matching C. Cond.B wraps the C-truthy condition at emit time.
-      - { lhs: E, rhs: [LOr, '?', E, ':', E], action: ternary }
-      - { lhs: E, rhs: [LOr] }
+      - { lhs: E, rhs: [Conditional, '=',  E], action: assign }
+      - { lhs: E, rhs: [Conditional, '+=', E], action: addAssign }
+      - { lhs: E, rhs: [Conditional, '-=', E], action: subAssign }
+      - { lhs: E, rhs: [Conditional, '*=', E], action: mulAssign }
+      - { lhs: E, rhs: [Conditional, '/=', E], action: divAssign }
+      - { lhs: E, rhs: [Conditional, '%=', E], action: modAssign }
+      - { lhs: E, rhs: [Conditional, '&=',  E], action: andAssign }
+      - { lhs: E, rhs: [Conditional, '|=',  E], action: orAssign  }
+      - { lhs: E, rhs: [Conditional, '^=',  E], action: xorAssign }
+      - { lhs: E, rhs: [Conditional, '<<=', E], action: shlAssign }
+      - { lhs: E, rhs: [Conditional, '>>=', E], action: shrAssign }
+      - { lhs: E, rhs: [Conditional] }
+
+  # The conditional operator (C11 6.5.15p1), right-associative. Between the `?` and
+  # the `:` stands a whole expression, commas and all; after the `:` no assignment.
+  - derivation: rightmost
+    rules:
+      - { lhs: Conditional, rhs: [LOr, '?', Expr, ':', Conditional], action: ternary }
+      - { lhs: Conditional, rhs: [LOr] }
 
   - derivation: leftmost
     rules:

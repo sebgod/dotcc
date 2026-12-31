@@ -3,7 +3,8 @@
  * the value form `(a, b, c)` to a tuple `(a, b, c).Item3` (C# evaluates tuple
  * elements left-to-right), and the statement form `a, b;` to sequential
  * statements. Call-argument commas (e.g. printf's) stay separators — only the
- * full-expression positions `( … )` and `… ;` use the operator. gcc is oracle. */
+ * full-expression positions `( … )`, `… ;` and `? … :` use the operator. gcc is
+ * oracle. */
 #include <stdio.h>
 
 int main(void) {
@@ -21,6 +22,12 @@ int main(void) {
 
     for (i = 0, j = 9; i < j; i++, j--) { }   /* for-clause commas (separate) */
     printf("i=%d j=%d\n", i, j);
+
+    x = i > 4 ? a++, b++, a + b : 0;   /* between `?` and `:` stands a whole expression */
+    printf("x=%d a=%d b=%d\n", x, a, b);
+    i > 4 ? j = 1, c++ : c--;
+    x = i < 5 ? 1 : i > 4 ? a++, 2 : 3;
+    printf("x=%d a=%d c=%d j=%d\n", x, a, c, j);
 
     return 0;
 }
