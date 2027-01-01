@@ -3689,9 +3689,9 @@ internal sealed partial class CSharpBackend
             return Render(new CommaOp([.. items.SkipLast(1), c with { Operand = last }]) { Type = c.Type, Pos = c.Pos });
         }
         if (des is Unary { Op: UnOp.AddrOf, Operand: VarRef { Sym.Kind: SymKind.Func } } da) { des = da.Operand; }
-        if (des is VarRef { Sym.Kind: SymKind.Func } fv && Cs(c.Target) != Cs(fv.Type))
+        if (des is VarRef { Sym.Kind: SymKind.Func } fv && Cs(DefinedOtherwise(fv) ?? fv.Type) is var group && Cs(c.Target) != group)
         {
-            return ($"({Cs(c.Target)})({Cs(DefinedSignature(fv.Sym) ?? fv.Type)})&{fv.Sym.TargetName}", PUnary);
+            return ($"({Cs(c.Target)})({group})&{fv.Sym.TargetName}", PUnary);
         }
         if (c.Target.Unqualified is CType.Enum toEnum && CarriesCBool(c.Operand))
         {

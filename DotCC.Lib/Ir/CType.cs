@@ -228,9 +228,15 @@ public abstract partial record CType
         /// function. Like <see cref="IsNativeCallConv"/> it is excluded from equality.</summary>
         public bool IsFunctionType { get; init; }
 
+        /// <summary>True when the declaration does not say what the function takes: <c>int f();</c> before C23 (C11
+        /// 6.7.6.3p14). A call passes its arguments as promoted then, however many (6.5.2.2p6). Excluded from equality
+        /// too: what such a type goes with is for <see cref="CType.IsCompatibleWith"/> to say.</summary>
+        public bool NoPrototype { get; init; }
+
         /// <summary>Two function types are the same when their return types, their parameters' types and
         /// <see cref="Variadic"/> are (and the base <see cref="CType.Quals"/>), whichever declaration each comes from.
-        /// <see cref="IsNativeCallConv"/> is a .NET ABI annotation, no part of the C type.</summary>
+        /// <see cref="IsNativeCallConv"/> is a .NET ABI annotation, no part of the C type, and a type without a prototype
+        /// equals one that takes nothing.</summary>
         public bool Equals(Func? other) =>
             other is not null
             && Quals == other.Quals

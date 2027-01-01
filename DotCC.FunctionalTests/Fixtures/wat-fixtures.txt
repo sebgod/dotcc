@@ -163,6 +163,7 @@ goto-setjmp-switch
 goto-switch-handler
 hello
 hex-float-literals
+implicit-function
 inline-functions
 inline-typedef-return
 int-types
@@ -208,6 +209,7 @@ narrowing-constant-expr-store
 narrowing-store
 nested-empty-initializer
 nested-init
+no-prototype
 noreturn-specifier
 null-constant-fnptr-compare
 null-pointer-constant

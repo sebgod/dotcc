@@ -1690,9 +1690,12 @@ internal sealed partial class WatBackend
     }
 
     /// <summary>The function type a call calls (through a pointer, its pointee), when the IR
-    /// knows it: a direct call to a declared function, or any call through a pointer.</summary>
+    /// knows it: a direct call to a declared function, or any call through a pointer. One without
+    /// a prototype, or not declared at all, takes what the call says.</summary>
     private static CType.Func? CalleeFunc(CExpr e) => e switch
     {
+        Call { ParamTypes: { } taken } c when c.CalleeSym is null || c.CalleeSym.Type.Unqualified is CType.Func { NoPrototype: true } =>
+            new CType.Func(c.Type, taken, Variadic: false),
         Call { CalleeSym.Type: var t } => t.Unqualified switch
         {
             CType.Func f => f,

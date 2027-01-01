@@ -77,7 +77,7 @@ internal sealed partial class IrBuilder
     }
 
     /// <summary>The type of a function with the signature <paramref name="sig"/>.</summary>
-    private static CType.Func SignatureType(FnSig sig) => new(sig.Return, sig.Params.Select(p => p.Type).ToList(), sig.Variadic);
+    private static CType.Func SignatureType(FnSig sig) => new(sig.Return, sig.Params.Select(p => p.Type).ToList(), sig.Variadic) { NoPrototype = sig.NoPrototype };
 
     /// <summary>The symbol of a function this unit defines here, or null where there is nothing to bind: the program has the
     /// function already, or an earlier unit has one with internal linkage that is the same (<see cref="ReuseHeaderDefinition"/>).

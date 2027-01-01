@@ -151,13 +151,14 @@ internal sealed partial class IrBuilder
 
     /// <summary>The function type a parameter list gives over return type
     /// <paramref name="ret"/>, with the parameters as declared (names included) and the list's scope. A
-    /// null list (<c>()</c>) and <c>(void)</c> both declare no parameters.</summary>
+    /// null list (<c>()</c>) and <c>(void)</c> both declare no parameters, but before C23 the first says
+    /// nothing about what the function takes (C11 6.7.6.3p14).</summary>
     private CType.Func FunctionOver(CType ret, Item? paramList, out List<ParamInfo> ps, out bool variadic, out SymbolTable.Scope? scope)
     {
         ps = BuildParams(paramList, out variadic, out scope);
         var types = new List<CType>(ps.Count);
         foreach (var p in ps) { types.Add(p.Type); }
-        return new CType.Func(ret, types, variadic) { IsFunctionType = true };
+        return new CType.Func(ret, types, variadic) { IsFunctionType = true, NoPrototype = paramList is null && Dialect.Version < 2023 };
     }
 
     /// <summary>The array type a run of bounds gives over element type
@@ -401,7 +402,7 @@ internal sealed partial class IrBuilder
     {
         var ps = new List<ParamInfo>(fn.Params.Count);
         for (var i = 0; i < fn.Params.Count; i++) { ps.Add(new ParamInfo(fn.Params[i], "_p" + i)); }
-        var sig = new FnSig(fn.Return, d.Name, ps, fn.Variadic, internalLinkage);
+        var sig = new FnSig(fn.Return, d.Name, ps, fn.Variadic, internalLinkage, NoPrototype: fn.NoPrototype);
         // The declarator's position is its name token; the whole declaration lives in
         // one file, so the system-header band check is reliable.
         var sym = DeclareFunc(sig, fromSystemHeader: d.At.Position.Line >= SrcPos.SyntheticLineBase);
