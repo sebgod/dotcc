@@ -607,8 +607,9 @@ public sealed record ZigErrorThrow(CExpr Code) : CStmt;
 
 /// <summary>A C <c>switch (Subject) { … }</c>, lowered to a C# switch. The body is
 /// pre-grouped into <see cref="Sections"/> (the grammar parses <c>case E:</c> /
-/// <c>default:</c> as statement-level labels — possibly Duff's-device-nested — so
-/// the builder flattens and groups them). C lets a section fall into the next; C#
+/// <c>default:</c> as statement-level labels, so the builder flattens and groups them;
+/// a switch with a label inside another statement is a computed jump instead, whose
+/// sections are one <c>goto</c> each). C lets a section fall into the next; C#
 /// forbids implicit fall-through (CS0163) and a final case falling out (CS8070),
 /// so codegen inserts the explicit jump C performs (<c>goto case</c> /
 /// <c>goto default</c> / a trailing <c>break</c>) on any section that doesn't
@@ -618,16 +619,6 @@ public sealed record Switch(CExpr Subject, IReadOnlyList<SwitchSection> Sections
 /// <summary>One case section: its (stacked) labels and the statements that follow
 /// up to the next label.</summary>
 public sealed record SwitchSection(IReadOnlyList<SwitchLabel> Labels, IReadOnlyList<CStmt> Body);
-
-/// <summary>A <c>case E:</c> / <c>default:</c> label that appears NESTED inside
-/// another statement of a switch body rather than at the switch's top level —
-/// Duff's device (<c>case 7:</c> interleaved into a <c>do…while</c>). The grammar
-/// accepts a case/default label anywhere; <see cref="Switch"/> only models the
-/// top-level sections, so a nested one becomes this free-standing labeled
-/// statement. Codegen prints it verbatim as <c>case E:</c> / <c>default:</c>
-/// followed by <see cref="Body"/> — structurally faithful (C# rejects a case
-/// label inside a nested block, which is the known Duff's limitation).</summary>
-public sealed record CaseLabelStmt(CExpr? CaseExpr, CStmt Body) : CStmt;
 
 /// <summary>A C23 <c>[[fallthrough]];</c> marker (opt-in <c>-Wimplicit-fallthrough</c>).
 /// dotcc's switch lowering already synthesizes C's implicit fall-through jump, so the
@@ -660,11 +651,55 @@ internal static class StmtTree
         DoWhile dw => [dw.Body],
         For fr => [fr.Body],
         Labeled l => [l.Body],
-        CaseLabelStmt cl => [cl.Body],
         Switch sw => sw.Sections.SelectMany(section => section.Body),
         SetjmpRegion r => [r.Body],
         DeferGuard dg => [dg.Body, dg.Cleanup],
         _ => [],
+    };
+
+    /// <summary>Turn the <c>break</c>s and <c>continue</c>s that are <paramref name="s"/>'s own into gotos: the body of a loop
+    /// or a <c>switch</c> that is being lowered, or a part that leaves one. A null <paramref name="continueLabel"/> keeps
+    /// <c>continue</c> (for what leaves a switch but not its loop). A nested loop keeps both, a nested switch keeps its
+    /// <c>break</c>.</summary>
+    internal static CStmt RetargetJumps(this CStmt s, string breakLabel, string? continueLabel)
+    {
+        CStmt Walk(CStmt st, bool inSwitch) => st switch
+        {
+            Break when !inSwitch => new Goto(breakLabel) { Pos = st.Pos },
+            Continue when continueLabel is not null => new Goto(continueLabel) { Pos = st.Pos },
+            Block b => b with { Stmts = b.Stmts.Select(x => Walk(x, inSwitch)).ToList() },
+            Seq q => q with { Stmts = q.Stmts.Select(x => Walk(x, inSwitch)).ToList() },
+            Labeled l => l with { Body = Walk(l.Body, inSwitch) },
+            If f => f with { Then = Walk(f.Then, inSwitch), Else = f.Else is { } e ? Walk(e, inSwitch) : null },
+            SetjmpRegion r => r with { Body = (Block)Walk(r.Body, inSwitch) },
+            Switch sw => sw with
+            {
+                Sections = sw.Sections
+                    .Select(sec => sec with { Body = sec.Body.Select(x => Walk(x, inSwitch: true)).ToList() })
+                    .ToList(),
+            },
+            // A nested loop owns its break and continue.
+            _ => st,
+        };
+        return Walk(s, inSwitch: false);
+    }
+
+    /// <summary><paramref name="s"/> with an empty statement in place of each <see cref="FallthroughMarker"/>.</summary>
+    internal static CStmt WithoutFallthroughMarkers(this CStmt s) => s switch
+    {
+        FallthroughMarker => new Block([]) { Pos = s.Pos },
+        Block b => b with { Stmts = b.Stmts.Select(WithoutFallthroughMarkers).ToList() },
+        Seq q => q with { Stmts = q.Stmts.Select(WithoutFallthroughMarkers).ToList() },
+        Labeled l => l with { Body = l.Body.WithoutFallthroughMarkers() },
+        If f => f with { Then = f.Then.WithoutFallthroughMarkers(), Else = f.Else?.WithoutFallthroughMarkers() },
+        While w => w with { Body = w.Body.WithoutFallthroughMarkers() },
+        DoWhile dw => dw with { Body = dw.Body.WithoutFallthroughMarkers() },
+        For fr => fr with { Body = fr.Body.WithoutFallthroughMarkers() },
+        Switch sw => sw with
+        {
+            Sections = sw.Sections.Select(sec => sec with { Body = sec.Body.Select(WithoutFallthroughMarkers).ToList() }).ToList(),
+        },
+        _ => s,
     };
 
     /// <summary>Visit every expression in <paramref name="s"/>, nested ones included: the wat
@@ -701,7 +736,6 @@ internal static class StmtTree
                 case Return r: E(r.Value); break;
                 case Switch sw: E(sw.Subject); foreach (var sec in sw.Sections) { foreach (var x in sec.Body) { S(x); } } break;
                 case Labeled lab: S(lab.Body); break;
-                case CaseLabelStmt cl: S(cl.Body); break;
                 case SetjmpPoint sp: E(sp.Env); break;
                 case SetjmpRegion sr: S(sr.Body); break;
                 case Break or Continue or Goto or FallthroughMarker: break;

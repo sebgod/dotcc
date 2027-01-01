@@ -293,21 +293,10 @@ public sealed partial class CompilerTests
     }
 
     [Fact]
-    public void Duffs_device_parses_and_emits_structure()
+    public void Duffs_device_compiles_to_a_computed_jump()
     {
-        // The legendary loop-unrolling trick. Case labels are interleaved
-        // into a do-while body inside a switch — `case 7: case 6: …` mixed
-        // with code that pre-C99 compilers happily accept. dotcc's grammar
-        // handles it (case/default are statement-level labels that can
-        // appear anywhere in a switch body).
-        //
-        // Important: the emit is structurally faithful but C# REJECTS it
-        // — both because C# requires case labels at the top of the switch
-        // (not inside nested blocks) AND because C# forbids implicit case
-        // fall-through (CS0163). Translating Duff's device to runnable C#
-        // requires a flat-switch-with-goto-case transformation, which is
-        // a known limitation. This test pins down the grammar/emit half:
-        // dotcc parses and emits without throwing.
+        // The legendary loop-unrolling trick: case labels inside a do-while body. C# has no
+        // switch that enters a loop, so the switch only chooses where to go (GH #470).
         var src = WriteTemp("""
             void duff_copy(int* dst, int* src, int count) {
                 int n = (count + 7) / 8;
@@ -328,14 +317,10 @@ public sealed partial class CompilerTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            // Structural assertions — confirms the case-labels-inside-do-while
-            // shape made it through parse + emit intact.
             emitted.ShouldContain("switch (count % 8)");
-            emitted.ShouldContain("case 0:");
-            emitted.ShouldContain("case 7:");
-            emitted.ShouldContain("case 1:");
-            emitted.ShouldContain("do");
-            emitted.ShouldContain("while (--n > 0);");
+            emitted.ShouldContain("goto __switch1_case7;");
+            emitted.ShouldContain("__switch1_case7:");
+            emitted.ShouldContain("default:");
         }
         finally { File.Delete(src); }
     }

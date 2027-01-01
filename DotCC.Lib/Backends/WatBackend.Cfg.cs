@@ -82,7 +82,6 @@ internal sealed partial class WatBackend
         DoWhile dw => StmtHasLabel(dw.Body),
         For f => (f.Init is { } init && StmtHasLabel(init)) || StmtHasLabel(f.Body),
         Switch sw => sw.Sections.Any(sec => sec.Body.Any(StmtHasLabel)),
-        CaseLabelStmt cl => StmtHasLabel(cl.Body),
         SetjmpRegion r => StmtHasLabel(r.Body),
         _ => false,
     };
@@ -268,9 +267,6 @@ internal sealed partial class WatBackend
                 _cfgCur = after;
                 break;
             }
-
-            case CaseLabelStmt:
-                throw new IrUnsupportedException("a case/default label nested inside another statement (Duff's device) is not supported on the wat target");
 
             case SetjmpRegion r:
             {

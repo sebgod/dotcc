@@ -303,6 +303,7 @@ switch-declarations
 switch-fallthrough
 switch-goto-fallthrough
 switch-label-types
+switch-nested-labels
 switch-truth-value
 tag-declarations
 tag-scopes

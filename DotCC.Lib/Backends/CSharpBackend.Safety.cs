@@ -90,7 +90,6 @@ internal sealed partial class CSharpBackend
         Break or Continue or Goto or FallthroughMarker => true,
         Labeled l => IsSafeStmt(l.Body),
         Switch sw => IsSafeExpr(sw.Subject) && sw.Sections.All(sec => sec.Body.All(IsSafeStmt)),
-        CaseLabelStmt cl => (cl.CaseExpr is null || IsSafeExpr(cl.CaseExpr)) && IsSafeStmt(cl.Body),
         _ => false,
     };
 

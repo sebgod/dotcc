@@ -174,7 +174,6 @@ internal sealed partial class ZigLowering
             DoWhile d => SparesAll(d.Cond) && Spares(d.Body),
             For f => Spares(f.Init) && SparesAll(f.Cond, f.Post) && Spares(f.Body),
             Switch sw => SparesAll(sw.Subject) && sw.Sections.All(section => section.Body.All(Spares)),
-            CaseLabelStmt c => Spares(c.Body),
             DeferGuard g => Spares(g.Body) && Spares(g.Cleanup),
             ZigErrorThrow t => SparesAll(t.Code),
             _ => false,

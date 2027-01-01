@@ -98,7 +98,6 @@ internal static class GotoScopeNormalizer
         While w => w with { Body = BraceArm(w.Body) },
         DoWhile dw => dw with { Body = BraceArm(dw.Body) },
         For fo => fo with { Body = BraceArm(fo.Body) },
-        CaseLabelStmt cl => cl with { Body = BraceLabelled(cl.Body) },
         SetjmpRegion r => r with { Body = (Block)BraceLabelled(r.Body) },
         Switch sw => sw with
         {
@@ -158,7 +157,6 @@ internal static class GotoScopeNormalizer
                 // The region's own label and the goto to it are the back end's (never IR
                 // nodes), so only its body carries gotos and labels to normalize.
                 case SetjmpRegion r: Walk(r.Body); return;
-                case CaseLabelStmt cl: Walk(cl.Body); return;
                 case Switch sw:
                     switches.Add(sw);
                     foreach (var sec in sw.Sections)
@@ -482,7 +480,7 @@ internal static class GotoScopeNormalizer
                 var leave = _skips.Add($"__sw_leave_{_label}") ? $"__sw_leave_{_label}" : $"__sw_leave{_step}_{_label}";
                 _skips.Add(leave);
                 past = leave;
-                var moved = eff.Skip(at).Select(x => RetargetJumps(x, leave, continueLabel: null)).ToList();
+                var moved = eff.Skip(at).Select(x => x.RetargetJumps(leave, continueLabel: null)).ToList();
                 var sections = sw.Sections.ToList();
                 var relocated = new HashSet<int>();
                 for (var t = si + 1; t < sections.Count && !(moved.Count > 0 && EndsFlow(moved[^1])); t++)
@@ -490,7 +488,7 @@ internal static class GotoScopeNormalizer
                     var entry = _skips.Add($"__sw_case{_step}_{t}") ? $"__sw_case{_step}_{t}" : $"__sw_case{_step}_{t}_{_label}";
                     _skips.Add(entry);
                     moved.Add(new Labeled(entry, new Block(Array.Empty<CStmt>())));
-                    moved.AddRange(HoistDecls(sections[t].Body).Select(x => RetargetJumps(x, leave, continueLabel: null)));
+                    moved.AddRange(HoistDecls(sections[t].Body).Select(x => x.RetargetJumps(leave, continueLabel: null)));
                     sections[t] = sections[t] with { Body = new List<CStmt> { new Goto(entry) } };
                     relocated.Add(t);
                 }
@@ -590,7 +588,6 @@ internal static class GotoScopeNormalizer
             DoWhile dw => dw with { Body = RewriteBody(dw.Body) },
             For fo => fo with { Body = RewriteBody(fo.Body) },
             SetjmpRegion r => RewriteRegion(r),
-            CaseLabelStmt cl => cl with { Body = RewriteBody(cl.Body) },
             Switch sw => sw with
             {
                 Sections = sw.Sections.Select(RewriteSection).ToList(),
@@ -721,7 +718,6 @@ internal static class GotoScopeNormalizer
         While w => w with { Body = Declare(w.Body, storage) },
         DoWhile dw => dw with { Body = Declare(dw.Body, storage) },
         For fo => fo with { Body = Declare(fo.Body, storage) },
-        CaseLabelStmt cl => cl with { Body = Declare(cl.Body, storage) },
         SetjmpRegion r => DeclareRegion(r, storage),
         Switch sw => DeclareSwitch(sw, null),
         _ => s,
@@ -960,7 +956,6 @@ internal static class GotoScopeNormalizer
         While w => ContainsGoto(w.Body),
         DoWhile dw => ContainsGoto(dw.Body),
         For fo => ContainsGoto(fo.Body),
-        CaseLabelStmt cl => ContainsGoto(cl.Body),
         SetjmpRegion r => ContainsGoto(r.Body),
         Switch sw => sw.Sections.Any(sec => sec.Body.Any(ContainsGoto)),
         _ => false,
@@ -1006,7 +1001,7 @@ internal static class GotoScopeNormalizer
         switch (s)
         {
             case While w:
-                body = RetargetJumps(w.Body, end, top);
+                body = w.Body.RetargetJumps(end, top);
                 stmts.Add(Mark(top));
                 stmts.Add(ExitUnless(w.Cond));
                 stmts.Add(body);
@@ -1014,7 +1009,7 @@ internal static class GotoScopeNormalizer
                 stmts.Add(Mark(end));
                 return stmts;
             case DoWhile dw:
-                body = RetargetJumps(dw.Body, end, cont);
+                body = dw.Body.RetargetJumps(end, cont);
                 stmts.Add(Mark(top));
                 stmts.Add(body);
                 if (JumpsTo(body, cont)) { stmts.Add(Mark(cont)); }
@@ -1026,7 +1021,7 @@ internal static class GotoScopeNormalizer
                 stmts.AddRange(FlattenLoop(fo with { Init = null }, n) ?? []);
                 return [new Block(stmts) { Pos = fo.Pos }];
             case For fo:
-                body = RetargetJumps(fo.Body, end, cont);
+                body = fo.Body.RetargetJumps(end, cont);
                 if (fo.Init is ExprStmt { Expr: var init }) { stmts.AddRange(ExprStmts(init)); }
                 stmts.Add(Mark(top));
                 if (fo.Cond is { } c) { stmts.Add(ExitUnless(c)); }
@@ -1047,34 +1042,6 @@ internal static class GotoScopeNormalizer
     private static IEnumerable<CStmt> ExprStmts(CExpr e)
         => e is CommaSeq cs ? cs.Items.Select(x => (CStmt)new ExprStmt(x)) : new CStmt[] { new ExprStmt(e) };
 
-    /// <summary>Turn a loop body's own <c>break</c> / <c>continue</c> into gotos (a null
-    /// <paramref name="continueLabel"/> keeps <c>continue</c>, for a case tail leaving its
-    /// switch but not its loop); a nested loop keeps both, a nested switch keeps its
-    /// <c>break</c>.</summary>
-    private static CStmt RetargetJumps(CStmt s, string breakLabel, string? continueLabel)
-    {
-        CStmt Walk(CStmt st, bool inSwitch) => st switch
-        {
-            Break when !inSwitch => new Goto(breakLabel) { Pos = st.Pos },
-            Continue when continueLabel is not null => new Goto(continueLabel) { Pos = st.Pos },
-            Block b => b with { Stmts = b.Stmts.Select(x => Walk(x, inSwitch)).ToList() },
-            Seq q => q with { Stmts = q.Stmts.Select(x => Walk(x, inSwitch)).ToList() },
-            Labeled l => l with { Body = Walk(l.Body, inSwitch) },
-            If f => f with { Then = Walk(f.Then, inSwitch), Else = f.Else is { } e ? Walk(e, inSwitch) : null },
-            CaseLabelStmt cl => cl with { Body = Walk(cl.Body, inSwitch) },
-            SetjmpRegion r => r with { Body = (Block)Walk(r.Body, inSwitch) },
-            Switch sw => sw with
-            {
-                Sections = sw.Sections
-                    .Select(sec => sec with { Body = sec.Body.Select(x => Walk(x, inSwitch: true)).ToList() })
-                    .ToList(),
-            },
-            // A nested loop owns its break and continue.
-            _ => st,
-        };
-        return Walk(s, inSwitch: false);
-    }
-
     /// <summary>Whether <paramref name="s"/> contains a <c>goto</c> to
     /// <paramref name="label"/>.</summary>
     private static bool JumpsTo(CStmt? s, string label) => s switch
@@ -1088,7 +1055,6 @@ internal static class GotoScopeNormalizer
         While w => JumpsTo(w.Body, label),
         DoWhile dw => JumpsTo(dw.Body, label),
         For fo => JumpsTo(fo.Body, label),
-        CaseLabelStmt cl => JumpsTo(cl.Body, label),
         SetjmpRegion r => JumpsTo(r.Body, label),
         Switch sw => sw.Sections.Any(sec => sec.Body.Any(x => JumpsTo(x, label))),
         _ => false,

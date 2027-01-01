@@ -340,12 +340,12 @@ public sealed class WatBackendTests
     }
 
     [Fact]
-    public void switch_with_a_duffs_device_nested_case_fails_loud()
+    public void switch_with_a_duffs_device_nested_case_is_a_computed_jump()
     {
-        // A case label nested inside another statement (Duff's device) is unsupported
-        // on wat (as on the C# backend) — fail loud rather than miscompile.
-        Should.Throw<CompileException>(() => Wat(
-            "int main(void){ int n=4,i=0; switch(n%2){ case 0: do { i++; case 1: i++; } while(--n>0); } return i; }"));
+        // A case label inside another statement (Duff's device) is a jump into it: the
+        // dispatch loop that goto uses takes it (GH #470).
+        Wat("int main(void){ int n=4,i=0; switch(n%2){ case 0: do { i++; case 1: i++; } while(--n>0); } return i; }")
+            .ShouldContain("br_table");
     }
 
     [Fact]

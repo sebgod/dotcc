@@ -131,7 +131,6 @@ internal sealed partial class ZigLowering
             case DoWhile dw: CollectSliceAllocs(dw.Body, into, inLoop: true); break;
             case For fr: if (fr.Init is { } fi) { CollectSliceAllocs(fi, into, inLoop: true); } CollectSliceAllocs(fr.Body, into, inLoop: true); break;
             case Labeled lb: CollectSliceAllocs(lb.Body, into, inLoop); break;
-            case CaseLabelStmt cl: CollectSliceAllocs(cl.Body, into, inLoop); break;
             case Switch sw: foreach (var sec in sw.Sections) { foreach (var st in sec.Body) { CollectSliceAllocs(st, into, inLoop); } } break;
         }
     }
@@ -204,7 +203,6 @@ internal sealed partial class ZigLowering
         Return r => SliceSafeExpr(r.Value, sym),
         Break or Continue or Goto => true,
         Labeled lb => SliceUsesAreSafe(lb.Body, sym),
-        CaseLabelStmt cl => SliceSafeExpr(cl.CaseExpr, sym) && SliceUsesAreSafe(cl.Body, sym),
         Switch sw => SliceSafeExpr(sw.Subject, sym) && sw.Sections.All(sec => sec.Body.All(st => SliceUsesAreSafe(st, sym))),
         ArrayDecl ad => SliceSafeExpr(ad.CountExpr, sym) && (ad.Inits?.All(x => SliceSafeExpr(x, sym)) ?? true),
         _ => false,   // an unmodeled statement (e.g. a defer guard): conservatively unsafe
@@ -236,7 +234,6 @@ internal sealed partial class ZigLowering
                 case DoWhile dw: S(dw.Body); break;
                 case For fr: if (fr.Init is { } fi) { S(fi); } S(fr.Body); break;
                 case Labeled lb: S(lb.Body); break;
-                case CaseLabelStmt cl: S(cl.Body); break;
                 case Switch sw: foreach (var sec in sw.Sections) { foreach (var x in sec.Body) { S(x); } } break;
             }
         }
@@ -295,7 +292,6 @@ internal sealed partial class ZigLowering
             case DoWhile dw: return dw with { Body = RewriteSliceStmt(dw.Body, promote)! };
             case For fr: return fr with { Init = fr.Init is { } fi ? RewriteSliceStmt(fi, promote) : null, Body = RewriteSliceStmt(fr.Body, promote)! };
             case Labeled lb: return lb with { Body = RewriteSliceStmt(lb.Body, promote)! };
-            case CaseLabelStmt cl: return cl with { Body = RewriteSliceStmt(cl.Body, promote)! };
             case Switch sw: return sw with { Sections = sw.Sections.Select(sec => sec with { Body = sec.Body.Select(x => RewriteSliceStmt(x, promote)).Where(x => x is not null).Select(x => x!).ToList() }).ToList() };
             default: return s;
         }
