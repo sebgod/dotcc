@@ -290,6 +290,7 @@ switch-day
 switch-declarations
 switch-fallthrough
 switch-goto-fallthrough
+switch-label-types
 switch-truth-value
 tag-declarations
 tag-scopes

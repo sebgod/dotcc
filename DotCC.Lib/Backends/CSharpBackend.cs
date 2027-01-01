@@ -604,10 +604,18 @@ internal sealed partial class CSharpBackend
             : e;
 
     /// <summary>The controlling expression of a <c>switch</c>, promoted as C does (C11 6.8.4.2p5): an enum is its underlying
-    /// integer, and a truth value an <c>int</c>. The <c>CBool</c> that carries one has no constants that C# could match.</summary>
-    private static CExpr SwitchSubject(CExpr e) => e.Type.Unqualified is CType.Prim { Name: "_Bool" } || CBoolRendered(e)
-        ? new CondExpr(e, new LitInt("1", 1) { Type = CType.Int }, new LitInt("0", 0) { Type = CType.Int }) { Type = CType.Int }
-        : DecayEnum(e);
+    /// integer, and a truth value an <c>int</c>. The <c>CBool</c> that carries one has no constants that C# could match,
+    /// and the cast by which the C front end promotes a <c>_Bool</c> subject is written the same way.</summary>
+    private static CExpr SwitchSubject(CExpr e)
+    {
+        if (e is Cast { Operand: var operand } && e.Type.Unqualified.Equals(CType.Int) && IsTruthValue(operand)) { e = operand; }
+        return IsTruthValue(e)
+            ? new CondExpr(e, new LitInt("1", 1) { Type = CType.Int }, new LitInt("0", 0) { Type = CType.Int }) { Type = CType.Int }
+            : DecayEnum(e);
+    }
+
+    /// <summary>Whether <paramref name="e"/> is a <c>_Bool</c>, or a value that is rendered as one.</summary>
+    private static bool IsTruthValue(CExpr e) => e.Type.Unqualified is CType.Prim { Name: "_Bool" } || CBoolRendered(e);
 
     /// <summary>Whether a value that C types an <c>int</c> is rendered as a <c>CBool</c>: a comparison, an <c>&amp;&amp;</c> or an
     /// <c>||</c>.</summary>
@@ -1482,7 +1490,7 @@ internal sealed partial class CSharpBackend
             var first = sw.Sections[si].Labels[0];
             foreach (var name in GotoScopeNormalizer.StackedLabels(eff[0]))
             {
-                startLabel[name] = first.CaseExpr is { } ce ? $"goto case {CaseValue(ce, sw.Subject.Type)};" : "goto default;";
+                startLabel[name] = first.CaseExpr is { } ce ? $"goto case {CaseValue(ce)};" : "goto default;";
             }
         }
 
@@ -1521,8 +1529,8 @@ internal sealed partial class CSharpBackend
                 // single value → `case v:`; a null `CaseExpr` → `default:`.
                 sb.Append(ipad).Append(
                     lab.CaseExpr is not { } ce ? "default:\n"
-                    : lab.HiExpr is { } hi ? $"case >= {CaseValue(ce, sw.Subject.Type)} and <= {CaseValue(hi, sw.Subject.Type)}:\n"
-                    : $"case {CaseValue(ce, sw.Subject.Type)}:\n");
+                    : lab.HiExpr is { } hi ? $"case >= {CaseValue(ce)} and <= {CaseValue(hi)}:\n"
+                    : $"case {CaseValue(ce)}:\n");
             }
             var eff = Eff(sec);
             // Relocated wholesale (a fall-through chain flows in): the in-switch case
@@ -1569,7 +1577,7 @@ internal sealed partial class CSharpBackend
                 if (si + 1 < sw.Sections.Count)
                 {
                     var next = sw.Sections[si + 1].Labels[0];
-                    jump = next.CaseExpr is { } nce ? $"goto case {CaseValue(nce, sw.Subject.Type)};\n" : "goto default;\n";
+                    jump = next.CaseExpr is { } nce ? $"goto case {CaseValue(nce)};\n" : "goto default;\n";
                 }
                 else { jump = "break;\n"; }
                 sb.Append(Pad(inner + 1)).Append(jump);
@@ -2513,31 +2521,9 @@ internal sealed partial class CSharpBackend
         _ => false,
     };
 
-    /// <summary>Render one <c>case</c> value. C requires an integer constant
-    /// expression, but chibi spells immediates through pointer-cast macros
-    /// (<c>case (sexp_uint_t)SEXP_VOID:</c> with <c>SEXP_VOID =
-    /// ((sexp)((2&lt;&lt;8)+62))</c>) — rendered literally, the pointer cast is
-    /// non-constant C# (CS9135). When the expression contains a pointer cast,
-    /// fold it to its value (a pointer cast is value-preserving; an integer
-    /// cast truncates to its width) and emit the literal instead.</summary>
-    private string CaseValue(CExpr ce, CType subject)
-    {
-        if (ContainsPointerCast(ce) && ConstantValue(ce) is { } v)
-        {
-            var st = subject.Unqualified is CType.Prim { Integer: true } sp ? Cs(sp) : "long";
-            return $"unchecked(({st})({v.ToString(System.Globalization.CultureInfo.InvariantCulture)}))";
-        }
-        return Expr(DecayEnum(ce));
-    }
-
-    private static bool ContainsPointerCast(CExpr e) => e switch
-    {
-        Cast c => c.Target.Unqualified is CType.Pointer || ContainsPointerCast(c.Operand),
-        Paren p => ContainsPointerCast(p.Inner),
-        Unary u => ContainsPointerCast(u.Operand),
-        Binary b => ContainsPointerCast(b.Left) || ContainsPointerCast(b.Right),
-        _ => false,
-    };
+    /// <summary>Render one <c>case</c> value: in <c>case V:</c> and in every <c>goto case V;</c> that reaches it. The
+    /// front end has made it a constant of the subject's type (the C one by converting it, zig by its own rules).</summary>
+    private string CaseValue(CExpr ce) => Expr(DecayEnum(ce));
 
     /// <summary>Render a declaration in statement position: its variables in order, neighbours of one C# type in one C#
     /// declaration (<c>int a = 0, b = 1;</c>). C's <c>int *a, b;</c> takes two, since <c>int* a, b</c> makes both pointers
@@ -3721,7 +3707,8 @@ internal sealed partial class CSharpBackend
             operandText = $"({operandText})";
         }
         var text = $"({targetText}){operandText}";
-        if (c.Target.Unqualified is CType.Prim { Integer: true } pt
+        // A C# enum converts a constant by the rules of its underlying type (CS0221 for `(U32)-2`).
+        if (CType.OperandType(c.Target).Unqualified is CType.Prim { Integer: true } pt
             && IsConstExpr(c.Operand)
             && (HasPromotingUnary(c.Operand) || !ConstProvenToFit(c.Operand, Cs(pt))))
         {
