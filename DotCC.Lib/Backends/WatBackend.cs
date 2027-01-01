@@ -929,7 +929,7 @@ internal sealed partial class WatBackend
                     return;
                 }
                 // Complex arithmetic and a real converted to complex leave their value in a slot.
-                if (IsComplex(e.Type) && e is Binary or Unary { Op: UnOp.Neg or UnOp.Plus } or Cast)
+                if (IsComplex(e.Type) && e is Binary or Unary { Op: UnOp.Neg or UnOp.Plus or UnOp.BitNot or UnOp.PostInc or UnOp.PostDec } or Cast)
                 {
                     _literalSlots[e] = PlaceTemp(e.Type);
                     return;
@@ -1365,30 +1365,38 @@ internal sealed partial class WatBackend
         return InternBytes(bytes);
     }
 
+    /// <summary>Read the complex object whose address is on the stack into two f64 scratch locals.</summary>
+    private void LoadComplex(out string re, out string im)
+    {
+        re = AcquireScratch(CType.Double);
+        im = AcquireScratch(CType.Double);
+        var addr = AcquireScratch("addr");
+        Line($"local.tee {addr}");
+        Line("f64.load");
+        Line($"local.set {re}");
+        Line($"local.get {addr}");
+        Line("i32.const 8");
+        Line("i32.add");
+        Line("f64.load");
+        Line($"local.set {im}");
+        ReleaseScratch("addr");
+    }
+
     /// <summary>Evaluate <paramref name="x"/> into two f64 scratch locals: a complex operand's
     /// real and imaginary parts, or a real operand converted to double with a zero imaginary
     /// part. With <paramref name="alreadyAddress"/>, the complex operand's address is on the
     /// stack already, and what is left is whether either part is non-zero (a _Bool).</summary>
     private void EmitComplexParts(CExpr x, out string re, out string im, bool alreadyAddress = false)
     {
-        re = AcquireScratch(CType.Double);
-        im = AcquireScratch(CType.Double);
         if (IsComplex(x.Type))
         {
-            var addr = AcquireScratch("addr");
             if (!alreadyAddress) { EmitExpr(x); }
-            Line($"local.tee {addr}");
-            Line("f64.load");
-            Line($"local.set {re}");
-            Line($"local.get {addr}");
-            Line("i32.const 8");
-            Line("i32.add");
-            Line("f64.load");
-            Line($"local.set {im}");
-            ReleaseScratch("addr");
+            LoadComplex(out re, out im);
         }
         else
         {
+            re = AcquireScratch(CType.Double);
+            im = AcquireScratch(CType.Double);
             EmitExpr(x);
             EmitConvert(x.Type, CType.Double);
             Line($"local.set {re}");
@@ -1397,80 +1405,107 @@ internal sealed partial class WatBackend
         }
         if (alreadyAddress)
         {
-            Line($"local.get {re}");
-            Line("f64.const 0");
-            Line("f64.ne");
-            Line($"local.get {im}");
-            Line("f64.const 0");
-            Line("f64.ne");
-            Line("i32.or");
+            EmitIsNotZero(re, im);
             ReleaseScratch(CType.Double);
             ReleaseScratch(CType.Double);
         }
     }
 
-    /// <summary>Store the two f64 expressions <paramref name="re"/> and <paramref name="im"/> leave
-    /// into complex slot <paramref name="slot"/>, and leave the slot's address.</summary>
-    private void StoreComplex(int slot, Action re, Action im)
+    /// <summary>Store what the two f64 expressions <paramref name="re"/> and <paramref name="im"/> leave
+    /// into the complex object whose address <paramref name="dest"/> pushes.</summary>
+    private void StoreComplex(Action dest, Action re, Action im)
     {
-        EmitFrameAddr(slot);
+        dest();
         re();
         Line("f64.store");
-        EmitFrameAddr(slot);
+        dest();
         Line("i32.const 8");
         Line("i32.add");
         im();
         Line("f64.store");
-        EmitFrameAddr(slot);
     }
 
-    /// <summary>Complex <c>+ - * /</c>, each operand complex or real, into the expression's slot:
-    /// the formulas of the C# backend's System.Numerics.Complex, so the two targets agree, a real
-    /// operand as its own overload treats it (<c>z * r</c> scales both parts, <c>z / r</c> divides
-    /// them) and a complex divisor by Smith's algorithm.</summary>
+    /// <summary>Complex <c>+ - * /</c> into the expression's slot, whose address it leaves.</summary>
     private void EmitComplexArith(Binary b)
     {
         var slot = ComplexSlot(b);
-        var leftReal = !IsComplex(b.Left.Type);
-        var rightReal = !IsComplex(b.Right.Type);
         EmitComplexParts(b.Left, out var a, out var bi);
         EmitComplexParts(b.Right, out var c, out var d);
-        void Op(string x, string op, string y) { Line($"local.get {x}"); Line($"local.get {y}"); Line($"f64.{op}"); }
-        switch (b.Op)
+        EmitComplexOperator(b.Op, (a, bi, !IsComplex(b.Left.Type)), (c, d, !IsComplex(b.Right.Type)), (re, im) => StoreComplex(() => EmitFrameAddr(slot), re, im));
+        ReleaseScratch(CType.Double); ReleaseScratch(CType.Double);
+        ReleaseScratch(CType.Double); ReleaseScratch(CType.Double);
+        EmitFrameAddr(slot);
+    }
+
+    /// <summary>The compound assignment (C11 6.5.16.2p3) of a complex <paramref name="value"/> to a real object, whose value is on the
+    /// stack: leave, as a <paramref name="target"/>, the real part of what it computes, and for a <c>_Bool</c> whether that is not zero
+    /// (6.3.1.7p2, 6.3.1.2).</summary>
+    private void EmitComplexStep(BinOp op, CType target, CExpr value)
+    {
+        var (x, zero) = (AcquireScratch(CType.Double), AcquireScratch(CType.Double));
+        EmitConvert(target, CType.Double);
+        Line($"local.set {x}");
+        Line("f64.const 0");
+        Line($"local.set {zero}");
+        EmitComplexParts(value, out var c, out var d);
+        var (re, im) = (AcquireScratch(CType.Double), AcquireScratch(CType.Double));
+        EmitComplexOperator(op, (x, zero, true), (c, d, false), (r, i) => { r(); Line($"local.set {re}"); i(); Line($"local.set {im}"); });
+        if (target.Unqualified is CType.Prim { Name: "_Bool" }) { EmitIsNotZero(re, im); }
+        else { Line($"local.get {re}"); EmitConvert(CType.Double, target); }
+        for (var k = 0; k < 6; k++) { ReleaseScratch(CType.Double); }
+    }
+
+    /// <summary>Whether either part of a complex number is not zero.</summary>
+    private void EmitIsNotZero(string re, string im)
+    {
+        Line($"local.get {re}"); Line("f64.const 0"); Line("f64.ne");
+        Line($"local.get {im}"); Line("f64.const 0"); Line("f64.ne");
+        Line("i32.or");
+    }
+
+    /// <summary>Complex <c>+ - * /</c> of two numbers whose parts are in locals, each complex or real:
+    /// the formulas of the C# backend's System.Numerics.Complex, so the two targets agree, a real
+    /// operand as its own overload treats it (<c>z * r</c> scales both parts, <c>z / r</c> divides
+    /// them) and a complex divisor by Smith's algorithm. <paramref name="store"/> gets the two parts, in each branch there
+    /// is.</summary>
+    private void EmitComplexOperator(BinOp op, (string Re, string Im, bool Real) x, (string Re, string Im, bool Real) y, Action<Action, Action> store)
+    {
+        var (a, b) = (x.Re, x.Im);
+        var (c, d) = (y.Re, y.Im);
+        void Op(string l, string f64, string r) { Line($"local.get {l}"); Line($"local.get {r}"); Line($"f64.{f64}"); }
+        switch (op)
         {
-            case BinOp.Add or BinOp.Sub:
-            {
-                var op = b.Op == BinOp.Add ? "add" : "sub";
-                StoreComplex(slot, () => Op(a, op, c), () => Op(bi, op, d));
+            case BinOp.Add:
+                store(() => Op(a, "add", c), () => Op(b, "add", d));
                 break;
-            }
-            case BinOp.Mul when rightReal:
-                StoreComplex(slot, () => Op(a, "mul", c), () => Op(bi, "mul", c));
+            case BinOp.Sub:
+                store(() => Op(a, "sub", c), () => Op(b, "sub", d));
                 break;
-            case BinOp.Mul when leftReal:
-                StoreComplex(slot, () => Op(a, "mul", c), () => Op(a, "mul", d));
+            case BinOp.Mul when y.Real:
+                store(() => Op(a, "mul", c), () => Op(b, "mul", c));
+                break;
+            case BinOp.Mul when x.Real:
+                store(() => Op(a, "mul", c), () => Op(a, "mul", d));
                 break;
             case BinOp.Mul:
-                StoreComplex(slot,
-                    () => { Op(a, "mul", c); Op(bi, "mul", d); Line("f64.sub"); },
-                    () => { Op(bi, "mul", c); Op(a, "mul", d); Line("f64.add"); });
+                store(
+                    () => { Op(a, "mul", c); Op(b, "mul", d); Line("f64.sub"); },
+                    () => { Op(b, "mul", c); Op(a, "mul", d); Line("f64.add"); });
                 break;
-            case BinOp.Div when rightReal:
-                StoreComplex(slot, () => Op(a, "div", c), () => Op(bi, "div", c));
+            case BinOp.Div when y.Real:
+                store(() => Op(a, "div", c), () => Op(b, "div", c));
                 break;
             case BinOp.Div:
-                EmitComplexDivide(slot, a, bi, c, d, leftReal);
+                EmitComplexDivide(a, b, c, d, leftReal: x.Real, store);
                 break;
             default:
-                throw new IrUnsupportedException($"the wat target does not support the complex operator {b.Op}");
+                throw new IrUnsupportedException($"the wat target does not support the complex operator {op}");
         }
-        ReleaseScratch(CType.Double); ReleaseScratch(CType.Double);
-        ReleaseScratch(CType.Double); ReleaseScratch(CType.Double);
     }
 
     /// <summary>(a + bi) / (c + di) by Smith's algorithm, as System.Numerics.Complex divides
-    /// (its <c>double / Complex</c> overload for a real dividend), into <paramref name="slot"/>.</summary>
-    private void EmitComplexDivide(int slot, string a, string b, string c, string d, bool leftReal)
+    /// (its <c>double / Complex</c> overload for a real dividend), into <paramref name="store"/>.</summary>
+    private void EmitComplexDivide(string a, string b, string c, string d, bool leftReal, Action<Action, Action> store)
     {
         var ratio = AcquireScratch(CType.Double);
         var denom = AcquireScratch(CType.Double);
@@ -1483,17 +1518,16 @@ internal sealed partial class WatBackend
         Get(c); Get(d); Get(ratio); Line("f64.mul"); Line("f64.add"); Line($"local.set {denom}");
         if (leftReal)
         {
-            StoreComplex(slot,
+            store(
                 () => { Get(a); Get(denom); Line("f64.div"); },
                 () => { Get(a); Line("f64.neg"); Get(ratio); Line("f64.mul"); Get(denom); Line("f64.div"); });
         }
         else
         {
-            StoreComplex(slot,
+            store(
                 () => { Get(a); Get(b); Get(ratio); Line("f64.mul"); Line("f64.add"); Get(denom); Line("f64.div"); },
                 () => { Get(b); Get(a); Get(ratio); Line("f64.mul"); Line("f64.sub"); Get(denom); Line("f64.div"); });
         }
-        Line("drop");
         _indent--;
         Line("else");
         _indent++;
@@ -1501,20 +1535,18 @@ internal sealed partial class WatBackend
         Get(d); Get(c); Get(ratio); Line("f64.mul"); Line("f64.add"); Line($"local.set {denom}");
         if (leftReal)
         {
-            StoreComplex(slot,
+            store(
                 () => { Get(a); Get(ratio); Line("f64.mul"); Get(denom); Line("f64.div"); },
                 () => { Get(a); Line("f64.neg"); Get(denom); Line("f64.div"); });
         }
         else
         {
-            StoreComplex(slot,
+            store(
                 () => { Get(b); Get(a); Get(ratio); Line("f64.mul"); Line("f64.add"); Get(denom); Line("f64.div"); },
                 () => { Get(a); Line("f64.neg"); Get(b); Get(ratio); Line("f64.mul"); Line("f64.add"); Get(denom); Line("f64.div"); });
         }
-        Line("drop");
         _indent--;
         Line("end");
-        EmitFrameAddr(slot);
         ReleaseScratch(CType.Double);
         ReleaseScratch(CType.Double);
     }
@@ -1533,16 +1565,17 @@ internal sealed partial class WatBackend
         EmitConvert(CType.Int, b.Type);
     }
 
-    /// <summary>Complex unary <c>-</c> (both parts negated) and <c>+</c>, into the slot.</summary>
+    /// <summary>Complex unary <c>-</c> (both parts negated), <c>+</c> and GNU's conjugate <c>~</c> (the imaginary part
+    /// negated), into the slot.</summary>
     private void EmitComplexUnary(Unary u)
     {
         var slot = ComplexSlot(u);
         EmitComplexParts(u.Operand, out var re, out var im);
-        var neg = u.Op == UnOp.Neg;
-        StoreComplex(slot,
-            () => { Line($"local.get {re}"); if (neg) { Line("f64.neg"); } },
-            () => { Line($"local.get {im}"); if (neg) { Line("f64.neg"); } });
+        StoreComplex(() => EmitFrameAddr(slot),
+            () => { Line($"local.get {re}"); if (u.Op == UnOp.Neg) { Line("f64.neg"); } },
+            () => { Line($"local.get {im}"); if (u.Op != UnOp.Plus) { Line("f64.neg"); } });
         ReleaseScratch(CType.Double); ReleaseScratch(CType.Double);
+        EmitFrameAddr(slot);
     }
 
     /// <summary>Copy <paramref name="value"/> into the <paramref name="type"/> object whose address
@@ -2650,7 +2683,7 @@ internal sealed partial class WatBackend
             case Binary { Op: BinOp.Eq or BinOp.Ne } cc when IsComplex(cc.Left.Type) || IsComplex(cc.Right.Type):
                 EmitComplexCompare(cc);
                 break;
-            case Unary { Op: UnOp.Neg or UnOp.Plus } cu when IsComplex(cu.Type):
+            case Unary { Op: UnOp.Neg or UnOp.Plus or UnOp.BitNot } cu when IsComplex(cu.Type):
                 EmitComplexUnary(cu);
                 break;
             case Cast cr when IsComplex(cr.Target) && !IsComplex(cr.Operand.Type):
@@ -2932,9 +2965,10 @@ internal sealed partial class WatBackend
     /// address. The new value is <see cref="EmitStepByOne"/>'s.</summary>
     private void EmitIncDec(Unary u)
     {
+        var post = u.Op is UnOp.PostInc or UnOp.PostDec;
+        var before = post && IsComplex(u.Type) ? ComplexSlot(u) : 0;
         // Parentheses around the operand change nothing, as around an assignment's target.
         while (u.Operand is Paren inner) { u = u with { Operand = inner.Inner }; }
-        var post = u.Op is UnOp.PostInc or UnOp.PostDec;
 
         if (u.Operand is VarRef vr && !vr.Sym.IsGlobal && !_frame.ContainsKey(vr.Sym))
         {
@@ -2955,6 +2989,17 @@ internal sealed partial class WatBackend
         // Memory lvalue: addr (saved), load old, compute new, store, leave old|new.
         EmitAddress(u.Operand);
         var addr = AcquireScratch("addr");
+        if (IsComplex(u.Operand.Type))
+        {
+            // Only the real part moves (GNU C). The value of a postfix one is a copy of what was there.
+            Line($"local.set {addr}");
+            if (post) { EmitFrameAddr(before); Line($"local.get {addr}"); Line("i32.const 16"); Line("memory.copy"); }
+            Line($"local.get {addr}"); Line($"local.get {addr}"); Line("f64.load");
+            Line("f64.const 1"); Line(u.Op is UnOp.PreInc or UnOp.PostInc ? "f64.add" : "f64.sub"); Line("f64.store");
+            if (post) { EmitFrameAddr(before); } else { Line($"local.get {addr}"); }
+            ReleaseScratch("addr");
+            return;
+        }
         if (IsAtomicAccess(u.Operand.Type))
         {
             Line($"local.set {addr}");
@@ -3115,10 +3160,14 @@ internal sealed partial class WatBackend
             Line($"local.set {target}");
             if (a.CompoundOp is { } cop && IsComplex(a.Target.Type))
             {
-                // z OP= v is z = z OP v (6.5.16.2): the arithmetic writes its slot, then the copy.
-                throw new IrUnsupportedException("the wat target does not yet support a compound assignment to a complex object");
+                // z OP= v is z = z OP v (6.5.16.2). Both operands are in locals before the first part is stored.
+                Line($"local.get {target}");
+                LoadComplex(out var re, out var im);
+                EmitComplexParts(a.Value, out var c, out var d);
+                EmitComplexOperator(cop, (re, im, false), (c, d, !IsComplex(a.Value.Type)), (r, i) => StoreComplex(() => Line($"local.get {target}"), r, i));
+                for (var k = 0; k < 4; k++) { ReleaseScratch(CType.Double); }
             }
-            EmitCopyInto(() => Line($"local.get {target}"), a.Value, a.Target.Type);
+            else { EmitCopyInto(() => Line($"local.get {target}"), a.Value, a.Target.Type); }
             Line($"local.get {target}");
             ReleaseScratch("addr");
             return;
@@ -3174,6 +3223,7 @@ internal sealed partial class WatBackend
             Line(op == BinOp.Add ? "i32.add" : "i32.sub");
             return;
         }
+        if (IsComplex(value.Type)) { EmitComplexStep(op, target, value); return; }
         if (promoted is not null) { EmitConvert(target, promoted); }
         EmitConvert(EmitOperator(op, promoted ?? target, () => EmitExpr(value), value.Type), target);
     }
