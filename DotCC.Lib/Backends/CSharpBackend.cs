@@ -2292,7 +2292,8 @@ internal sealed partial class CSharpBackend
         if (target.Unqualified is CType.Func { Variadic: true })
         {
             throw new IrUnsupportedException("a function pointer from dlsym() converted to a pointer to a variadic function "
-                + "that is not from dlsym(): C# has no unmanaged variadic call (cast the dlsym() call itself)");
+                + "that is not from dlsym(): C# has no unmanaged variadic call (a pointer is from dlsym() only when "
+                + "the cast dlsym() call is the initializer in its declaration, not a later assignment)");
         }
         return $"({Cs(target)})Libc.ManagedEntry((void*)({Expr(value)}))";
     }
@@ -4779,6 +4780,7 @@ internal sealed partial class CSharpBackend
         var defined = DefinedSignature(c.CalleeSym);
         var pointer = c.CalleeSym is { Kind: SymKind.Var or SymKind.Param } held ? VariadicPointer(held.Type, c.Args.Count) : null;
         var tail = new List<string>();
+        var variadic = c.CalleeSym?.Type.Unqualified is CType.Func { Variadic: true };
         for (var i = 0; i < c.Args.Count; i++)
         {
             if (pointer is not null && i >= pointer.Params.Count)
@@ -4803,7 +4805,8 @@ internal sealed partial class CSharpBackend
                 ? defined is not null && i < defined.Params.Count
                     ? ArgumentTo(c.Args[i], pts[i], defined.Params[i])
                     : CoercedArg(c.Args[i], pts[i])
-                : VariadicArg(c.Args[i]));
+                // C# binds a lone bare `null` as the whole `params VaArg[]`, not as its one element.
+                : variadic && IsNullPtr(c.Args[i]) ? "(void*)null" : VariadicArg(c.Args[i]));
         }
         if (pointer is { IsNativeCallConv: false }) { a.Add(VariadicArray(tail)); }
         if (library && PrintfFormat.Parameters(c.Callee) is { } fixedCount)

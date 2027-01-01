@@ -77,6 +77,18 @@ public sealed class NativeFnPtrCastTests
         refusal.Message.ShouldContain("C# has no unmanaged variadic call");
     }
 
+    /// <summary>The cast is there, so the refusal has to say that it must be the initializer.</summary>
+    [Fact]
+    public void A_dlsym_result_assigned_after_the_declaration_is_refused_with_the_initializer_named()
+    {
+        var refusal = Should.Throw<CompileException>(() => Stderr("""
+            #include <dlfcn.h>
+            typedef int (*say)(const char*, ...);
+            int main(void) { say g; g = (say)dlsym(0, "printf"); return 0; }
+            """));
+        refusal.Message.ShouldContain("the initializer in its declaration");
+    }
+
     [Fact]
     public void A_null_pointer_cast_to_a_function_pointer_does_not_warn() =>
         Stderr("""

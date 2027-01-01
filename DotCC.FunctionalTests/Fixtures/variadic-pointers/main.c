@@ -99,6 +99,9 @@ int main(void)
     p("ffq", f, d, q);
     p("sp", text, (char *)0);
     p("p", NULL);
+    /* A direct call whose only variadic argument is a null pointer. */
+    show("p", NULL);
+    show("p", (void *)0);
     p("ppi", twice, &twice, fp(1, 5));
     p("iiii", c > 0, !u, RED, GREEN);
     p("");

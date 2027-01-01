@@ -17,6 +17,8 @@ empty 0 0 0
  1.50 2.25 1234567890123
  text null
  null
+ null
+ null
  set set 5
  1 0 0 1
 
