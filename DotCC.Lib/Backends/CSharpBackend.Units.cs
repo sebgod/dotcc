@@ -46,14 +46,19 @@ internal sealed partial class CSharpBackend
     }
 
     /// <summary>The spelling of a function that a file names as a value: a method group, which has the type the function is defined
-    /// with, or, if the file declares it with types of its own, a pointer of that type.</summary>
+    /// with, or, if it has another one here, a pointer of that type.</summary>
     private (string Text, int Precedence) FunctionValue(VarRef function)
     {
         var text = $"&{function.Sym.TargetName}";
-        return DefinedSignature(function.Sym) is { } defined && _module?.DifferByFile(defined, function.Type) == true
-            ? ($"({Cs(function.Type)})({Cs(defined)}){text}", PUnary)
-            : (text, PUnary);
+        return DefinedOtherwise(function) is { } defined ? ($"({Cs(function.Type)})({Cs(defined)}){text}", PUnary) : (text, PUnary);
     }
+
+    /// <summary>The type that <paramref name="function"/> is defined with, if C# has another for the one it has in this place, else null:
+    /// the file declares it with types of its own, or as <c>int f();</c>, which does not say what it takes. (A calling convention of
+    /// zig's is the caller's business.)</summary>
+    private CType.Func? DefinedOtherwise(VarRef function) =>
+        function.Sym.Type.Unqualified is CType.Func own && function.Type.Unqualified is CType.Func here
+            && own.IsNativeCallConv == here.IsNativeCallConv && Cs(own) != Cs(here) ? own : null;
 
     /// <summary>The spelling of the object that <paramref name="s"/> declares <c>extern</c> with a type of its file's own, where the
     /// program's object is named <paramref name="name"/> and has the type <paramref name="defined"/>. (A pointer is stored so that

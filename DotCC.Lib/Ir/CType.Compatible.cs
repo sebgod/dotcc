@@ -20,18 +20,38 @@ public abstract partial record CType
         {
             (Array a, Array b) => x.Quals == y.Quals && (a.Count == b.Count || a.Count is null || b.Count is null) && Are(a.Element, b.Element),
             (Pointer a, Pointer b) => x.Quals == y.Quals && Are(a.Pointee, b.Pointee),
-            (Func a, Func b) => x.Quals == y.Quals && a.Variadic == b.Variadic && a.Params.Count == b.Params.Count
-                && Are(a.Return, b.Return) && a.Params.Zip(b.Params).All(p => Are(p.First, p.Second)),
+            // The qualifiers of a parameter, and of what is returned, do not count (C11 6.7.6.3p15 and p5).
+            (Func a, Func b) => x.Quals == y.Quals && Are(a.Return.Unqualified, b.Return.Unqualified)
+                && (a.NoPrototype ? b.NoPrototype || TakesPromoted(b) : b.NoPrototype ? TakesPromoted(a)
+                    : a.Variadic == b.Variadic && a.Params.Count == b.Params.Count && a.Params.Zip(b.Params).All(p => Are(p.First.Unqualified, p.Second.Unqualified))),
             (Enum e, Prim) => x.Quals == y.Quals && carries?.Invoke(e, y.Unqualified) == true,
             (Prim, Enum) => Are(y, x),
             _ => x.Equals(y),
         };
+
+        // A function that can be called without its prototype: each parameter has a type that an argument has after the default
+        // argument promotions (C11 6.7.6.3p15).
+        bool TakesPromoted(Func f) => !f.Variadic && f.Params.All(p => Are(DefaultPromoted(p), p.Unqualified));
     }
 
-    /// <summary>What this type and <paramref name="other"/> make together where C asks for the composite of two compatible types
-    /// (C11 6.2.7p3): the size of an array is known if one of them says it. For types that are not compatible it is this one.</summary>
-    internal CType CompositeWith(CType other) => Equals(other) || !IsCompatibleWith(other) ? this : (this, other) switch
+    /// <summary>The type that an argument of type <paramref name="t"/> is passed with where no parameter says another (C11
+    /// 6.5.2.2p6): a promoted integer, and a <c>double</c> for a <c>float</c>.</summary>
+    internal static CType DefaultPromoted(CType t) => t.Unqualified switch
     {
+        Array a => new Pointer(a.Element),
+        Prim { Name: "float" } => Double,
+        { IsInteger: true } => IntegerPromote(t.Unqualified),
+        var own => own,
+    };
+
+    /// <summary>What this type and <paramref name="other"/> make together where C asks for the composite of two compatible types
+    /// (C11 6.2.7p3): the size of an array is known if one of them says it, and so is what a function takes. For types that are not
+    /// compatible it is this one.</summary>
+    internal CType CompositeWith(CType other) => !IsCompatibleWith(other) ? this : (this, other) switch
+    {
+        (Func { NoPrototype: true }, Func) => other,
+        (Func, Func { NoPrototype: true }) => this,
+        _ when Equals(other) => this,
         (Array a, Array b) => a with { Count = a.Count ?? b.Count, Element = a.Element.CompositeWith(b.Element) },
         (Pointer a, Pointer b) => a with { Pointee = a.Pointee.CompositeWith(b.Pointee) },
         (Func a, Func b) => a with

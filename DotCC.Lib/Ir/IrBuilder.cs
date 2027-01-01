@@ -80,6 +80,7 @@ internal sealed partial class IrBuilder
     internal void Finish()
     {
         LinkExternSymbols();
+        SettleOpenCalls();
         Module.CFunctionCount = Functions.Count;
         Module.ProtoOnlyReferenced = ProtoOnlyReferenced;
         Module.ExternDataReferenced = ExternDataReferenced;
@@ -673,7 +674,7 @@ internal sealed partial class IrBuilder
 
     // ---- function signatures --------------------------------------------
 
-    private readonly record struct FnSig(CType Return, string Name, List<ParamInfo> Params, bool Variadic, bool IsStatic, SymbolTable.Scope? Scope = null);
+    private readonly record struct FnSig(CType Return, string Name, List<ParamInfo> Params, bool Variadic, bool IsStatic, SymbolTable.Scope? Scope = null, bool NoPrototype = false);
 
     /// <summary>A function definition's signature: its declarator must be a function
     /// declarator (<c>f(int a)</c>, <c>(f)(int a)</c>, a function returning a function
@@ -695,7 +696,7 @@ internal sealed partial class IrBuilder
                 SrcPos.From(name), _file));
             return new(d.Type, Tok(name), new List<ParamInfo>(), false, DeclaresStatic(n.Arg0));
         }
-        return new(fn.Return, Tok(name), ps, d.Variadic, DeclaresStatic(n.Arg0), d.Scope);
+        return new(fn.Return, Tok(name), ps, d.Variadic, DeclaresStatic(n.Arg0), d.Scope, fn.NoPrototype);
     }
 
     /// <summary>The parameters of a <c>ParamList</c>, with <paramref name="variadic"/>
@@ -2872,15 +2873,19 @@ internal sealed partial class IrBuilder
             // resolved symbol rides along so the backend emits its TargetName —
             // matters only when a same-named static was renamed (see BuildFuncDef).
             var sym = _symbols.Resolve(name);
+            var fn = sym is null ? null : TypeHere(sym).Unqualified as CType.Func;
             if (sym is null or { Kind: SymKind.Func, IsTuLocal: false }) { _referencedFuncs.Add(name); }
             if (sym is not null) { NoteReference(sym); }
             else
             {
                 Module.UnresolvedNames.Add(_symbols.Escape(name));
-                if (GenericBuiltinResult(name, args) is null) { ImplicitDeclaration(name, SrcPos.From(calleeItem)); }
+                if (GenericBuiltinResult(name, args) is null)
+                {
+                    ImplicitDeclaration(name, SrcPos.From(calleeItem));
+                    fn = ImplicitFunction;
+                }
                 else { BindAtomicFetch(name, args, SrcPos.From(calleeItem)); }
             }
-            var fn = sym is null ? null : TypeHere(sym).Unqualified as CType.Func;
             if (sym is { Kind: SymKind.Var or SymKind.Param } && fn is null)
             {
                 // C11 6.5.2.2p1: an object called by name must be a function
@@ -2899,6 +2904,12 @@ internal sealed partial class IrBuilder
                     CheckConversion(args[i], ps[i], args[i].Pos, $"passing argument {i + 1} to '{name}'");
                 }
             }
+            if (sym is { Kind: SymKind.Var or SymKind.Param } && fn is { NoPrototype: true } && args.Count > 0)
+            {
+                PromoteOpenArgs(args, fn);
+                CheckDefined(fn.Return, SrcPos.From(calleeItem));
+                return CallThrough(BuildExpr(calleeItem), fn, args);
+            }
             // A fn-ptr VARIABLE / parameter callee rides along too: its field or local
             // may be spelled differently from the C name (a block-scope static's
             // mangled `name__sN` field, a CS0136 rename), and the call must use that.
@@ -2908,9 +2919,9 @@ internal sealed partial class IrBuilder
             // operand types vary): an undeclared one has its standard result type, not an
             // implicit int.
             var type = fn?.Return ?? (sym is null ? GenericBuiltinResult(name, args) : null) ?? CType.Int;
-            PromoteVariadicArgs(args, fn);
+            PromoteOpenArgs(args, fn);
             CheckDefined(type, SrcPos.From(calleeItem));
-            return new Call(name, args, fn?.Params, calleeSym) { Type = type };
+            return new Call(name, args, fn is { NoPrototype: true } ? TakenBy(calleeSym, name, args) : fn?.Params, calleeSym) { Type = type };
         }
 
         // Indirect call through a computed fn-ptr expression: `(*fp)(x)`,
@@ -2938,18 +2949,16 @@ internal sealed partial class IrBuilder
             ReportError($"{called} is not a function or function pointer", calleeItem);
             return Erroneous;
         }
-        // The function pointer's parameter types drive the same call-argument
-        // coercion as a direct call's (GH #230: `s.fn(0)` passes `null`).
-        PromoteVariadicArgs(args, calleeFn);
+        PromoteOpenArgs(args, calleeFn);
         CheckDefined(calleeFn.Return, SrcPos.From(calleeItem));
-        return new IndirectCall(callee, args, calleeFn.Params) { Type = calleeFn.Return };
+        return CallThrough(callee, calleeFn, args);
     }
 
-    /// <summary>The integer promotions of the arguments a call passes to the <c>...</c> of <paramref name="fn"/> (C11
-    /// 6.5.2.2p7), where an argument's own type does not say so (<see cref="IrModule.Promoted"/>).</summary>
-    private void PromoteVariadicArgs(List<CExpr> args, CType.Func? fn)
+    /// <summary>The integer promotions of the arguments a call passes to the <c>...</c> of <paramref name="fn"/>, or to one without a
+    /// prototype (C11 6.5.2.2p6 and p7), where an argument's own type does not say so (<see cref="IrModule.Promoted"/>).</summary>
+    private void PromoteOpenArgs(List<CExpr> args, CType.Func? fn)
     {
-        if (fn is not { Variadic: true }) { return; }
+        if (fn is not ({ Variadic: true } or { NoPrototype: true })) { return; }
         for (var i = fn.Params.Count; i < args.Count; i++) { args[i] = Module.Promoted(args[i]); }
     }
 

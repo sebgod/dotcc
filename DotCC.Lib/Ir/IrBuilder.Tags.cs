@@ -615,7 +615,7 @@ internal sealed partial class IrBuilder
         };
         static string Inside(CType pointer, string inner) => $"*{Qualifiers(pointer)}{inner}".TrimEnd();
         static string Qualifiers(CType type) => (type.IsConst ? "const " : "") + (type.IsVolatile ? "volatile " : "") + (type.IsAtomic ? "_Atomic " : "");
-        string Parameters(CType.Func f) => f.Params.Count == 0 && !f.Variadic ? "void"
+        string Parameters(CType.Func f) => f.NoPrototype ? "" : f.Params.Count == 0 && !f.Variadic ? "void"
             : string.Join(", ", f.Params.Select(SpelledType).Concat(f.Variadic ? ["..."] : Array.Empty<string>()));
         string Name(CType type) => type.Unqualified switch
         {
