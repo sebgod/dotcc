@@ -157,6 +157,7 @@ gnu-attribute-positions
 gnu-attributes
 gnu-packed
 goto-cleanup
+goto-into-bare
 goto-into-block-decl
 goto-into-loop
 goto-into-switch

@@ -1,0 +1,16 @@
+labelled-if 124 114
+labelled-else 1093 1083
+if-while 4044 3044
+else-for 4023 3023
+else-if-while 3033 2033
+while-if 3029 3039
+while-while 5035 4035
+do-if 3033 2033
+if-label 10103 103
+else-label 11103 1103
+for-label 10104 104
+while-label 10104 104
+do-label 10104 104
+arms-only 22 21
+labelled-while 4106 3106
+labelled-switch 12023 11023
