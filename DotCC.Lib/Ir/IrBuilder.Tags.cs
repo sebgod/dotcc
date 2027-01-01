@@ -367,7 +367,6 @@ internal sealed partial class IrBuilder
             if (enumType is not null)
             {
                 enumType = new CType.Enum(enumType.Name, underlying);
-                _packedEnums.Add(enumType.Name);
                 foreach (var sym in enumerators) { sym.Type = enumType; }
             }
         }
@@ -390,8 +389,21 @@ internal sealed partial class IrBuilder
         }
         _enumTypes[enumType.Name] = enumType;
         AddEnumDef(enumType.Name, underlying, members);
+        if (baseType is not null) { _fixedEnums.Add(enumType.Name); }
+        else if (!packed && !values.Exists(v => v < 0)) { _unsignedToGcc.Add(enumType.Name); }
         return enumType;
     }
+
+    /// <summary>The enums that say which type carries them (C23 6.7.2.2), which is the type of their constants too.</summary>
+    private readonly HashSet<string> _fixedEnums = new(StringComparer.Ordinal);
+
+    /// <summary>The enums that gcc carries by <c>unsigned int</c>: no enumerator is negative, and nothing says the type.</summary>
+    private readonly HashSet<string> _unsignedToGcc = new(StringComparer.Ordinal);
+
+    /// <summary>Whether <paramref name="type"/> is the integer type that gcc carries <paramref name="e"/> by, which it is compatible with
+    /// (C11 6.7.2.2p4). <c>_Generic</c> goes by it, since a program can ask there which type it is. Everywhere else an enum without a
+    /// type of its own is an <c>int</c>.</summary>
+    private bool CarriesToGcc(CType.Enum e, CType type) => type.Equals(_unsignedToGcc.Contains(e.Name) ? CType.UInt : e.Underlying.Unqualified);
 
     /// <summary>The smallest integer type that holds every one of an enum's values, unsigned
     /// when none is negative (gcc's choice for a <c>packed</c> enum).</summary>

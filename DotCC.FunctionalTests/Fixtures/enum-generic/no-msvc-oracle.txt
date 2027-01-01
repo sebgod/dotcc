@@ -1,0 +1,1 @@
+MSVC takes no enum for an integer type in _Generic, and has neither packed nor typeof in C.

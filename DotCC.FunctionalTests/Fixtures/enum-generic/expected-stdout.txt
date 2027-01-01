@@ -1,0 +1,11 @@
+int, int, int, unsigned, unsigned char, long, int, int, int
+unsigned, int, int, unsigned, unsigned char, long, unsigned char, signed char
+unsigned *, int *, int *, unsigned *, unsigned char *, long *, unsigned char *, signed char *
+unsigned *, int *, int *, int *
+negative *, negative *, unsigned *, unsigned *
+int, unsigned, int
+int, int, unsigned
+rows, int **
+positive, other, negative
+positive, int
+1

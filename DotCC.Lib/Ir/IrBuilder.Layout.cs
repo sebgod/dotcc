@@ -30,10 +30,6 @@ internal sealed partial class IrBuilder
     /// of one grammar symbol compare equal).</summary>
     private readonly Dictionary<Item, HashSet<string>> _layoutWarned = new(ReferenceEqualityComparer.Instance);
 
-    /// <summary>The names of the enums <c>packed</c> made small, whose enumerators are still
-    /// <c>int</c> to <c>sizeof</c>, as in gcc.</summary>
-    private readonly HashSet<string> _packedEnums = new(StringComparer.Ordinal);
-
     private static GnuLayout Merge(GnuLayout a, GnuLayout b) => new(a.Packed || b.Packed, Math.Max(a.Align, b.Align));
 
     /// <summary>What the <c>[[gnu::aligned]]</c> specifiers around the declaration being built ask
