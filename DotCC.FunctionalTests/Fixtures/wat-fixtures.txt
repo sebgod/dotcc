@@ -103,10 +103,13 @@ dotnet-names
 embed-basic
 empty-initializer
 enum-arithmetic
+enum-between-files
 enum-day
 enum-fixed-arithmetic
 enum-flags
 enum-from-int
+enum-generic
+enum-pointers
 enum-shadow
 enum-switch-int
 enum-tag-global-var
@@ -217,6 +220,7 @@ own-library-names
 paren-fn-name
 plain-char-unsigned
 pointer-assignment-value
+pointer-signedness
 pragma-pack
 predefined-ids
 preproc-cond

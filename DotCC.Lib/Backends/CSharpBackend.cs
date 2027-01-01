@@ -2207,6 +2207,7 @@ internal sealed partial class CSharpBackend
         VarRef { Sym.Kind: SymKind.Func } => true,
         Unary { Op: UnOp.AddrOf, Operand: VarRef { Sym.Kind: SymKind.Func } } => true,
         Paren p => IsFunctionDesignator(p.Inner),
+        CommaOp { Items: [.., var last] } => IsFunctionDesignator(last),
         _ => false,
     };
 
@@ -2363,6 +2364,15 @@ internal sealed partial class CSharpBackend
             && Cs(tgt) != Cs(src))
         {
             text = $"({Cs(tgt)})({Expr(value)})";
+            return true;
+        }
+        // Two pointers that C takes for one type, or GNU C for another's (`int *` and `unsigned *`), and C# does not: an enum is a type of
+        // its own there, so its address is no `int*`, and a function that takes it is not one that takes an `int`. A cast changes no
+        // calling convention, so it is not for a function of zig's `callconv(.c)` and the runtime's function that takes it.
+        if (IsAddress(tgt) && IsAddress(src) && tgt is not CType.Pointer { Pointee.Unqualified: CType.VoidType }
+            && !(tgt is CType.Func { IsNativeCallConv: var native } && src is CType.Func given && given.IsNativeCallConv != native) && Cs(tgt) != Cs(src))
+        {
+            text = Expr(new Cast(tgt, value) { Type = tgt, Pos = value.Pos });
             return true;
         }
         // Float-involved narrowing C# won't do implicitly but C converts at any
@@ -3118,7 +3128,7 @@ internal sealed partial class CSharpBackend
                             // (`cond ? &strcasecmp : &strcmp` — chibi's fold-case
                             // reader); C# needs both arms pinned to the common
                             // fn-ptr type before the ternary (or a call) can bind.
-                            : IsFnPtrType(t.Type) && UnparenIsFunc(a)
+                            : IsFnPtrType(t.Type) && UnparenIsFunc(a) && Cs(a.Type.Unqualified) == Cs(t.Type.Unqualified)
                             ? $"({Cs(t.Type)})({Expr(a)})"
                             // Of two pointer types C# finds a common one only where one is `void*`, which a method
                             // group is not converted to.
@@ -3666,6 +3676,10 @@ internal sealed partial class CSharpBackend
         // explicit pointer conversions from there.
         var des = c.Operand;
         while (des is Paren dp) { des = dp.Inner; }
+        if (des is CommaOp { Items: [.., { } last] items } && IsFunctionDesignator(last))
+        {
+            return Render(new CommaOp([.. items.SkipLast(1), c with { Operand = last }]) { Type = c.Type, Pos = c.Pos });
+        }
         if (des is Unary { Op: UnOp.AddrOf, Operand: VarRef { Sym.Kind: SymKind.Func } } da) { des = da.Operand; }
         if (des is VarRef { Sym.Kind: SymKind.Func } fv && Cs(c.Target) != Cs(fv.Type))
         {
@@ -3835,8 +3849,8 @@ internal sealed partial class CSharpBackend
         if (pa.Element.Unqualified is CType.Func)
         {
             // The array interpreter zero-fills a short initializer with integer 0,
-            // which a delegate* slot can't take implicitly, so spell it null.
-            var fns = pa.Elems.Select(e => e is LitInt { Value: 0 } ? "null" : Expr(e));
+            // which a delegate* slot can't take implicitly: that is spelled null.
+            var fns = pa.Elems.Select(e => Coerced(e, pa.Element));
             return $"({elemCs}*)Libc.PinFnPtrArray(new {elemCs}[]{{ {string.Join(", ", fns)} }})";
         }
         if (pa.Element.Unqualified is CType.Pointer)

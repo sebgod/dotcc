@@ -28,15 +28,14 @@ internal sealed partial class IrBuilder
     /// (<see cref="Decayed"/>).</summary>
     private static bool IsScalar(CType t) => IsNumber(t) || IsPointerOperand(t);
 
-    /// <summary>Whether two types are compatible. An enum is so with the integer type that carries it, which C leaves to the compiler (C11
-    /// 6.7.2.2p4): with any of its size here.</summary>
-    private static bool AreCompatible(CType a, CType b) => a.IsCompatibleWith(b)
-        || (a is CType.Enum || b is CType.Enum) && a.IsInteger && b.IsInteger && a.SizeOf == b.SizeOf;
+    /// <summary>Whether two types are compatible, an enum being so with any integer type of its size: it is an <c>int</c> here, and to
+    /// gcc mostly an <c>unsigned int</c>, and what either means is taken.</summary>
+    private static bool AreCompatible(CType a, CType b) => a.IsCompatibleWith(b, (e, t) => t.IsInteger && t.SizeOf == e.SizeOf);
 
     /// <summary>Whether two pointers lead to compatible types, whatever qualifiers these have.</summary>
     private static bool LeadToOneType(CType a, CType b)
     {
-        return a is CType.Pointer { Pointee: var to } && b is CType.Pointer { Pointee: var other } ? AreCompatible(Bare(to), Bare(other)) : a.IsCompatibleWith(b);
+        return a is CType.Pointer { Pointee: var to } && b is CType.Pointer { Pointee: var other } ? AreCompatible(Bare(to), Bare(other)) : AreCompatible(a, b);
 
         // The qualifiers of an array are its elements'.
         static CType Bare(CType t) => t is CType.Array a ? a with { Element = Bare(a.Element) } : t.Unqualified;

@@ -1327,7 +1327,7 @@ internal sealed partial class IrBuilder
         {
             for (var j = i + 1; j < typed.Count; j++)
             {
-                if (typed[i].Type.IsCompatibleWith(typed[j].Type))
+                if (typed[i].Type.IsCompatibleWith(typed[j].Type, CarriesToGcc))
                 {
                     // gcc-verbatim (it names no type here either).
                     Diagnostics.Add(new Diagnostic(Severity.Error,
@@ -1337,7 +1337,7 @@ internal sealed partial class IrBuilder
             }
         }
 
-        var chosen = typed.FindAll(a => ctrl.IsCompatibleWith(a.Type));
+        var chosen = typed.FindAll(a => ctrl.IsCompatibleWith(a.Type, CarriesToGcc));
         if (chosen.Count > 0)
         {
             // The address of an array of unknown size is compatible with `int (*)[3]` and with `int (*)[4]`.
@@ -1348,15 +1348,9 @@ internal sealed partial class IrBuilder
             }
             return chosen[0].Expr;
         }
-        // Enum fallback: `_Generic(color, int: …)` — the enum's backing integer.
-        if (ctrl is CType.Enum en)
-        {
-            foreach (var (t, expr, _) in typed)
-            {
-                if (en.Underlying.Unqualified.Equals(t)) { return expr; }
-            }
-        }
         if (defaultArm is not null) { return defaultArm; }
+        // Where nothing else is left, an enum is the integer that carries it here: `_Generic(color, int: …)`.
+        if (ctrl is CType.Enum en && typed.Find(a => a.Type.Equals(en.Underlying.Unqualified)).Expr is { } carried) { return carried; }
         Diagnostics.Add(new Diagnostic(Severity.Error,
             $"'_Generic' selector of type '{SpelledType(ctrl)}' is not compatible with any association",
             SrcPos.From(it), _file));
@@ -2426,12 +2420,14 @@ internal sealed partial class IrBuilder
     }
 
     /// <summary>The type of an expression as <c>sizeof</c>, <c>_Generic</c>, <c>typeof</c> and
-    /// <c>auto</c> see it: its own, except that a packed enum's constant is still an <c>int</c>
-    /// (C11 6.4.4.3), whatever size the enum type is.</summary>
-    private CType OperandType(CExpr e) =>
-        Unparen(e) is EnumConstRef { Sym.Type: CType.Enum packedEnum } && _packedEnums.Contains(packedEnum.Name)
-            ? CType.Int
-            : e.Type;
+    /// <c>auto</c> see it: its own, except that an enumerator is an <c>int</c> (C11 6.4.4.3), whatever
+    /// the size of the enum, unless that has a fixed type (C23 6.7.2.2).</summary>
+    private CType OperandType(CExpr e) => Unparen(e) switch
+    {
+        EnumConstRef { Sym.Type: CType.Enum named } when !_fixedEnums.Contains(named.Name) => CType.Int,
+        CommaOp { Items: [.., { } last] } => OperandType(last),
+        _ => e.Type,
+    };
 
     /// <summary>The type <c>typeof(expr)</c> names: the operand's, qualifiers dropped. A variable-length array is
     /// refused, since its symbol is typed as a pointer and the answer would silently be one.</summary>

@@ -47,14 +47,16 @@ internal sealed partial class IrModule
     internal Dictionary<string, string> FileTypes { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Whether <paramref name="a"/> and <paramref name="b"/>, what two files say of one thing, have in the same place two
-    /// types that C calls by one name (<see cref="FileTypes"/>).</summary>
-    internal bool DifferByFile(CType a, CType b) => FileTypes.Count > 0 && (a.Unqualified, b.Unqualified) switch
+    /// types that go together in C and that C# keeps apart: two that C calls by one name (<see cref="FileTypes"/>), or an enum and
+    /// an integer (C11 6.7.2.2p4).</summary>
+    internal bool DifferByFile(CType a, CType b) => !ReferenceEquals(a, b) && (a.Unqualified, b.Unqualified) switch
     {
         (CType.Pointer p, CType.Pointer q) => DifferByFile(p.Pointee, q.Pointee),
         (CType.Array p, CType.Array q) => DifferByFile(p.Element, q.Element),
         (CType.Func f, CType.Func g) => DifferByFile(f.Return, g.Return) || f.Params.Zip(g.Params).Any(p => DifferByFile(p.First, p.Second)),
         (CType.Named m, CType.Named n) => AreFileTypes(m.Name, n.Name),
         (CType.Enum m, CType.Enum n) => AreFileTypes(m.Name, n.Name),
+        (CType.Enum, CType.Prim { Integer: true }) or (CType.Prim { Integer: true }, CType.Enum) => true,
         _ => false,
     };
 

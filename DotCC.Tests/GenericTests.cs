@@ -185,26 +185,6 @@ public sealed class GenericTests
     }
 
     [Fact]
-    public void Enum_controlling_expression_falls_back_to_its_int_backing()
-    {
-        // C leaves an enum's compatible integer type implementation-defined;
-        // dotcc's enums are int-backed, so with no association naming the enum
-        // itself the `int:` arm wins.
-        var src = WriteTemp("""
-            enum Color { RED, GREEN };
-            int main(void) {
-                enum Color c = RED;
-                return _Generic(c, int: 0, default: 1);
-            }
-            """);
-        try
-        {
-            Compiler.EmitCSharp(new[] { src }).ShouldContain("return 0;");
-        }
-        finally { File.Delete(src); }
-    }
-
-    [Fact]
     public void Selection_composes_with_static_assert()
     {
         // The selection happens at lowering, so an ICE arm feeds ConstEval —

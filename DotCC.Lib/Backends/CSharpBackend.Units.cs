@@ -8,15 +8,15 @@ namespace DotCC.Backends;
 /// <summary>
 /// What goes from one C file of the program to another. Each file has its own idea of a type (<see cref="ProgramTypes"/>): one
 /// defines <c>struct state</c> and returns a pointer to it, another has only heard of the tag, and a third has a private struct of
-/// that name. To C the first two mean one type. C# sees two, so where a file uses a function or an object that another one
-/// defines, the value is converted from the type it has there to the one it has here, and an argument the other way.
+/// that name. To C the first two mean one type, and so do an enum in one file and the integer that carries it in another. C# sees
+/// two, so where a file uses a function or an object that another one defines, the value is converted from the type it has there to
+/// the one it has here, and an argument the other way.
 /// </summary>
 internal sealed partial class CSharpBackend
 {
-    /// <summary>The type of the function <paramref name="s"/> as the program defines it, if a file can have another idea of it; else
-    /// null.</summary>
-    private CType.Func? DefinedSignature(Symbol? s) =>
-        _module is { FileTypes.Count: > 0 } && s is { Kind: SymKind.Func } ? s.Type.Unqualified as CType.Func : null;
+    /// <summary>The type of the function <paramref name="s"/> as the program defines it, which the file of a call can have another idea
+    /// of; null for what is no function.</summary>
+    private static CType.Func? DefinedSignature(Symbol? s) => s is { Kind: SymKind.Func } ? s.Type.Unqualified as CType.Func : null;
 
     /// <summary>The value of a call. C# can have another type for it than the file that makes the call: a function of the runtime
     /// cannot name a type that the program itself defines (<c>opendir</c>'s <c>DIR</c>), and one of another file returns what that
