@@ -184,4 +184,36 @@ public sealed class VarargTests
         emitted.ShouldContain("fp(1, new VaArg[] { (void*)");
         emitted.ShouldContain("s.run(1, new VaArg[] { (void*)");
     }
+
+    [Fact]
+    public void A_pointer_to_printf_takes_its_variadic_shape()
+    {
+        var emitted = Emit("""
+            #include <stdio.h>
+            int main(void) {
+                int (*out)(const char *, ...) = printf;
+                out("%d", 1);
+                return printf("%d", 2);
+            }
+            """);
+        emitted.ShouldContain("delegate*<byte*, VaArg[], int> @out = &printf;");
+        emitted.ShouldContain("@out(Libc.L(\"%d\\0\"u8), new VaArg[] { 1 })");
+        // A direct call is the builder, as before.
+        emitted.ShouldContain("printf(\"%d\\0\"u8).Arg(2).Done()");
+    }
+
+    [Fact]
+    public void A_printf_of_the_program_s_own_is_its_own_value_too()
+    {
+        var emitted = Emit("""
+            static void printf(int fd, const char *format, ...) { }
+            int main(void) {
+                void (*out)(int, const char *, ...) = printf;
+                out(1, "x");
+                return 0;
+            }
+            """);
+        emitted.ShouldContain("delegate*<int, byte*, VaArg[], void> @out = &printf;");
+        emitted.ShouldContain("static unsafe void printf(int fd, byte* format, params VaArg[] _va)");
+    }
 }

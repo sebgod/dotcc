@@ -439,4 +439,37 @@ public sealed unsafe class LibcPrintfTests
         finally { Console.SetOut(saved); }
         captured.ToString().ShouldBe("é");
     }
+
+    // ---- the forms behind a pointer (#462) ----------------------------
+
+    [Fact]
+    public void The_variadic_forms_behind_a_pointer_format_by_the_format()
+    {
+        delegate*<byte*, byte*, VaArg[], int> into = &sprintf;
+        delegate*<byte*, ulong, byte*, VaArg[], int> bounded = &snprintf;
+        var dst = stackalloc byte[64];
+        into(dst, L("%s %d %.1f %c\0"u8), [L("x\0"u8), -3, 1.25f, (byte)'k']).ShouldBe(10);
+        Encoding.UTF8.GetString(dst, 10).ShouldBe("x -3 1.2 k");
+        bounded(dst, 4, L("%ld\0"u8), [123456L]).ShouldBe(6);
+        Encoding.UTF8.GetString(dst, 3).ShouldBe("123");
+        sprintf(dst, L("%d%d\0"u8), 1, 2).ShouldBe(2);
+        snprintf(dst, 64, L("%u\0"u8), (ushort)65535).ShouldBe(5);
+    }
+
+    [Fact]
+    public void printf_and_fprintf_behind_a_pointer_write_to_their_stream()
+    {
+        delegate*<byte*, VaArg[], int> toOut = &printf;
+        delegate*<FILE*, byte*, VaArg[], int> toStream = &fprintf;
+        var writer = new System.IO.StringWriter();
+        var previous = Console.Out;
+        Console.SetOut(writer);
+        try
+        {
+            toOut(L("a%d\0"u8), [1]).ShouldBe(2);
+            toStream(stdout, L("b%s\0"u8), [L("c\0"u8)]).ShouldBe(2);
+        }
+        finally { Console.SetOut(previous); }
+        writer.ToString().ShouldBe("a1bc");
+    }
 }
