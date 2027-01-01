@@ -1,7 +1,6 @@
-#include <stdio.h>
+#include "stdio_impl.h"   /* first, for its FILE */
 #include <string.h>
 #include <errno.h>
-#include "stdio_impl.h"
 
 void perror(const char *msg)
 {

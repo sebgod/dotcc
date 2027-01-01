@@ -136,7 +136,7 @@ public sealed class DeclaratorListTests
     }
 
     [Theory]
-    [InlineData("int main(void) { int a[2] = 5; return 0; }", "'a': an array initializer must be an initializer list or a string literal")]
+    [InlineData("int main(void) { int a[2] = 5; return 0; }", "invalid initializer")]
     [InlineData("int main(void) { int a[]; return 0; }", "array size missing in 'a'")]
     [InlineData("int main(void) { int n = 2; int v[n] = { 1 }; return 0; }", "variable-sized object 'v' may not be initialized")]
     [InlineData("int main(void) { short w[] = \"abc\"; return 0; }", "'w': a string literal of this width cannot initialize an array of 'short'")]

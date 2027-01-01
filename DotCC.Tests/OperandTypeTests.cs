@@ -14,7 +14,8 @@ namespace DotCC.Tests;
 /// <summary>
 /// The types of operands (C11 6.5.2.1 to 6.5.16.2, 6.8.4, 6.8.5; GH #672): what each operator refuses, in gcc's words, what it takes,
 /// and how C# is made to take it too. The rows are examples out of a table of every operator over 66 kinds of operands, in which
-/// dotcc and gcc 15 agree. End to end in the fixtures <c>operand-kinds/</c>, <c>operand-kinds-gnu/</c> and <c>int128-counts/</c>.
+/// dotcc and gcc 15 agree; plain <c>=</c> is in <see cref="ConversionTests"/>. End to end in the fixtures <c>operand-kinds/</c>,
+/// <c>operand-kinds-gnu/</c> and <c>int128-counts/</c>.
 /// </summary>
 [Collection("Console")]
 public sealed class OperandTypeTests

@@ -48,6 +48,11 @@ public enum WarningFlags
     /// gating AND treat its violations as errors.</summary>
     PedanticErrors = Pedantic | AsErrors,
 
+    /// <summary>gcc <c>-fpermissive</c>: what C90 compilers took and no later standard has is a warning instead of an
+    /// error, as it is under <c>-std=c90</c>: a pointer from an integer and the reverse, a pointer to something else, a
+    /// <c>return</c> that does not fit its function, and a call of an undeclared function. Opt-in.</summary>
+    Permissive = 1 << 5,
+
     /// <summary>The compiler default — only the on-by-default warnings
     /// (<see cref="DiscardedQualifiers"/>).</summary>
     Default = DiscardedQualifiers,
