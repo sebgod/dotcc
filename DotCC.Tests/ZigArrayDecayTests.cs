@@ -48,9 +48,9 @@ public sealed class ZigArrayDecayTests
             }
             """);
         cs.ShouldContain("byte* q = root__anon0;");   // a const array's address is its static (GH #163)
-        cs.ShouldContain("byte* p = self->vals;");
+        cs.ShouldContain("byte* p = (byte*)self;");
         cs.ShouldNotContain("= &arr;");
-        cs.ShouldNotContain("= &self->marks;");
+        cs.ShouldContain("Mark* m = (Mark*)((byte*)self + 3);");
     }
 
     [Fact]
@@ -73,7 +73,7 @@ public sealed class ZigArrayDecayTests
             """);
         cs.ShouldContain("ConstSlice<byte>(all[i], 3UL)");
         cs.ShouldContain("ConstSlice<byte>(h->p, 3UL)");
-        cs.ShouldContain("ConstSlice<byte>(h->a, 3UL)");
+        cs.ShouldContain("ConstSlice<byte>((byte*)h + 8, 3UL)");
         cs.ShouldContain("(all[i])[2]");
     }
 }

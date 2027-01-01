@@ -69,7 +69,7 @@ public sealed class MultiDimMemberTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("(p->m + 1 * 2)[0]");
+            emitted.ShouldContain("((int*)p + 1 * 2)[0]");
         }
         finally { File.Delete(src); }
     }

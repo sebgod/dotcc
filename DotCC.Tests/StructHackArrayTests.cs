@@ -46,7 +46,7 @@ public sealed class StructHackArrayTests
     [Fact]
     public void inline_array_member_access_decays_to_element_pointer()
     {
-        // Over-index access must go through `(Pt*)&...`, not the bounds-checked
+        // Over-index access must go through the element pointer, not the bounds-checked
         // InlineArray indexer.
         var src = WriteTemp("""
             typedef struct Pt { int x; } Pt;
@@ -57,7 +57,7 @@ public sealed class StructHackArrayTests
         try
         {
             var emitted = Compiler.EmitCSharp(new[] { src });
-            emitted.ShouldContain("(Pt*)&");   // decayed element pointer
+            emitted.ShouldContain("((Pt*)((byte*)p + 4))[i].x");
         }
         finally { File.Delete(src); }
     }
