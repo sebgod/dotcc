@@ -88,6 +88,7 @@ internal sealed partial class IrBuilder
             facts = facts.Merge(name switch
             {
                 "noreturn" => new AttrFacts(NoReturn: true),
+                "volatile" when gnu => new AttrFacts(NoReturn: true),   // its name in old GNU C
                 "always_inline" when gnu => new AttrFacts(Inline: true),
                 // A null argument (no clause, or `()`) gives the empty message.
                 "deprecated" => new AttrFacts(Deprecated: TryStringLiteral(arg) ?? ""),

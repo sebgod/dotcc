@@ -144,6 +144,7 @@ fprintf-streams
 function-declarators
 getrandom
 gnu-aligned-lock
+gnu-alternate-keywords
 gnu-attribute-effects
 gnu-attribute-positions
 gnu-attributes

@@ -53,6 +53,9 @@ internal sealed class DialectKeywordRewriter : RewritingTokenStream
     /// </summary>
     private readonly Dictionary<string, (int MinVersion, int TargetSymbol, string TargetText)> _promotions;
 
+    /// <summary>The text of an <c>_Alignof</c> token that the program spells <c>__alignof</c> or <c>__alignof__</c>.</summary>
+    internal const string GnuAlignof = "__alignof__";
+
     public DialectKeywordRewriter(ISyncIterator<Item> inner, CDialect dialect) : base(inner)
     {
         var map = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -140,6 +143,24 @@ internal sealed class DialectKeywordRewriter : RewritingTokenStream
             // GNU `__thread`, the thread storage class gcc, clang and tcc had before C11's
             // `_Thread_local`, onto that terminal. A reserved spelling, so from C90 on too.
             ["__thread"] = (1990, map["_Thread_local"], "_Thread_local"),
+
+            // GCC's alternate keywords: an ordinary one between underscores, for a header that must also compile where that one
+            // is an identifier or -pedantic warns about it. Reserved spellings too, so `__inline__` is fine in C90.
+            ["__inline"] = (1990, map["inline"], "inline"),
+            ["__inline__"] = (1990, map["inline"], "inline"),
+            ["__const"] = (1990, map["const"], "const"),
+            ["__const__"] = (1990, map["const"], "const"),
+            ["__volatile"] = (1990, map["volatile"], "volatile"),
+            ["__volatile__"] = (1990, map["volatile"], "volatile"),
+            ["__signed"] = (1990, map["signed"], "signed"),
+            ["__signed__"] = (1990, map["signed"], "signed"),
+            ["__typeof"] = (1990, map["typeof"], "typeof"),
+            ["__typeof__"] = (1990, map["typeof"], "typeof"),
+            ["__complex"] = (1990, map["_Complex"], "_Complex"),
+            ["__complex__"] = (1990, map["_Complex"], "_Complex"),
+            // The text tells these from C11's own `_Alignof`, which C90 and C99 do not have.
+            ["__alignof"] = (1990, map["_Alignof"], GnuAlignof),
+            ["__alignof__"] = (1990, map["_Alignof"], GnuAlignof),
         };
     }
 

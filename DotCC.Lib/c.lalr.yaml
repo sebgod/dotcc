@@ -1289,9 +1289,10 @@ productions:
       # `_Alignof(Type)` (C11 §6.5.3.4) — alignment inspection, `sizeof(Type)`-
       # shaped. Folds at lowering to the layout model's constant (an integer
       # constant expression, so it composes with _Static_assert / array bounds /
-      # case labels). Type-name operand only — the GNU `_Alignof expr` extension
-      # is not provided (dotcc implements no GNU extensions).
+      # case labels).
       - { lhs: Unary, rhs: ['_Alignof', '(', TypeName, ')'], action: alignofType }
+      # GNU's `__alignof__ expr`, `sizeof expr`-shaped.
+      - { lhs: Unary, rhs: ['_Alignof', Unary], action: alignofExpr }
       - { lhs: Unary, rhs: [Postfix] }
 
   - derivation: leftmost
@@ -1471,8 +1472,10 @@ productions:
       - { lhs: Attr, rhs: [AttrName, AttrArgs?],                     action: attr }
       - { lhs: Attr, rhs: ['_Noreturn'],                             action: attrNoreturn }
       - { lhs: AttrName, rhs: [ID],                                  action: attrStdName }
-      # An attribute named by a keyword, GNU's `__attribute__((const))`.
+      # An attribute named by a keyword, GNU's `__attribute__((const))` and its old
+      # `volatile`, which means `noreturn`.
       - { lhs: AttrName, rhs: ['const'],                             action: attrStdName }
+      - { lhs: AttrName, rhs: ['volatile'],                          action: attrStdName }
       - { lhs: AttrName, rhs: [ID, ':', ':', ID],                    action: attrNsName }
       # `gnu::noreturn` under -std=c23, where `noreturn` arrives as the keyword.
       - { lhs: AttrName, rhs: [ID, ':', ':', '_Noreturn'],           action: attrNsName }
