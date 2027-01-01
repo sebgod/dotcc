@@ -117,9 +117,10 @@ internal static class GccWslOracle
         var sourceList = string.Join(' ', localNames);
         // -lm for the math fixtures, -pthread for the <threads.h> fixtures
         // (harmless when unused; a no-op on glibc >= 2.34 where pthread folded
-        // into libc, required on older glibc to link C11 threads).
+        // into libc, required on older glibc to link C11 threads). -latomic for a
+        // compound assignment to a floating `_Atomic`, which gcc calls into it for.
         var compileCmd =
-            $"cd '{shellWorkDir}' && gcc -std={std} {sourceList} -o {binName} -lm -pthread";
+            $"cd '{shellWorkDir}' && gcc -std={std} {sourceList} -o {binName} -lm -pthread -latomic";
         var (compileOut, compileErr, compileExit) = RunShell(compileCmd);
         if (compileExit != 0)
         {

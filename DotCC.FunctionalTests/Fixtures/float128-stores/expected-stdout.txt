@@ -1,0 +1,165 @@
+boolean into 1 1 1 1 1 1 1 1 1
+boolean from 1 1 1 1 1 1 1 1 1
+boolean ops 3.75 3.75 -1.75 1.75 2.75 2.75 0.363636 2.75
+boolean cmp 1 1 0 1 0 0
+boolean arms 1 1 1
+boolean q op= 3.75 1.75 2.75 2.75
+boolean t op= 1 1 1 1
+boolean volatile op= 1
+boolean atomic 1 1 1 1 1
+schar into 2 2 2 2 2 2 2 2 2
+schar from 5 5 5 5 5 5 5 5 5
+schar ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+schar cmp 0 0 0 1 1 1
+schar arms 2 5 5
+schar q op= 7.75 -2.25 13.75 0.55
+schar t op= 7 2 13 1
+schar volatile op= 7
+schar atomic 2 7 2 13 1
+uchar into 2 2 2 2 2 2 2 2 2
+uchar from 5 5 5 5 5 5 5 5 5
+uchar ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+uchar cmp 0 0 0 1 1 1
+uchar arms 2 5 5
+uchar q op= 7.75 -2.25 13.75 0.55
+uchar t op= 7 2 13 1
+uchar volatile op= 7
+uchar atomic 2 7 2 13 1
+short_ into 2 2 2 2 2 2 2 2 2
+short_ from 5 5 5 5 5 5 5 5 5
+short_ ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+short_ cmp 0 0 0 1 1 1
+short_ arms 2 5 5
+short_ q op= 7.75 -2.25 13.75 0.55
+short_ t op= 7 2 13 1
+short_ volatile op= 7
+short_ atomic 2 7 2 13 1
+ushort_ into 2 2 2 2 2 2 2 2 2
+ushort_ from 5 5 5 5 5 5 5 5 5
+ushort_ ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+ushort_ cmp 0 0 0 1 1 1
+ushort_ arms 2 5 5
+ushort_ q op= 7.75 -2.25 13.75 0.55
+ushort_ t op= 7 2 13 1
+ushort_ volatile op= 7
+ushort_ atomic 2 7 2 13 1
+int_ into 2 2 2 2 2 2 2 2 2
+int_ from 5 5 5 5 5 5 5 5 5
+int_ ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+int_ cmp 0 0 0 1 1 1
+int_ arms 2 5 5
+int_ q op= 7.75 -2.25 13.75 0.55
+int_ t op= 7 2 13 1
+int_ volatile op= 7
+int_ atomic 2 7 2 13 1
+uint_ into 2 2 2 2 2 2 2 2 2
+uint_ from 5 5 5 5 5 5 5 5 5
+uint_ ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+uint_ cmp 0 0 0 1 1 1
+uint_ arms 2 5 5
+uint_ q op= 7.75 -2.25 13.75 0.55
+uint_ t op= 7 2 13 1
+uint_ volatile op= 7
+uint_ atomic 2 7 2 13 1
+long_ into 2 2 2 2 2 2 2 2 2
+long_ from 5 5 5 5 5 5 5 5 5
+long_ ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+long_ cmp 0 0 0 1 1 1
+long_ arms 2 5 5
+long_ q op= 7.75 -2.25 13.75 0.55
+long_ t op= 7 2 13 1
+long_ volatile op= 7
+long_ atomic 2 7 2 13 1
+ulong_ into 2 2 2 2 2 2 2 2 2
+ulong_ from 5 5 5 5 5 5 5 5 5
+ulong_ ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+ulong_ cmp 0 0 0 1 1 1
+ulong_ arms 2 5 5
+ulong_ q op= 7.75 -2.25 13.75 0.55
+ulong_ t op= 7 2 13 1
+ulong_ volatile op= 7
+ulong_ atomic 2 7 2 13 1
+llong into 2 2 2 2 2 2 2 2 2
+llong from 5 5 5 5 5 5 5 5 5
+llong ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+llong cmp 0 0 0 1 1 1
+llong arms 2 5 5
+llong q op= 7.75 -2.25 13.75 0.55
+llong t op= 7 2 13 1
+llong volatile op= 7
+llong atomic 2 7 2 13 1
+ullong into 2 2 2 2 2 2 2 2 2
+ullong from 5 5 5 5 5 5 5 5 5
+ullong ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+ullong cmp 0 0 0 1 1 1
+ullong arms 2 5 5
+ullong q op= 7.75 -2.25 13.75 0.55
+ullong t op= 7 2 13 1
+ullong volatile op= 7
+ullong atomic 2 7 2 13 1
+i128 into 2 2 2 2 2 2 2 2 2
+i128 from 5 5 5 5 5 5 5 5 5
+i128 ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+i128 cmp 0 0 0 1 1 1
+i128 arms 2 5 5
+i128 q op= 7.75 -2.25 13.75 0.55
+i128 t op= 7 2 13 1
+i128 volatile op= 7
+u128 into 2 2 2 2 2 2 2 2 2
+u128 from 5 5 5 5 5 5 5 5 5
+u128 ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+u128 cmp 0 0 0 1 1 1
+u128 arms 2 5 5
+u128 q op= 7.75 -2.25 13.75 0.55
+u128 t op= 7 2 13 1
+u128 volatile op= 7
+float_ into 2.75 2.75 2.75 2.75 2.75 2.75 2.75 2.75 2.75
+float_ from 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5
+float_ ops 5.25 5.25 -0.25 0.25 6.875 6.875 0.909091 1.1
+float_ cmp 1 1 0 1 0 0
+float_ arms 2.75 2.5 2.5
+float_ q op= 5.25 0.25 6.875 1.1
+float_ t op= 5.25 -0.25 6.875 0.909091
+float_ volatile op= 5.25
+float_ atomic 2.75 5.25 -0.25 6.875 0.909091
+double_ into 2.75 2.75 2.75 2.75 2.75 2.75 2.75 2.75 2.75
+double_ from 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5
+double_ ops 5.25 5.25 -0.25 0.25 6.875 6.875 0.909091 1.1
+double_ cmp 1 1 0 1 0 0
+double_ arms 2.75 2.5 2.5
+double_ q op= 5.25 0.25 6.875 1.1
+double_ t op= 5.25 -0.25 6.875 0.909091
+double_ volatile op= 5.25
+double_ atomic 2.75 5.25 -0.25 6.875 0.909091
+ldouble into 2.75 2.75 2.75 2.75 2.75 2.75 2.75 2.75 2.75
+ldouble from 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5
+ldouble ops 5.25 5.25 -0.25 0.25 6.875 6.875 0.909091 1.1
+ldouble cmp 1 1 0 1 0 0
+ldouble arms 2.75 2.5 2.5
+ldouble q op= 5.25 0.25 6.875 1.1
+ldouble t op= 5.25 -0.25 6.875 0.909091
+ldouble volatile op= 5.25
+ldouble atomic 2.75 5.25 -0.25 6.875 0.909091
+enum_ into 2 2 2 2 2 2 2 2 2
+enum_ from 5 5 5 5 5 5 5 5 5
+enum_ ops 7.75 7.75 2.25 -2.25 13.75 13.75 1.81818 0.55
+enum_ cmp 0 0 0 1 1 1
+enum_ arms 2 5 5
+enum_ q op= 7.75 -2.25 13.75 0.55
+enum_ t op= 7 2 13 1
+enum_ volatile op= 7
+enum_ atomic 2 7 2 13 1
+bits 2 -2 1
+bits 4 0 1 6.75 0
+quarter 1943
+zero 72
+minus zero 72
+nan 1943
+issue 0.300000012 0
+ullong 1 18446744073709551615
+u128 3
+i128 -7
+plus 1
+rounded 1.000000119 1.000000119 1
+chain 2 2.5 2.5
+sqrt 1.4142135623731 1.4142135623731

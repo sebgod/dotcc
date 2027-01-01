@@ -6838,11 +6838,11 @@ public sealed class ZigStdHelperShapesTests
                 return @intFromBool(w > 0 and f > 0);
             }
             """);
-        // Task #214: Float128's C# operators convert through `long` / `double`, so a u64 above 2^53 would lose bits, an
-        // i128 has no route, and `(float)q` picks the truncating `long` operator.
+        // Task #214: a u64 and an i128 are written as the exact runtime conversions; `(float)q` is the operator, which
+        // rounds once.
         cs.ShouldContain("Float128.FromUInt64(big)");
         cs.ShouldContain("Float128.ToInt128(q)");
-        cs.ShouldContain("(float)(double)q");
+        cs.ShouldContain("(float)q");
     }
 
     [Fact]

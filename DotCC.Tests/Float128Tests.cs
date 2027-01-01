@@ -28,6 +28,90 @@ public sealed class Float128Tests
         Float128.One.Bits.ShouldBe(OneBits);
     }
 
+    /// <summary>2 to the power <paramref name="exponent"/>.</summary>
+    private static Float128 Pow2(int exponent) => Float128.ScaleB(Float128.One, exponent);
+
+    [Fact]
+    public void ToSingle_rounds_once_ties_to_even()
+    {
+        var next = MathF.BitIncrement(1f);
+        var tie = Float128.One + Pow2(-24);
+
+        Float128.ToSingle(tie).ShouldBe(1f);
+        // Through a double this is the tie, and then 1.
+        Float128.ToSingle(tie + Pow2(-80)).ShouldBe(next);
+        Float128.ToSingle(-(tie + Pow2(-80))).ShouldBe(-next);
+        Float128.ToSingle(tie + Pow2(-112)).ShouldBe(next);
+        Float128.ToSingle(tie - Pow2(-80)).ShouldBe(1f);
+        Float128.ToSingle(Float128.One + Pow2(-23) + Pow2(-24)).ShouldBe(MathF.BitIncrement(next));
+        ((float)(tie + Pow2(-80))).ShouldBe(next);
+        float.CreateChecked(tie + Pow2(-80)).ShouldBe(next);
+    }
+
+    [Fact]
+    public void ToSingle_rounds_into_the_subnormal_floats()
+    {
+        var half = Pow2(-150);                                  // half the smallest float
+
+        Float128.ToSingle(Pow2(-149)).ShouldBe(float.Epsilon);
+        Float128.ToSingle(half).ShouldBe(0f);                   // to even
+        Float128.ToSingle(half + Pow2(-230)).ShouldBe(float.Epsilon);
+        Float128.ToSingle(half - Pow2(-230)).ShouldBe(0f);
+        Float128.ToSingle(half + Pow2(-149)).ShouldBe(2 * float.Epsilon);
+        float.IsNegative(Float128.ToSingle(-half)).ShouldBeTrue();
+        Float128.ToSingle(Float128.Epsilon).ShouldBe(0f);
+        Float128.ToSingle(Pow2(-1060)).ShouldBe(0f);
+    }
+
+    [Fact]
+    public void ToSingle_keeps_overflow_infinities_nan_and_the_sign_of_zero()
+    {
+        var overflow = Pow2(128) - Pow2(103);                   // the tie above the largest float
+
+        Float128.ToSingle(overflow).ShouldBe(float.PositiveInfinity);
+        Float128.ToSingle(overflow - Pow2(20)).ShouldBe(float.MaxValue);
+        Float128.ToSingle(-overflow).ShouldBe(float.NegativeInfinity);
+        Float128.ToSingle(Float128.MaxValue).ShouldBe(float.PositiveInfinity);
+        Float128.ToSingle(Float128.PositiveInfinity).ShouldBe(float.PositiveInfinity);
+        Float128.ToSingle(Float128.NegativeInfinity).ShouldBe(float.NegativeInfinity);
+        float.IsNaN(Float128.ToSingle(Float128.NaN)).ShouldBeTrue();
+        float.IsNegative(Float128.ToSingle(Float128.NegativeZero)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void The_operators_take_and_give_every_type_exactly()
+    {
+        Float128 all = ulong.MaxValue;
+        (all - (Float128)(ulong.MaxValue - 1)).ShouldBe(Float128.One);
+        ((ulong)all).ShouldBe(ulong.MaxValue);
+        Float128 wide = ((Int128)1 << 100) + 3;
+        ((Int128)wide).ShouldBe(((Int128)1 << 100) + 3);
+        Float128 unsignedWide = (UInt128.One << 100) + 5;
+        ((UInt128)unsignedWide).ShouldBe((UInt128.One << 100) + 5);
+
+        Float128 narrow = 7u;
+        ((uint)narrow).ShouldBe(7u);
+        ((char)narrow).ShouldBe((char)7);
+        ((nint)narrow).ShouldBe(7);
+        ((nuint)narrow).ShouldBe((nuint)7);
+
+        Float128 q = -2.75f;
+        ((float)q).ShouldBe(-2.75f);
+        ((double)q).ShouldBe(-2.75);
+        ((sbyte)q).ShouldBe((sbyte)-2);
+        ((short)q).ShouldBe((short)-2);
+        ((int)q).ShouldBe(-2);
+        ((long)q).ShouldBe(-2L);
+
+        // Outside a target's range a value saturates, as .NET's own floating-to-integer casts do.
+        ((byte)q).ShouldBe((byte)0);
+        ((uint)q).ShouldBe(0u);
+        ((ulong)q).ShouldBe(0UL);
+        ((ushort)Pow2(40)).ShouldBe(ushort.MaxValue);
+        ((int)Pow2(40)).ShouldBe(int.MaxValue);
+        ((int)Float128.NaN).ShouldBe(0);
+    }
+
     [Fact]
     public void Predicates_classify_special_values()
     {

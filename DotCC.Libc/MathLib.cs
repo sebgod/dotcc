@@ -215,6 +215,23 @@ public static unsafe partial class Libc
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static float ldexpf(float x, int exp) => float.IsNaN(x) ? x : MathF.ScaleB(x, exp);
 
+    /// <summary>A 128-bit unsigned integer as a <c>float</c>, rounded once, to nearest with ties to even, as C converts
+    /// it (infinity above the largest <c>float</c>). .NET's own cast goes through <c>double</c> and rounds twice.</summary>
+    public static float ToFloat(UInt128 value)
+    {
+        // The top 53 bits are exact in a double. The lowest of them also records whether any bit below was set, so the
+        // one rounding, to float's 24, sees that the value is past a tie.
+        var excess = 128 - (int)UInt128.LeadingZeroCount(value) - 53;
+        if (excess <= 0) { return (float)(double)(ulong)value; }
+        var top = (ulong)(value >> excess);
+        if ((value & ((UInt128.One << excess) - 1)) != 0) { top |= 1; }
+        return (float)Math.ScaleB((double)top, excess);
+    }
+
+    /// <summary>A 128-bit signed integer as a <c>float</c>, rounded once (see <see cref="ToFloat(UInt128)"/>).</summary>
+    public static float ToFloat(Int128 value) =>
+        value < 0 ? -ToFloat(unchecked((UInt128)(-value))) : ToFloat((UInt128)value);
+
     /// <summary><c>sqrt(x)</c>: square root.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double sqrt(double x) => Math.Sqrt(x);

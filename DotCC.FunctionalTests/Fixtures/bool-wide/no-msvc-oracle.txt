@@ -1,0 +1,1 @@
+MSVC has no __int128 or _Float128 type (they are GCC/Clang extensions).
