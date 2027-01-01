@@ -324,13 +324,13 @@ static int with_setjmp(void)
         x = 42;
         jumps();
         break;
-    case 1:;
         if (0) {
-    default:
-            k = -1;
+    case 1:
+            k = x;
         }
-        k += x;
         break;
+    default:
+        k = -1;
     }
     return k;
 }
