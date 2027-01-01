@@ -103,6 +103,24 @@ public sealed class WatBackendTests
         finally { File.Delete(path); }
     }
 
+    /// <summary>The library's source is C17 whatever the program is: <c>malloc</c>, <c>sin</c> and most of the rest have
+    /// <c>inline</c>, which C90 has as a name.</summary>
+    [Theory]
+    [InlineData("c90")]
+    [InlineData("c99")]
+    [InlineData("c23")]
+    public void The_library_is_the_same_under_every_dialect(string std)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dotcc-wat-{System.Guid.NewGuid():N}.c");
+        File.WriteAllText(path, """
+            #include <math.h>
+            #include <stdlib.h>
+            int main(void) { double *p = (double *)malloc(8); *p = sin(0.5); return (int)*p; }
+            """);
+        try { (Compiler.EmitWat(new[] { path }, dialect: CDialect.Parse(std)) == Compiler.EmitWat(new[] { path })).ShouldBeTrue(); }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void A_program_is_a_wasi_command_its_start_calls_main()
     {
