@@ -193,6 +193,13 @@ public sealed class LvalueTests
     [InlineData("f().arr = a;", "assignment to expression with array type")]
     [InlineData("(const int)x = 1;", "lvalue required as left operand of assignment")]
     [InlineData("a = d = a;", "assignment to expression with array type", 2)]
+    // Nor does gcc go on to what does not convert.
+    [InlineData("a = 1;", "assignment to expression with array type")]
+    [InlineData("vla = 1;", "assignment to expression with array type")]
+    [InlineData("&x = 1;", "lvalue required as left operand of assignment")]
+    [InlineData("(x + 1) = p;", "lvalue required as left operand of assignment")]
+    [InlineData("*vp = 1;", "invalid use of void expression")]
+    [InlineData("a += p;", "assignment to expression with array type")]
     public void A_store_has_one_error(string statement, string error, int stores = 1)
     {
         var errors = Should.Throw<CompileException>(() => Emit(Program(statement))).Message.Split(": error: ")[1..];

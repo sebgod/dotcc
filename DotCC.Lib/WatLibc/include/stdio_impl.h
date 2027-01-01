@@ -2,8 +2,8 @@
 #define _STDIO_IMPL_H
 
 /* musl's src/internal/stdio_impl.h, for the wat target's libc. A program's <stdio.h> keeps FILE
-   opaque (dotcc's predefined type name), so inside the library FILE is musl's struct _IO_FILE,
-   defined before anything here names it. Two departures from musl:
+   opaque (dotcc's predefined type name), so inside the library FILE is musl's struct _IO_FILE.
+   Two departures from musl:
    - stdio takes no locks yet: FLOCK and FUNLOCK are empty and a FILE's lock stays -1, musl's own
      state for a program with one thread. A threaded program must not use one stream from two
      threads at once.
@@ -13,13 +13,15 @@
      __stdio_exit once a stream that can hold output back exists (__ofl_lock, setvbuf). The
      standard streams are unbuffered (see stdout.c). */
 
+/* Before <stdio.h>, so that its functions take the library's FILE here. */
+struct _IO_FILE;
+#define FILE struct _IO_FILE
+
 #include <stdio.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <sys/types.h>
 #include <features.h>
-
-#define FILE struct _IO_FILE
 
 #define UNGET 8
 

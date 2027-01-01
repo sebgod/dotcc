@@ -44,6 +44,10 @@ public abstract partial record CType
         var own => own,
     };
 
+    /// <summary>Whether this and <paramref name="other"/> are one integer type but for the sign, which <c>char</c> has in common with
+    /// both of its others.</summary>
+    internal bool DiffersInSign(CType other) => this is Prim { Integer: true } a && other is Prim { Integer: true } b && Rank(a) == Rank(b);
+
     /// <summary>What this type and <paramref name="other"/> make together where C asks for the composite of two compatible types
     /// (C11 6.2.7p3): the size of an array is known if one of them says it, and so is what a function takes. For types that are not
     /// compatible it is this one.</summary>

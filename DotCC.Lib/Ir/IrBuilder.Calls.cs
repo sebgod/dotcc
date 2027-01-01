@@ -4,10 +4,43 @@ using System.Collections.Generic;
 
 namespace DotCC.Ir;
 
-/// <summary>What a call passes: where there is no prototype (<c>int f();</c> before C23), whatever arguments there are, promoted (C11
-/// 6.5.2.2p6).</summary>
+/// <summary>What a call passes: the arguments that a prototype asks for (C11 6.5.2.2p2), each converted to its parameter, or without one
+/// (<c>int f();</c> before C23) whatever arguments there are, promoted (p6).</summary>
 internal sealed partial class IrBuilder
 {
+    // ---- with a prototype --------------------------------------------------
+
+    /// <summary>What this unit says about functions of the program that an earlier unit has declared in other words
+    /// (<see cref="DeclareFunc"/>). A call is checked against that, as each file is compiled alone.</summary>
+    private readonly Dictionary<Symbol, CType.Func> _declaredHere = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The type of <paramref name="value"/> as an operand (<see cref="OperandType"/>), by what this unit has declared.</summary>
+    private CType TypeToHere(CExpr value) => Unparen(value) switch
+    {
+        VarRef { Sym: { Kind: SymKind.Func } function } when _declaredHere.TryGetValue(function, out var here) => here,
+        Unary { Op: UnOp.AddrOf, Operand: VarRef { Sym.Kind: SymKind.Func } function } => TypeToHere(function),
+        Call { CalleeSym: { Kind: SymKind.Func } function } when _declaredHere.TryGetValue(function, out var here) => here.Return,
+        _ => OperandType(value),
+    };
+
+    /// <summary>Check and convert the arguments of a call to a function of type <paramref name="fn"/> (C11 6.5.2.2p2, p6 and p7).
+    /// <paramref name="name"/>: what the call names the function by, if it does.</summary>
+    private void PassArguments(List<CExpr> args, CType.Func fn, string? name, SrcPos pos)
+    {
+        var (given, taken) = (args.Count, fn.Params.Count);
+        if (!fn.NoPrototype && (given < taken || given > taken && !fn.Variadic))
+        {
+            var called = name is null ? "function" : $"function '{name}'";
+            ReportError($"too {(given < taken ? "few" : "many")} arguments to {called}; expected {(fn.Variadic ? "at least " : "")}{taken}, have {given}", pos);
+        }
+        for (var i = 0; i < given; i++)
+        {
+            if (i < taken) { args[i] = Converted(args[i], fn.Params[i], args[i].Pos, new(Storing.Argument, i + 1, name)); }
+            else if (args[i].Type.Unqualified is CType.VoidType && !IsErroneous(args[i])) { ReportError(VoidExpression, args[i].Pos); }
+            else { args[i] = Module.Promoted(args[i]); }
+        }
+    }
+
     /// <summary>A call through a function pointer. Its parameter types drive the same conversion of the arguments as a direct call's do
     /// (GH #230: <c>s.fn(0)</c> passes <c>null</c>).</summary>
     private static IndirectCall CallThrough(CExpr callee, CType.Func fn, List<CExpr> args)
@@ -15,6 +48,8 @@ internal sealed partial class IrBuilder
         var called = AsCalledWith(callee, fn, args);
         return new IndirectCall(called, args, (called.Type.Unqualified as CType.Func)?.Params ?? fn.Params) { Type = fn.Return };
     }
+
+    // ---- without one -------------------------------------------------------
 
     /// <summary>The type of a function that nothing declares. C90 has it declared by its call, as <c>extern int f();</c> (3.3.2.2).</summary>
     private static readonly CType.Func ImplicitFunction = new(CType.Int, [], Variadic: false) { NoPrototype = true };

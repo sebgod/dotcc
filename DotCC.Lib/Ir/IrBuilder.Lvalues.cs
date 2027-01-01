@@ -30,16 +30,22 @@ internal sealed partial class IrBuilder
     private static bool IsWholeArray(CExpr e) => e.Type.Unqualified is CType.Array || Unparen(e) is VarRef { Sym.IsVla: true };
 
     /// <summary>Bind the operand that <paramref name="store"/> stores to. It must be a modifiable lvalue (C11 6.5.16p2, 6.5.2.4p1,
-    /// 6.5.3.1p1).</summary>
+    /// 6.5.3.1p1). What is none has its error here, and no second one for the value.</summary>
     private CExpr BuildStored(Item operand, string store)
     {
         var place = BuildExpr(operand);
         var pos = SrcPos.From(operand);
         var array = IsWholeArray(place);
-        if (array && store == Assignment) { ReportError("assignment to expression with array type", pos); }
-        else if (place.Type.Unqualified is CType.VoidType) { ReportError("invalid use of void expression", pos); }
-        else if (array || !IsObject(place)) { ReportError($"lvalue required as {(store == Assignment ? "left operand of assignment" : store + " operand")}", pos); }
-        else { CheckNotReadOnly(place, pos, store); }
+        var refusal = array && store == Assignment ? "assignment to expression with array type"
+            : place.Type.Unqualified is CType.VoidType ? VoidExpression
+            : array || !IsObject(place) ? $"lvalue required as {(store == Assignment ? "left operand of assignment" : store + " operand")}"
+            : null;
+        if (refusal is not null)
+        {
+            ReportError(refusal, pos);
+            return Erroneous;
+        }
+        CheckNotReadOnly(place, pos, store);
         return ByAddress(place);
     }
 

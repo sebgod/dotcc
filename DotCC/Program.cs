@@ -106,6 +106,10 @@ internal static class Program
         {
             Description = "Warn on a non-empty switch case that falls through to the next label without a [[fallthrough]]; marker (C23). Off by default, like gcc/clang (needs -Wextra or an explicit opt-in). A comment such as /* fall through */ does NOT suppress it — dotcc strips comments in the preprocessor, so only the attribute does.",
         };
+        var permissiveOpt = new Option<bool>("-fpermissive")
+        {
+            Description = "Warn instead of stopping at what C90 compilers took and C99 took out: a pointer from an integer and the reverse, a pointer to another type, a return that does not fit its function, and a call of an undeclared function. As gcc's -fpermissive; -std=c90 does the same.",
+        };
         var sanitizeOpt = new Option<string?>("-fsanitize")
         {
             Description = "Enable a sanitizer. Only 'address' is modeled: routes the emitted program's malloc/calloc/realloc/free through a checked debug heap (redzone overflow + bad/double-free detection, a heap-only subset of clang's -fsanitize=address). DOTCC_DEBUG_HEAP=1 is the runtime-override equivalent.",
@@ -148,7 +152,7 @@ internal static class Program
         var root = new RootCommand("dotcc — a C compiler frontend that transpiles to .NET 10 / C# 14.")
         {
             inputArg, outOpt, emitOpt, targetOpt, preprocessOpt, includeOpt, defineOpt, compileOpt, sharedOpt, assemblyOpt, stdOpt,
-            pedanticOpt, pedanticErrorsOpt, wconversionOpt, wnoDiscardedQualifiersOpt, wimplicitFallthroughOpt, sanitizeOpt, posixPathsOpt, mdOpt, mmdOpt, mfOpt, mtOpt, linkOpt, libDirOpt, compileCommandsOpt,
+            pedanticOpt, pedanticErrorsOpt, wconversionOpt, wnoDiscardedQualifiersOpt, wimplicitFallthroughOpt, permissiveOpt, sanitizeOpt, posixPathsOpt, mdOpt, mmdOpt, mfOpt, mtOpt, linkOpt, libDirOpt, compileCommandsOpt,
         };
         // Accept-and-ignore unknown flags (-Wall, -O2, -g, -f*, -m*, …) instead
         // of erroring out, so dotcc survives being driven by ./configure / make,
@@ -203,6 +207,7 @@ internal static class Program
             if (!parse.GetValue(wnoDiscardedQualifiersOpt)) { warnings |= WarningFlags.DiscardedQualifiers; }
             if (parse.GetValue(wconversionOpt)) { warnings |= WarningFlags.Conversion; }
             if (parse.GetValue(wimplicitFallthroughOpt)) { warnings |= WarningFlags.ImplicitFallthrough; }
+            if (parse.GetValue(permissiveOpt)) { warnings |= WarningFlags.Permissive; }
             if (parse.GetValue(pedanticErrorsOpt)) { warnings |= WarningFlags.PedanticErrors; }
             else if (parse.GetValue(pedanticOpt)) { warnings |= WarningFlags.Pedantic; }
             // -fsanitize=address[,...]: enable the checked debug heap. Other

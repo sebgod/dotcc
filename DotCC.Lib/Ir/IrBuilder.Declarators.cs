@@ -510,10 +510,14 @@ internal sealed partial class IrBuilder
             default:
             {
                 var value = BuildExpr(init);
-                return StringArrayElems(arr, value)
-                    ?? throw new IrUnsupportedException(value is LitStr or LitU16Str or LitU32Str
-                        ? $"'{d.Name}': a string literal of this width cannot initialize an array of '{SpelledType(arr.Element)}'"
-                        : $"'{d.Name}': an array initializer must be an initializer list or a string literal");
+                if (StringArrayElems(arr, value) is { } text) { return text; }
+                if (value is LitStr or LitU16Str or LitU32Str)
+                {
+                    throw new IrUnsupportedException($"'{d.Name}': a string literal of this width cannot initialize an array of '{SpelledType(arr.Element)}'");
+                }
+                if (!IsErroneous(value)) { ReportError("invalid initializer", init); }
+                var sized = arr.Count is null ? arr with { Count = 1 } : arr;
+                return new(sized, elem, FlatCount(sized), []);
             }
         }
     }

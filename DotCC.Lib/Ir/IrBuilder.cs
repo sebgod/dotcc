@@ -217,6 +217,7 @@ internal sealed partial class IrBuilder
         _unitDefinitions.Clear();
         _definedHere.Clear();
         _signaturesHere.Clear();
+        _declaredHere.Clear();
         Module.IsObject = ObjectKey is not null;
         if (root.Content is C.TuEmpty)
         {
@@ -415,7 +416,7 @@ internal sealed partial class IrBuilder
         {
             gInit = Owned(sym, () => BuildInitValue(sym.Type, ii));
             if (ComputesWithLiteral(gInit)) { NotConstant(SrcPos.From(ii)); }
-            CheckConversion(gInit, sym.Type, SrcPos.From(ii), "initialization");
+            gInit = Converted(gInit, sym.Type, SrcPos.From(ii), new(Storing.Initialization));
             (gInit, flexible) = SplitFlexibleInit(gInit, SrcPos.From(ii));
             if (flexible is not null && sym.IsThreadLocal)
             {
@@ -1619,13 +1620,7 @@ internal sealed partial class IrBuilder
             case C.StmtIf or C.StmtIfElse or C.StmtWhile or C.StmtDoWhile or C.StmtForDecl or C.StmtForExpr or C.StmtSwitch:
                 return BuildControlStmt(it, pos);
             // `return;` has a null Expr (the optional slot absent).
-            case C.StmtReturn { Arg1: null }: return new Return(null) { Pos = pos };
-            case C.StmtReturn { Arg1: { } retExpr }:
-            {
-                var rv = BuildExpr(retExpr);
-                if (_currentRet is { } rt) { CheckConversion(rv, rt, pos, "return"); }
-                return new Return(rv) { Pos = pos };
-            }
+            case C.StmtReturn s: return BuildReturn(s.Arg1 is { } returned ? BuildExpr(returned) : null, pos);
             case C.StmtBreak: return BuildBreak(pos);
             case C.StmtContinue: return BuildContinue(pos);
             // A case/default label NESTED in a switch body statement (Duff's device).
@@ -1987,7 +1982,7 @@ internal sealed partial class IrBuilder
             {
                 slInit = BuildInitValue(sym.Type, ii);
                 CheckConstantStorage(slInit, SrcPos.From(ii));
-                CheckConversion(slInit, sym.Type, SrcPos.From(ii), "initialization");
+                slInit = Converted(slInit, sym.Type, SrcPos.From(ii), new(Storing.Initialization));
                 (slInit, flexible) = SplitFlexibleInit(slInit, SrcPos.From(ii));
             }
             PropagateNativeCallConv(sym, slInit);
@@ -2140,7 +2135,7 @@ internal sealed partial class IrBuilder
             if (d.Init is { } ii)
             {
                 sInit = BuildInitValue(sym.Type, ii);
-                CheckConversion(sInit, sym.Type, SrcPos.From(ii), "initialization");
+                sInit = Converted(sInit, sym.Type, SrcPos.From(ii), new(Storing.Initialization));
                 CheckNoFlexibleInit(sInit, SrcPos.From(ii));
             }
             PropagateNativeCallConv(sym, sInit);
@@ -2623,12 +2618,10 @@ internal sealed partial class IrBuilder
     {
         var le = BuildStored(l, Assignment);
         var re = BuildExpr(r);
-        // Plain `p = q` losing a pointee const is a qualifier discard (compound
-        // assignment doesn't convert the RHS to the LHS pointer type).
+        if (IsErroneous(le)) { return Erroneous; }
         if (op is not { } o)
         {
-            CheckConversion(re, le.Type, SrcPos.From(l), "assignment");
-            return new Assign(null, le, re) { Type = le.Type.Unqualified, IsLValue = false };
+            return new Assign(null, le, Converted(re, le.Type, SrcPos.From(l), new(Storing.Assignment))) { Type = le.Type.Unqualified, IsLValue = false };
         }
         re = Module.Promoted(re);
         if (!CheckOperands(o, le, re, SrcPos.From(l), ofVoid: VoidExpression)) { return Erroneous; }
@@ -2651,25 +2644,6 @@ internal sealed partial class IrBuilder
             "arithmetic on a pointer to an array of unknown extent", pos, _file));
 
         static bool UnknownExtent(CType t) => t.Unqualified is CType.Array a && (a.Count is null || UnknownExtent(a.Element));
-    }
-
-    /// <summary>Check an IMPLICIT conversion, of a value that is stored, passed or returned as
-    /// <paramref name="context"/> says. Between two structs there is none (<see cref="CheckSameStruct"/>).
-    /// Warn (gcc <c>-Wdiscarded-qualifiers</c>) when it
-    /// drops a <c>const</c> from a pointer's pointee — passing a <c>const T*</c>
-    /// where a <c>T*</c> is expected, or <c>p = q</c> with <c>p</c> a <c>T*</c> and
-    /// <c>q</c> a <c>const T*</c>. An explicit cast is the programmer's deliberate
-    /// override and is exempt, as is anything originating in a system header. Adding
-    /// const (<c>T*</c> → <c>const T*</c>) is always allowed.</summary>
-    private void CheckConversion(CExpr value, CType target, SrcPos pos, string context)
-    {
-        CheckSameStruct(value, target, pos, context);
-        if ((_warnings & WarningFlags.DiscardedQualifiers) == 0 || pos.IsSystemHeader || Unparen(value) is Cast) { return; }
-        if (PointeeOf(value.Type) is { } sp && PointeeOf(target) is { } tp && sp.IsConst && !tp.IsConst)
-        {
-            Diagnostics.Add(new Diagnostic(Severity.Warning,
-                $"{context} discards 'const' qualifier from pointer target type", pos, _file));
-        }
     }
 
     /// <summary>A <c>_Static_assert</c> declaration (file or block scope, one
@@ -2884,7 +2858,11 @@ internal sealed partial class IrBuilder
                     ImplicitDeclaration(name, SrcPos.From(calleeItem));
                     fn = ImplicitFunction;
                 }
-                else { BindAtomicFetch(name, args, SrcPos.From(calleeItem)); }
+                else
+                {
+                    BindAtomicFetch(name, args, SrcPos.From(calleeItem));
+                    ConvertAtomicValue(name, args);
+                }
             }
             if (sym is { Kind: SymKind.Var or SymKind.Param } && fn is null)
             {
@@ -2893,22 +2871,14 @@ internal sealed partial class IrBuilder
                 ReportError($"called object '{name}' is not a function or function pointer", calleeItem);
                 return Erroneous;
             }
-            // Passing a `const T*` where the parameter is a plain `T*` discards the
-            // pointee const (gcc -Wdiscarded-qualifiers). Only the fixed params are
-            // checked; a variadic tail has no declared type to compare against.
-            if (fn?.Params is { } ps)
+            if (fn is not null)
             {
-                var n = Math.Min(args.Count, ps.Count);
-                for (var i = 0; i < n; i++)
+                PassArguments(args, sym is not null && _declaredHere.TryGetValue(sym, out var here) ? here : fn, name, SrcPos.From(calleeItem));
+                if (sym is { Kind: SymKind.Var or SymKind.Param } && fn.NoPrototype && args.Count > 0)
                 {
-                    CheckConversion(args[i], ps[i], args[i].Pos, $"passing argument {i + 1} to '{name}'");
+                    CheckDefined(fn.Return, SrcPos.From(calleeItem));
+                    return CallThrough(BuildExpr(calleeItem), fn, args);
                 }
-            }
-            if (sym is { Kind: SymKind.Var or SymKind.Param } && fn is { NoPrototype: true } && args.Count > 0)
-            {
-                PromoteOpenArgs(args, fn);
-                CheckDefined(fn.Return, SrcPos.From(calleeItem));
-                return CallThrough(BuildExpr(calleeItem), fn, args);
             }
             // A fn-ptr VARIABLE / parameter callee rides along too: its field or local
             // may be spelled differently from the C name (a block-scope static's
@@ -2919,7 +2889,6 @@ internal sealed partial class IrBuilder
             // operand types vary): an undeclared one has its standard result type, not an
             // implicit int.
             var type = fn?.Return ?? (sym is null ? GenericBuiltinResult(name, args) : null) ?? CType.Int;
-            PromoteOpenArgs(args, fn);
             CheckDefined(type, SrcPos.From(calleeItem));
             return new Call(name, args, fn is { NoPrototype: true } ? TakenBy(calleeSym, name, args) : fn?.Params, calleeSym) { Type = type };
         }
@@ -2949,17 +2918,9 @@ internal sealed partial class IrBuilder
             ReportError($"{called} is not a function or function pointer", calleeItem);
             return Erroneous;
         }
-        PromoteOpenArgs(args, calleeFn);
+        PassArguments(args, calleeFn, NameOfPlace(callee), SrcPos.From(calleeItem));
         CheckDefined(calleeFn.Return, SrcPos.From(calleeItem));
         return CallThrough(callee, calleeFn, args);
-    }
-
-    /// <summary>The integer promotions of the arguments a call passes to the <c>...</c> of <paramref name="fn"/>, or to one without a
-    /// prototype (C11 6.5.2.2p6 and p7), where an argument's own type does not say so (<see cref="IrModule.Promoted"/>).</summary>
-    private void PromoteOpenArgs(List<CExpr> args, CType.Func? fn)
-    {
-        if (fn is not ({ Variadic: true } or { NoPrototype: true })) { return; }
-        for (var i = fn.Params.Count; i < args.Count; i++) { args[i] = Module.Promoted(args[i]); }
     }
 
     /// <summary>An identifier expression <paramref name="name"/> that no declaration in scope
@@ -2980,8 +2941,7 @@ internal sealed partial class IrBuilder
     /// an error from C99 on as gcc 14 and clang 16 make it, and a warning under <c>-std=c90</c>,
     /// where the program may still define the function later.</summary>
     private void ImplicitDeclaration(string name, SrcPos pos) =>
-        Diagnostics.Add(new Diagnostic(Dialect.Version >= 1999 ? Severity.Error : Severity.Warning,
-            $"implicit declaration of function '{name}'", pos, _file));
+        Diagnostics.Add(new Diagnostic(SinceC99, $"implicit declaration of function '{name}'", pos, _file));
 
     /// <summary>The result type of a C11 <c>&lt;stdatomic.h&gt;</c> generic function (7.17):
     /// the atomic object's non-atomic type for a load, an exchange or a fetch-and-modify,

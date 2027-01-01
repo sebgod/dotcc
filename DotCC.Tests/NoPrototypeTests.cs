@@ -11,7 +11,8 @@ namespace DotCC.Tests;
 
 /// <summary>
 /// A function declared as <c>int f();</c>, which before C23 does not say what it takes (C11 6.7.6.3p14). A call passes what the arguments
-/// are promoted to (6.5.2.2p6), and C# and wasm need to know the types for it: the definition has them, wherever it is. End to end in the fixture <c>no-prototype/</c>.
+/// are promoted to (6.5.2.2p6), and C# and wasm need to know the types for it: the definition has them, wherever it is. What such a
+/// type goes with is in <see cref="ConversionTests"/>. End to end in the fixture <c>no-prototype/</c>.
 /// </summary>
 public sealed class NoPrototypeTests
 {

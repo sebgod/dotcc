@@ -54,12 +54,14 @@ internal sealed partial class IrBuilder
         if (_symbols.Resolve(sig.Name) is { Kind: SymKind.Func } visible)
         {
             visible.Type = visible.Type.CompositeWith(SignatureType(sig));   // C11 6.2.7p4
+            if (_declaredHere.TryGetValue(visible, out var here) && here.CompositeWith(SignatureType(sig)) is CType.Func both) { _declaredHere[visible] = both; }
             return visible;
         }
         if (_symbols.AtFile(sig.Name) is { Kind: SymKind.Func } hidden) { return _symbols.DeclareAlias(hidden); }
         if (!sig.IsStatic && _externalFunctions.TryGetValue(sig.Name, out var external))
         {
             NoteSignatureHere(external, sig);
+            _declaredHere[external] = SignatureType(sig);
             return _symbols.DeclareAlias(external);
         }
         var sym = new Symbol
@@ -107,6 +109,7 @@ internal sealed partial class IrBuilder
         // The definition says what the parameters are, which a declaration `int f();` before it need not (C11 6.7.6.3p14).
         sym.Type = SignatureType(sig).CompositeWith(sym.Type);
         _signaturesHere.Remove(sym);
+        _declaredHere.Remove(sym);
         _unitDefinitions.Add(sym);
         if (!sym.IsTuLocal)
         {

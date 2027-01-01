@@ -574,27 +574,6 @@ internal sealed partial class IrBuilder
         return found;
     }
 
-    // ---- conversions -----------------------------------------------------
-
-    /// <summary>A struct or union converts to no other, not even to one with the same tag from another scope (C11 6.5.16.1p1);
-    /// gcc's errors. <paramref name="context"/>: see <see cref="CheckConversion"/>.</summary>
-    private void CheckSameStruct(CExpr value, CType target, SrcPos pos, string context)
-    {
-        if (target.Unqualified is not CType.Named to || value.Type.Unqualified is not CType.Named from || to.Name == from.Name
-            || !_structFields.ContainsKey(to.Name) || !_structFields.ContainsKey(from.Name))
-        {
-            return;
-        }
-        var (wanted, given) = (SpelledType(to), SpelledType(from));
-        ReportError(context switch
-        {
-            "assignment" => $"incompatible types when assigning to type '{wanted}' from type '{given}'",
-            "initialization" => $"incompatible types when initializing type '{wanted}' using type '{given}'",
-            "return" => $"incompatible types when returning type '{given}' but '{wanted}' was expected",
-            _ => $"incompatible types when {context}, '{wanted}' from '{given}'",
-        }, pos);
-    }
-
     // ---- messages --------------------------------------------------------
 
     /// <summary>The kind of the tag that each type has.</summary>

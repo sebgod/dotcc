@@ -378,7 +378,7 @@ internal sealed partial class IrBuilder
                     cursor.Push((child, 0));
                     continue;
                 case InitVal v:
-                    node.Store(index, v.Value);
+                    node.Store(index, Converted(v.Value, type, v.Value.Pos, new(Storing.Initialization)));
                     Advance(cursor);
                     return;
                 default:
@@ -413,7 +413,8 @@ internal sealed partial class IrBuilder
             FillAggregate(node, group.Items);
             return node;
         }
-        return BracedScalar(group);
+        var value = BracedScalar(group);
+        return Converted(value, type, value.Pos, new(Storing.Initialization));
     }
 
     /// <summary>A scalar written in braces, <c>{ 5 }</c> (C11 6.7.9p11).</summary>
@@ -699,7 +700,7 @@ internal sealed partial class IrBuilder
             return lit;
         }
         var items = ParseInitList(initListItem);
-        if (items is [InitVal one]) { return new Cast(type, one.Value) { Type = type, FromLiteral = true }; }
+        if (items is [InitVal one]) { return new Cast(type, Converted(one.Value, type, one.Value.Pos, new(Storing.Initialization))) { Type = type, FromLiteral = true }; }
         throw new IrUnsupportedException($"compound literal of non-aggregate type '{SpelledType(type)}' needs exactly one value");
     }
 

@@ -42,4 +42,17 @@ internal sealed partial class IrBuilder
             args[1] = new Binary(BinOp.Mul, Signed(args[1]), size) { Type = CType.Long, UsualConversions = true, Pos = args[1].Pos };
         }
     }
+
+    /// <summary>The value that C11's <paramref name="name"/> stores, if it is one of the generic functions that do, converts to the type of
+    /// the atomic object (7.17.7.1, 7.17.7.3, 7.17.7.4). gcc's macros initialize an object of that type with it, and say so.</summary>
+    private void ConvertAtomicValue(string name, List<CExpr> args)
+    {
+        var stored = (name.EndsWith("_explicit", StringComparison.Ordinal) ? name[..^"_explicit".Length] : name) switch
+        {
+            "atomic_init" or "atomic_store" or "atomic_exchange" => 1,
+            "atomic_compare_exchange_strong" or "atomic_compare_exchange_weak" => 2,
+            _ => int.MaxValue,
+        };
+        if (stored < args.Count && PointeeOf(args[0].Type) is { } type) { args[stored] = Converted(args[stored], type, args[stored].Pos, new(Storing.Initialization)); }
+    }
 }

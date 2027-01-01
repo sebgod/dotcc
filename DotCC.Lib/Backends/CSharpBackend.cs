@@ -2294,6 +2294,12 @@ internal sealed partial class CSharpBackend
             text = "null";
             return true;
         }
+        // A function is never null, so it is a 1 as a `_Bool`, and C# converts no method group to one.
+        if (tgt is CType.Prim { Name: "_Bool" } && UnparenIsFunc(value))
+        {
+            text = "true";
+            return true;
+        }
         // A complex number into a real type is its real part (C11 6.3.1.7p2), and an enum, a 128-bit integer or a binary128 one is the
         // real part of a complex number. C# has no conversion for the one, and none without a cast for the other.
         if (src is CType.ComplexType && tgt.IsArithmetic

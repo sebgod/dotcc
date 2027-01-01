@@ -88,6 +88,8 @@ const-cast-unchecked
 const-qualifiers
 constant-casts
 constructor-atexit
+conversions
+conversions-c90
 cs-contextual-tags
 cs-contextual-tags-enum
 cs-contextual-tags-union

@@ -3,6 +3,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
 using DotCC;
 using Shouldly;
 using Xunit;
@@ -997,6 +999,31 @@ public sealed class WatBackendTests
         wat.ShouldNotContain("$strcmp");
         Wat("int main(void){ return 0; }").ShouldNotContain("$strlen");
     }
+
+    [Fact]
+    public void Every_file_of_the_library_compiles()
+    {
+        // One program that needs them all. Where a check refuses one of them, only a program that
+        // calls that function would show it otherwise, and most are called in the opt-in oracle
+        // alone, or not at all.
+        const string prefix = "DotCC.WatLibc.";
+        var files = typeof(Compiler).Assembly.GetManifestResourceNames()
+            .Where(n => n.StartsWith(prefix, StringComparison.Ordinal) && n.EndsWith(".c", StringComparison.Ordinal))
+            .Select(n => n[prefix.Length..^2]).ToLookup(DefinesFunction);
+        var functions = files[true].ToList();
+        functions.Count.ShouldBeGreaterThan(300);
+        var wat = Wat("#include <stdlib.h>\n"
+            + string.Concat(functions.Where(f => f != "malloc").Select(f => $"extern int {f}();\n"))
+            + string.Concat(files[false].Select(o => $"extern char {o}[];\n"))
+            + "int main(void){ void *volatile p;\n"
+            + string.Concat(files.SelectMany(kind => kind).Select(name => $"p = (void *){name};\n")) + "return p == 0; }");
+        functions.Except(Regex.Matches(wat, @"^  \(func \$(\S+)", RegexOptions.Multiline).Select(m => m.Groups[1].Value)).ShouldBeEmpty();
+    }
+
+    /// <summary>Whether the library's file <paramref name="name"/> defines a function of that name, not an object.</summary>
+    private static bool DefinesFunction(string name) =>
+        Compiler.WatLibc.Unit(name) is { } source
+        && Regex.IsMatch(Encoding.UTF8.GetString(source.Span), $@"^[^#\s][^\n;=]*\b{Regex.Escape(name)}\)?\s*\(", RegexOptions.Multiline);
 
     [Fact]
     public void A_programs_own_definition_of_a_libc_name_wins()

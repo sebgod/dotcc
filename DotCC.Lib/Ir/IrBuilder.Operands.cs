@@ -32,13 +32,13 @@ internal sealed partial class IrBuilder
     /// gcc mostly an <c>unsigned int</c>, and what either means is taken.</summary>
     private static bool AreCompatible(CType a, CType b) => a.IsCompatibleWith(b, (e, t) => t.IsInteger && t.SizeOf == e.SizeOf);
 
-    /// <summary>Whether two pointers lead to compatible types, whatever qualifiers these have.</summary>
+    /// <summary>Whether two pointers lead to compatible types, whether or not these are <c>const</c> or <c>volatile</c>.</summary>
     private static bool LeadToOneType(CType a, CType b)
     {
         return a is CType.Pointer { Pointee: var to } && b is CType.Pointer { Pointee: var other } ? AreCompatible(Bare(to), Bare(other)) : AreCompatible(a, b);
 
-        // The qualifiers of an array are its elements'.
-        static CType Bare(CType t) => t is CType.Array a ? a with { Element = Bare(a.Element) } : t.Unqualified;
+        // The qualifiers of an array are its elements'. An `_Atomic` type is another than the one without.
+        static CType Bare(CType t) => t is CType.Array a ? a with { Element = Bare(a.Element) } : t.Unqualified.WithQuals(t.Quals & TypeQual.Atomic);
     }
 
     /// <summary><c>struct</c> or <c>union</c>, as the messages name what is neither a number nor a pointer.</summary>
@@ -174,11 +174,10 @@ internal sealed partial class IrBuilder
         if (IsErroneous(then) || IsErroneous(els)) { return false; }
         var (a, b) = (Decayed(then.Type), Decayed(els.Type));
         if (a is CType.VoidType || b is CType.VoidType || IsNumber(a) && IsNumber(b) || a.Equals(b)) { return true; }
-        static bool IsVoidPointer(CType t) => t is CType.Pointer { Pointee.Unqualified: CType.VoidType };
         string message;
         if (IsPointerOperand(a) && IsPointerOperand(b))
         {
-            if (LeadToOneType(a, b) || IsVoidPointer(a) || IsVoidPointer(b)) { return true; }
+            if (LeadToOneType(a, b) || LeadsToVoid(a) || LeadsToVoid(b)) { return true; }
             message = "pointer type mismatch in conditional expression";
         }
         else if (IsPointerOperand(a) && b.IsInteger || a.IsInteger && IsPointerOperand(b))
