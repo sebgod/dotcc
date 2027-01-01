@@ -1637,7 +1637,7 @@ internal sealed partial class IrBuilder
             // BuildSwitch handles the top-level ones; a nested one reaches here.
             case C.CaseLabel cl:
                 CheckCaseLabel(it);
-                return new CaseLabelStmt(BuildExpr(cl.Arg1), BuildStmt(cl.Arg3)) { Pos = pos };
+                return new CaseLabelStmt(BuildCaseExpr(cl, it), BuildStmt(cl.Arg3)) { Pos = pos };
             case C.DefaultLabel dl:
                 CheckCaseLabel(it);
                 return new CaseLabelStmt(null, BuildStmt(dl.Arg2)) { Pos = pos };
@@ -1655,12 +1655,15 @@ internal sealed partial class IrBuilder
     /// label follows body statements and stacking consecutive labels into one
     /// section. Control never reaches what stands before the first label, but a name
     /// declared there is in scope in the whole body (C11 6.8.4.2p7 has the example),
-    /// so its storage goes ahead of the switch, in a block with it.</summary>
+    /// so its storage goes ahead of the switch, in a block with it.
+    /// The switch compares in the promoted type of its controlling expression (C11 6.8.4.2p5): the subject of the
+    /// <see cref="Switch"/> has that type, and so has every label (<see cref="CaseLabelValue"/>).</summary>
     private CStmt BuildSwitch(C.StmtSwitch s, SrcPos pos)
     {
         var subject = BuildExpr(s.Arg2);
         CheckSwitched(subject, s.Arg2);
         var point = TakeSetjmp(ref subject);
+        var promoted = Module.PromotedBitField(subject) ?? CType.IntegerPromote(subject.Type);
         var raw = new List<Item>();
         if (s.Arg4.Content is C.Block { Arg2: { } stmtList }) { FlattenStmts(stmtList, raw.Add); }
 
@@ -1696,7 +1699,9 @@ internal sealed partial class IrBuilder
             switch (it.Content)
             {
                 case C.CaseLabel cl:
-                    Label(it, BuildExpr(cl.Arg1));
+                    var value = CaseLabelValue(BuildCaseExpr(cl, it), promoted);
+                    CheckCaseInRange(value, subject, it);
+                    Label(it, value);
                     Walk(cl.Arg3);
                     break;
                 case C.DefaultLabel dl:
@@ -1731,9 +1736,98 @@ internal sealed partial class IrBuilder
         Flush();
         _symbols.ExitScope();
         if ((_warnings & WarningFlags.ImplicitFallthrough) != 0) { CheckImplicitFallthrough(sections); }
-        var result = After(point, new Switch(Module.Promoted(subject), sections) { Pos = pos });
+        // A cast where the type the subject has is not the one it is compared in: a char, a short, a _Bool, a narrow
+        // bit-field or an enum with a small underlying type.
+        var compared = promoted.Unqualified.Equals(CType.OperandType(subject.Type).Unqualified) && Module.PromotedBitField(subject) is null
+            ? subject
+            : new Cast(promoted, subject) { Type = promoted, Pos = subject.Pos };
+        var result = After(point, new Switch(compared, sections) { Pos = pos });
         return ahead.Count == 0 ? result : new Block([.. ahead, result]) { Pos = pos };
     }
+
+    /// <summary>The expression of a <c>case</c> label, which must be an integer constant expression: one that
+    /// evaluates a comma operator or a string literal is none (C11 6.6p3, p6), though both fold here.</summary>
+    private CExpr BuildCaseExpr(C.CaseLabel label, Item at)
+    {
+        var expr = BuildExpr(label.Arg1);
+        if (EvaluatesNonConstant(expr))
+        {
+            Diagnostics.Add(new Diagnostic(Severity.Error, "case label does not reduce to an integer constant", SrcPos.From(at), _file));
+        }
+        return expr;
+    }
+
+    /// <summary>Whether <paramref name="e"/> evaluates a comma operator or a string literal. An operand that is not
+    /// evaluated may hold either: that of <c>sizeof</c>, and what a constant condition passes over.</summary>
+    private bool EvaluatesNonConstant(CExpr e)
+    {
+        switch (e)
+        {
+            case CommaOp or CommaSeq or LitStr or LitU16Str or LitU32Str: return true;
+            case SizeOfExpr: return false;
+            case CondExpr c when ConstEval(c.Cond) is { } chosen:
+                return EvaluatesNonConstant(c.Cond) || EvaluatesNonConstant(chosen != 0 ? c.Then : c.Else);
+            case Binary { Op: BinOp.LogAnd } b when ConstEval(b.Left) == 0: return EvaluatesNonConstant(b.Left);
+            case Binary { Op: BinOp.LogOr } b when ConstEval(b.Left) is { } left && left != 0: return EvaluatesNonConstant(b.Left);
+            default:
+                var found = false;
+                ExprOperands.Map(e, OperandUse.Value, (operand, _) =>
+                {
+                    found |= EvaluatesNonConstant(operand);
+                    return operand;
+                });
+                return found;
+        }
+    }
+
+    /// <summary>gcc's <c>-Wswitch-outside-range</c>, on by default there: a label that no value of the controlling
+    /// expression's own type, the one before promotion, can equal. The case dotcc's unsigned plain <c>char</c> makes
+    /// likely is <c>case -1:</c> on a <c>char</c> (documented divergence, docs/C-SUPPORT.md).</summary>
+    private void CheckCaseInRange(CExpr label, CExpr subject, Item at)
+    {
+        if (subject.Type.Unqualified is not CType.Prim { Integer: true, Bytes: < 4 } own
+            || Module.PromotedBitField(subject) is not null
+            || ConstEval128(label) is not { } value)
+        {
+            return;
+        }
+        var (min, max) = own.Name == "_Bool" ? (System.Int128.Zero, System.Int128.One) : own.Range;
+        var message = value < min ? "case label value is less than minimum value for type"
+            : value > max ? "case label value exceeds maximum value for type"
+            : null;
+        if (message is not null)
+        {
+            Diagnostics.Add(new Diagnostic(Severity.Warning, message, SrcPos.From(at), _file));
+        }
+    }
+
+    /// <summary>A <c>case</c> label as C compares it: converted to <paramref name="promoted"/>, the promoted type of the
+    /// controlling expression (C11 6.8.4.2p5), and written as the constant it comes to, so <c>sizeof(int)</c>,
+    /// <c>(_Bool)7</c> and <c>-1</c> beside an unsigned subject are plain integers in every target. An enumerator or a
+    /// literal that already is that constant keeps its spelling. A label that does not fold stays as written.</summary>
+    private CExpr CaseLabelValue(CExpr label, CType promoted)
+    {
+        if (promoted.Unqualified is not CType.Prim { Integer: true, Bits: <= 64 } type || ConstEval128(label) is not { } value)
+        {
+            return label;
+        }
+        var converted = type.Wrap(value);
+        if (converted == value && SpellsItsValue(label, type)) { return label; }
+        return new LitInt(converted.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            converted <= long.MaxValue ? (long)converted : null) { Type = type, Pos = label.Pos };
+    }
+
+    /// <summary>Whether <paramref name="label"/>, whose value <paramref name="type"/> holds, can stand as written where a
+    /// constant of that type is wanted: an enumerator of an <c>int</c> enum or of one that promotes to the type, or a
+    /// literal of the type, negated only where the type has a sign.</summary>
+    private static bool SpellsItsValue(CExpr label, CType.Prim type) => label switch
+    {
+        Paren p => SpellsItsValue(p.Inner, type),
+        EnumConstRef e => CType.IntegerPromote(e.Type).Unqualified.Equals(type) || CType.OperandType(e.Type).Unqualified.Equals(CType.Int),
+        LitInt => label.Type.Unqualified.Equals(type),
+        Unary { Op: UnOp.Neg, Operand: LitInt } => type.Signed && label.Type.Unqualified.Equals(type),
+        _ => false,
+    };
 
     /// <summary>What a statement before a switch's first label leaves behind: the storage of the variables it declares. No
     /// initializer runs (a <c>constexpr</c> variable is its value, and keeps it), nor does anything else, so a label in it,

@@ -14,6 +14,7 @@ enum Color : unsigned char {
 
 enum : long long { Big = 1LL << 40 };
 typedef enum : unsigned char { Low, High = 200 } Small;
+enum Mask : unsigned { MASK_NONE };
 
 int main(void) {
     enum Color c = Blue;
@@ -22,5 +23,7 @@ int main(void) {
     Small s = High;
     printf("%d %d\n", (int)sizeof(Big), (int)sizeof(Small));   /* 8 1 */
     printf("%lld %d\n", Big >> 20, (int)s);   /* 1048576 200 */
+    enum Mask mask = (enum Mask)-2;   /* a cast past the fixed type's range wraps */
+    printf("%u\n", (unsigned)mask);   /* 4294967294 */
     return 0;
 }
