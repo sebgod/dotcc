@@ -330,6 +330,7 @@ unit-types
 unsigned-constant-wrap
 usual-arith-conv
 varargs
+variadic-library-pointers
 variadic-pointers
 void-pointer-arithmetic
 void-ternary-stmt

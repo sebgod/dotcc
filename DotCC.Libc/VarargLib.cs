@@ -39,6 +39,8 @@ public readonly struct VaArg
     // variadic actual). char/short → int and float → double happen via the
     // standard implicit conversion before reaching these (C's promotions).
     public static implicit operator VaArg(byte v) => new(v, 0);
+    // wchar_t (C# char) and unsigned short: without this, C# finds int and uint equally good for either.
+    public static implicit operator VaArg(ushort v) => new(v, 0);
     public static implicit operator VaArg(int v) => new(v, 0);
     public static implicit operator VaArg(uint v) => new(v, 0);
     public static implicit operator VaArg(long v) => new(v, 0);
