@@ -12,8 +12,9 @@ namespace DotCC;
 /// purpose: ISO renamed the original C89 standard to C90 with no semantic
 /// change, so the single canonical spelling is enough. <c>gnu*</c>
 /// variants are also omitted: the GNU extensions dotcc implements
-/// (<c>__attribute__((...))</c>, <c>__thread</c>, the <c>__atomic_*</c>
-/// builtins) are reserved spellings it accepts in every dialect, and the
+/// (<c>__attribute__((...))</c>, <c>__thread</c>, the alternate keywords like
+/// <c>__inline__</c>, the <c>__atomic_*</c> builtins) are reserved spellings it
+/// accepts in every dialect, and the
 /// ones it does not (<c>({…})</c> statement expressions, nested functions,
 /// case ranges) would not become available under a flag, so a parallel
 /// <c>gnu</c> surface would be dead toggle space.

@@ -1232,15 +1232,33 @@ internal sealed partial class IrBuilder
     /// <summary>`_Alignof(Type)` (C11 §6.5.3.4) — fold to the layout model's ABI
     /// alignment as a <c>size_t</c>-typed literal (an integer constant expression,
     /// so it flows into <c>_Static_assert</c> / array bounds / case labels like an
-    /// enum constant). Gated C11.</summary>
+    /// enum constant). Gated C11, but for GCC's own spelling <c>__alignof__</c>.</summary>
     private CExpr FoldAlignof(C.AlignofType a, Item it)
     {
-        Gate(2011, "_Alignof", it);
+        var keyword = Tok(a.Arg0);
+        if (keyword != DialectKeywordRewriter.GnuAlignof) { Gate(2011, "_Alignof", it); }
         var type = TypeNameType(a.Arg2, TypeNameSite.Alignof);
-        CheckSizeofType(type, a.Arg2, "_Alignof");
-        var align = AlignOfConst(type);
-        return new LitInt(align.ToString(System.Globalization.CultureInfo.InvariantCulture), align) { Type = CType.SizeT };
+        CheckSizeofType(type, a.Arg2, keyword);
+        return Alignment(AlignOfConst(type));
     }
+
+    /// <summary>GNU's <c>__alignof__ expr</c>, which gcc takes with C11's spelling too: the alignment of the object that the operand
+    /// names, or else of its type. A member has the one that its struct gives it; an <c>_Alignas</c> on a variable does nothing in
+    /// dotcc, here as anywhere. The operand is not evaluated.</summary>
+    private CExpr FoldAlignofExpr(C.AlignofExpr a, Item it)
+    {
+        if (Tok(a.Arg0) != DialectKeywordRewriter.GnuAlignof) { _gate?.Report("ISO C does not allow '_Alignof (expression)'", it.Position.Line); }
+        var operand = Unparen(BuildUnread(a.Arg1));
+        if (operand is VarRef { Sym.Kind: SymKind.Func }) { return Alignment(1); }   // gcc's answer: code has none
+        var member = operand as Member;
+        if (member is not null && Module.FieldOf(member) is { IsBitField: true }) { ReportError("'__alignof' applied to a bit-field", a.Arg1); }
+        else { CheckSizeofType(operand.Type, a.Arg1, DialectKeywordRewriter.GnuAlignof); }
+        return Alignment((member is null ? null : Module.AlignOfMember(member)) ?? AlignOfConst(OperandType(operand)));
+    }
+
+    /// <summary>The value of an <c>_Alignof</c>.</summary>
+    private static LitInt Alignment(int align) =>
+        new(align.ToString(System.Globalization.CultureInfo.InvariantCulture), align) { Type = CType.SizeT };
 
     /// <summary>C11 §6.5.1.1 `_Generic(ctrl, T1: e1, …, default: eD)` — type-generic
     /// selection, resolved entirely at lowering time (exactly as a native C compiler
@@ -2184,6 +2202,7 @@ internal sealed partial class IrBuilder
             // like sizeof), so it composes with _Static_assert / array bounds /
             // case labels with no IR node of its own.
             C.AlignofType a => FoldAlignof(a, it),
+            C.AlignofExpr a => FoldAlignofExpr(a, it),
             C.GenericSelect g => BuildGenericSelect(g, it),
             C.OffsetofExpr o => BuildOffsetof(o),
             // `va_arg(ap, T)` — special syntax (its 2nd operand is a type).

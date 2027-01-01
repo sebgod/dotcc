@@ -1,0 +1,1 @@
+GCC's alternate keywords and attributes, which MSVC does not have.
