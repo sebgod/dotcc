@@ -2225,11 +2225,14 @@ internal sealed partial class IrBuilder
         var cond = BuildExpr(t.Arg0);
         var then = BuildExpr(t.Arg2);
         var els = BuildExpr(t.Arg4);
+        // One arm without a value, which GNU C takes, makes the whole one.
+        if (then.Type.Unqualified is CType.VoidType || els.Type.Unqualified is CType.VoidType) { (then, els) = (Discarded(then), Discarded(els)); }
         // Result type: arithmetic arms reconcile per the usual conversions, pointer arms by a
         // rule of their own, and else it is the then-arm's.
-        if (then.Type.IsArithmetic && els.Type.IsArithmetic) { (then, els) = (Module.Promoted(then), Module.Promoted(els)); }
-        var ty = then.Type.IsArithmetic && els.Type.IsArithmetic ? CType.UsualArithmetic(then.Type, els.Type)
-               : PointerOfArms(then, els) ?? then.Type;
+        var numbers = IsNumber(then.Type) && IsNumber(els.Type);
+        if (numbers) { (then, els) = (Module.Promoted(then), Module.Promoted(els)); }
+        var ty = numbers ? BinaryType(BinOp.Add, then.Type, els.Type) : PointerOfArms(then, els) ?? then.Type;
+        if (numbers && IsComplexType(ty)) { (then, els) = (AsComplex(then), AsComplex(els)); }
         // A null pointer constant arm opposite a pointer is that pointer type's null (C11
         // 6.5.15p6), as for == (Rel): dlmalloc's `m->top == 0 ? 0 : segment_holding(...)`.
         if (IsPointerOperand(ty))
@@ -2238,6 +2241,8 @@ internal sealed partial class IrBuilder
             if (IsNullPointerConstant(els)) { els = new NullPtr { Type = ty }; }
         }
         return new CondExpr(cond, then, els) { Type = ty, UsualConversions = true };
+
+        static CExpr AsComplex(CExpr number) => IsComplexType(number.Type) ? number : new Cast(CType.Complex, number) { Type = CType.Complex, Pos = number.Pos };
     }
 
     /// <summary>The pointer type of a conditional with a pointer in either arm, or null. An array arm is a pointer to its element
@@ -2261,6 +2266,7 @@ internal sealed partial class IrBuilder
         {
             (base_, idx) = (idx, base_);
         }
+        idx = Count(idx);
         var elem = base_.Type switch
         {
             CType.Pointer p => p.Pointee,
@@ -2360,9 +2366,15 @@ internal sealed partial class IrBuilder
         // `(void)X`: X is evaluated and its value discarded. A void cast node keeps X's own
         // type on X, so each backend sees what X produces (the wat backend drops it; C#,
         // which has no void cast, renders X in statement position).
-        if (target is CType.VoidType)
+        if (target.Unqualified is CType.VoidType)
         {
             return Unparen(operand) is Cast { Target: CType.VoidType } ? operand : new Cast(CType.Void, operand) { Type = CType.Void, Pos = operand.Pos };
+        }
+        // A struct is only cast to what it is. A union made of the value of a member is an initialized one (GNU C).
+        if (target.Unqualified is CType.Named named && operand.Type.Unqualified.Equals(named)) { return operand with { IsLValue = false }; }
+        if (IsUnionType(target) && target.Unqualified is CType.Named union && MemberOfType(union.Name, ValueType(operand)) is { } member)
+        {
+            return new StructInit([new FieldInit(member.Name, member.Type, operand)]) { Type = union };
         }
         // `(void *)0`, the headers' NULL: the null pointer constant, typed void* (C11
         // 6.3.2.3p3), the same node C23 `nullptr` builds.
@@ -2407,6 +2419,10 @@ internal sealed partial class IrBuilder
         return new Cast(target, operand) { Type = target };
     }
 
+    /// <summary><paramref name="value"/> without its value: cast to <c>void</c>, unless it has none.</summary>
+    private static CExpr Discarded(CExpr value) => value.Type.Unqualified is CType.VoidType
+        ? value : new Cast(CType.Void, value) { Type = CType.Void, Pos = value.Pos };
+
     /// <summary>True when <paramref name="it"/> (peeling redundant parens) is a
     /// direct call to <c>dlsym</c> — the one native-code-address producer dotcc
     /// recognises, so casting it to a function-pointer type marks that type
@@ -2448,6 +2464,8 @@ internal sealed partial class IrBuilder
         {
             // Either operand may be the pointer; the other, an integer, has no pointed-to type.
             ReportUnknownRowStep(PointeeOf(le.Type) is null ? re : le, SrcPos.From(l));
+            if (IsPointerOperand(Decayed(le.Type))) { re = Count(re); }
+            else if (IsPointerOperand(Decayed(re.Type))) { le = Count(le); }
         }
         // A shift promotes its operands independently (C11 6.5.7p3).
         return new Binary(op, le, re) { Type = BinaryType(op, le.Type, re.Type), UsualConversions = op is not (BinOp.Shl or BinOp.Shr) };
@@ -2458,18 +2476,18 @@ internal sealed partial class IrBuilder
         var le = BuildExpr(l);
         var re = BuildExpr(r);
         // && and || test each operand against 0, which its promotion does not change.
-        if (op is not (BinOp.LogAnd or BinOp.LogOr)) { (le, re) = (Module.Promoted(le), Module.Promoted(re)); }
-        // C11 6.5.9p5: comparing a pointer (or function pointer) with a null
-        // pointer constant converts the constant to the pointer's type. C# will
-        // not compare `int*` with `int` (CS0019), so the `0` becomes the typed
-        // null pointer (GH #230).
-        if (op is BinOp.Eq or BinOp.Ne)
+        if (op is not (BinOp.LogAnd or BinOp.LogOr))
         {
-            if (IsPointerOperand(le.Type) && IsNullPointerConstant(re)) { re = new NullPtr { Type = le.Type }; }
-            else if (IsPointerOperand(re.Type) && IsNullPointerConstant(le)) { le = new NullPtr { Type = re.Type }; }
+            (le, re) = (Module.Promoted(le), Module.Promoted(re));
+            // C# will not compare `int*` with `int` (CS0019), so the `0` becomes the typed null pointer (GH #230).
+            (le, re) = ComparedWithPointer(le, re, SrcPos.From(l));
         }
         return new Binary(op, le, re) { Type = CType.Int, UsualConversions = true };
     }
+
+    /// <summary>A number of elements that a pointer moves by. None is beyond 64 bits, and C# moves one by no <c>Int128</c>.</summary>
+    private static CExpr Count(CExpr number) => number.Type.Unqualified is CType.Prim { Integer: true, Bytes: 16 }
+        ? new Cast(CType.Long, number) { Type = CType.Long, Pos = number.Pos } : number;
 
     /// <summary>A pointer or function-pointer operand of <c>==</c> / <c>!=</c>.</summary>
     private static bool IsPointerOperand(CType t) => t.Unqualified is CType.Pointer or CType.Func;
@@ -2519,6 +2537,7 @@ internal sealed partial class IrBuilder
         }
         re = Module.Promoted(re);
         if (o is BinOp.Add or BinOp.Sub) { ReportUnknownRowStep(le, SrcPos.From(l)); }
+        if (IsPointerOperand(le.Type)) { re = Count(re); }
         return new Assign(op, le, re) { Type = le.Type.Unqualified, IsLValue = false, OpType = BinaryType(o, Module.PromotedBitField(le) ?? le.Type, re.Type) };
     }
 

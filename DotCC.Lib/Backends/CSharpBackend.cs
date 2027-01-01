@@ -1759,6 +1759,10 @@ internal sealed partial class CSharpBackend
         _ => 1,
     };
 
+    /// <summary>Whether a value of type <paramref name="t"/> is an address in C#: of an object, of an array's elements, or of a
+    /// function.</summary>
+    private static bool IsAddress(CType t) => t.Unqualified is CType.Pointer or CType.Array or CType.Func;
+
     /// <summary>Whether a pointer of type <paramref name="t"/> steps by single bytes where C# has no arithmetic on it: a pointer to
     /// <c>void</c>, or to a function. In GNU C both have the size 1 (GH #674).</summary>
     private static bool StepsByBytes(CType t) => t.Unqualified is CType.Func or CType.Pointer { Pointee.Unqualified: CType.VoidType };
@@ -1773,14 +1777,18 @@ internal sealed partial class CSharpBackend
     /// <c>byte*</c>.</summary>
     private (string, int)? PointerArithmetic(Binary b)
     {
-        var leftPointer = b.Left.Type.Unqualified is CType.Pointer or CType.Array or CType.Func;
-        var rightPointer = b.Right.Type.Unqualified is CType.Pointer or CType.Array or CType.Func;
+        var (leftPointer, rightPointer) = (IsAddress(b.Left.Type), IsAddress(b.Right.Type));
         if (!leftPointer && !rightPointer) { return null; }
         var (pointer, count) = leftPointer ? (b.Left, b.Right) : (b.Right, b.Left);
         if (StepsByBytes(pointer.Type))
         {
             if (!leftPointer || !rightPointer) { return MovedByBytes(pointer.Type, CmpOperand(pointer, PUnary), $"{BinSym(b.Op)} {Sub(count, PAdd + 1)}"); }
             return ($"(byte*){CmpOperand(b.Left, PUnary)} - (byte*){CmpOperand(b.Right, PUnary)}", PAdd);
+        }
+        // C# has no difference of pointers to an enum and to the integer that carries it.
+        if (leftPointer && rightPointer && Cs(b.Left.Type.Unqualified) != Cs(b.Right.Type.Unqualified))
+        {
+            return Render(b with { Right = new Cast(b.Left.Type.Unqualified, b.Right) { Type = b.Left.Type.Unqualified, Pos = b.Right.Pos } });
         }
         var stride = Stride(pointer.Type);
         if (stride == 1) { return null; }
@@ -3114,6 +3122,11 @@ internal sealed partial class CSharpBackend
                             // fn-ptr type before the ternary (or a call) can bind.
                             : IsFnPtrType(t.Type) && UnparenIsFunc(a)
                             ? $"({Cs(t.Type)})({Expr(a)})"
+                            // Of two pointer types C# finds a common one only where one is `void*`, which a method
+                            // group is not converted to.
+                            : IsAddress(t.Type) && IsAddress(a.Type) && !IsNullPtr(a) && Cs(a.Type.Unqualified) != Cs(t.Type.Unqualified)
+                                && (UnparenIsFunc(a) || Cs(t.Type.Unqualified) != "void*")
+                            ? Expr(new Cast(t.Type, a) { Type = t.Type, Pos = a.Pos })
                             : Expr(a);
                     var cond = Truth(t.Cond);
                     var pendingMark = _pending.Count;
@@ -3200,7 +3213,8 @@ internal sealed partial class CSharpBackend
             case Assign { CompoundOp: { } cop } a:
                 {
                     // C# steps a pointer by no enum.
-                    a = a with { Value = a.Target.Type.IsPointerLowered ? DecayEnum(DecayBool(a.Value)) : DecayBool(a.Value) };
+                    var by = DecayBool(a.Value);
+                    a = a with { Value = a.Target.Type.IsPointerLowered ? DecayEnum(by) : a.Target.Type.Unqualified is CType.ComplexType ? BesideComplex(by) : by };
                     // C#'s own operator (IsCSharpCompound) narrows the RESULT back only when
                     // the RHS is implicitly convertible to the target (12.21.4), so `int +=
                     // long`, `long |= ulong` and `byte |= intExpr` are CS0266/CS0019 where C
@@ -3273,6 +3287,8 @@ internal sealed partial class CSharpBackend
             case UnOp.Neg when Cs(u.Operand.Type.Unqualified) is "uint":
                 return ($"unchecked(0u - {Sub(DecayEnum(u.Operand), PUnary)})", PPrimary);
             case UnOp.Neg: return (Signed('-', u.Operand), PUnary);
+            // GNU C's conjugate of a complex number.
+            case UnOp.BitNot when u.Type.Unqualified is CType.ComplexType: return ($"System.Numerics.Complex.Conjugate({Expr(u.Operand)})", PPostfix);
             case UnOp.BitNot: return ($"~{Sub(Promoted(DecayEnum(u.Operand)), PUnary)}", PUnary);
             // &fn where fn is a function already decays to `&fn` in the VarRef
             // case — don't emit a second `&`.
@@ -3389,7 +3405,7 @@ internal sealed partial class CSharpBackend
     /// is written out: a comparison is already a bool, <c>!</c>, <c>&amp;&amp;</c> and
     /// <c>||</c> compose truths, a number tests <c>!= 0</c> and a pointer
     /// <c>!= null</c>. Only a value with no such test in C# (a <c>_Bool</c>, which is
-    /// <c>CBool</c>; an array; a function designator) goes through <c>Cond.B</c>.
+    /// <c>CBool</c>; an array) goes through <c>Cond.B</c>.
     /// Writing the test out keeps a condition free of calls, which matters where the
     /// JIT inlines nothing: it compiles a method as large as CPython's interpreter loop
     /// without optimization, and there every <c>Cond.B</c> and <c>CBool</c> conversion
@@ -3444,6 +3460,8 @@ internal sealed partial class CSharpBackend
             }
         }
         if (IsUntypedMember(e)) { return Not(($"Cond.B({Expr(e)})", PPostfix)); }
+        // The address of a function is not null.
+        if (UnparenIsFunc(e)) { return (negate ? "false" : "true", PPrimary); }
         var op = negate ? "==" : "!=";
         return e.Type.Unqualified switch
         {
@@ -3451,7 +3469,7 @@ internal sealed partial class CSharpBackend
             // Against 0 as any scalar: a NaN is true, -0 is false (GH #442).
             CType.Float128Type => ($"{Sub(e, PEq)} {op} 0", PEq),
             CType.Pointer => ($"{Sub(e, PEq)} {op} null", PEq),
-            CType.Func when !UnparenIsFunc(e) => ($"{Sub(e, PEq)} {op} null", PEq),
+            CType.Func => ($"{Sub(e, PEq)} {op} null", PEq),
             _ => Not(($"Cond.B({Expr(e)})", PPostfix)),
         };
 
@@ -3501,6 +3519,8 @@ internal sealed partial class CSharpBackend
         {
             return $"{CmpOperand(b.Left, p)} {BinSym(b.Op)} {CmpOperand(b.Right, p + 1)}";
         }
+        // C#'s `null <= null` compares no pointers and is false.
+        if (b.Op is not (BinOp.Eq or BinOp.Ne) && IsNullPtr(b.Left) && IsNullPtr(b.Right)) { return $"(void*)null {BinSym(b.Op)} null"; }
         var (l, r) = ReconcileOperands(b.Left, b.Right, p, p + 1);
         return $"{l} {BinSym(b.Op)} {r}";
     }
@@ -3514,6 +3534,11 @@ internal sealed partial class CSharpBackend
         : !HasEffect(side) ? "true"
         : $"Unit.Holds({AsUnit(side)})";
 
+    /// <summary>An operand of an operator whose other one is complex: <c>System.Numerics.Complex</c> takes an integer or a
+    /// <c>double</c> by itself, and what else there is as the <c>double</c> that its parts are.</summary>
+    private static CExpr BesideComplex(CExpr e) => e.Type.Unqualified is CType.Enum or CType.Float128Type || IsInt128(e.Type)
+        ? new Cast(CType.Double, e) { Type = CType.Double, Pos = e.Pos } : e;
+
     /// <summary>Render the two operands of an arithmetic / bitwise / relational
     /// binary operator, inserting C's usual-arithmetic conversion cast only where
     /// C# diverges from C. C# performs most of §6.3.1.8 implicitly; it diverges
@@ -3526,6 +3551,10 @@ internal sealed partial class CSharpBackend
     /// integer beside a floating operand is cast too (GH #441).</summary>
     private (string Left, string Right) ReconcileOperands(CExpr left, CExpr right, int lp, int rp)
     {
+        if (left.Type.Unqualified is CType.ComplexType || right.Type.Unqualified is CType.ComplexType)
+        {
+            return (Sub(BesideComplex(left), lp), Sub(BesideComplex(right), rp));
+        }
         var usual = CType.UsualArithmetic(left.Type, right.Type);
         if (usual == CType.Int) { (left, right) = (Promoted(left), Promoted(right)); }
         if (usual.Unqualified is CType.Prim { Integer: false } floating && (IsInt128(left.Type) || IsInt128(right.Type)))
@@ -3622,6 +3651,11 @@ internal sealed partial class CSharpBackend
         {
             return ($"({Cs(c.Target.Unqualified)})0", PUnary);
         }
+        // Between a pointer and an enum, a truth value or a 128-bit integer C# has no conversion: through an integer it has.
+        if (c.Target.Unqualified is CType.Enum ofAddress && IsAddress(c.Operand.Type))
+        {
+            return Render(c with { Operand = new Cast(ofAddress.Underlying, c.Operand) { Type = ofAddress.Underlying, Pos = c.Pos } });
+        }
         // A C cast of a function designator — `(sexp_proc3)fn`, `(sexp)&fn`,
         // chibi's opcode tables — reaches C# as a METHOD-GROUP cast, which only
         // converts to the function's exactly-matching delegate* type (CS8757 on
@@ -3639,6 +3673,13 @@ internal sealed partial class CSharpBackend
         {
             return (CBoolToEnum(c.Operand, toEnum), PUnary);
         }
+        // The same the other way round.
+        if (IsAddress(c.Target) && (c.Operand.Type.Unqualified is CType.Enum || CarriesCBool(c.Operand) || IsInt128(c.Operand.Type)))
+        {
+            var integer = IsInt128(c.Operand.Type) ? CType.Long : c.Operand.Type.Unqualified is CType.Enum { Underlying: var carrier } ? carrier : CType.Int;
+            return Render(c with { Operand = new Cast(integer, c.Operand) { Type = integer, Pos = c.Pos } });
+        }
+        if (c.Target.Unqualified is CType.ComplexType) { c = c with { Operand = BesideComplex(c.Operand) }; }
         if (RenderFloat128Conversion(c) is { } quad) { return quad; }
         if (WideConversion(c.Operand, c.Target) is { } wide) { return (wide, PUnary); }
         // A complex converted to a real type is its real part (C11 6.3.1.7p2), and to _Bool

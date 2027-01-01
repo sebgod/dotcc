@@ -1,0 +1,1 @@
+MSVC has no _Complex, no conditional with one void arm and no ~ of a complex number.
