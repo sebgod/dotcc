@@ -1659,6 +1659,7 @@ internal sealed partial class IrBuilder
     private CStmt BuildSwitch(C.StmtSwitch s, SrcPos pos)
     {
         var subject = BuildExpr(s.Arg2);
+        CheckSwitched(subject, s.Arg2);
         var point = TakeSetjmp(ref subject);
         var raw = new List<Item>();
         if (s.Arg4.Content is C.Block { Arg2: { } stmtList }) { FlattenStmts(stmtList, raw.Add); }
@@ -2106,7 +2107,7 @@ internal sealed partial class IrBuilder
 
     /// <summary>A <c>for</c> condition (the optional comma-tier Expr), or null when
     /// it is absent (the loop runs until a jump leaves it).</summary>
-    private CExpr? BuildForCond(Item? it) => it is null ? null : BuildExpr(it);
+    private CExpr? BuildForCond(Item? it) => it is null ? null : BuildTested(it);
 
     /// <summary>A <c>for</c> init or update clause (the optional comma-tier Expr),
     /// null when absent. A top-level comma operator (<c>i++, j--</c>) becomes a
@@ -2222,9 +2223,10 @@ internal sealed partial class IrBuilder
 
     private CExpr BuildTernary(C.Ternary t)
     {
-        var cond = BuildExpr(t.Arg0);
+        var cond = BuildTested(t.Arg0);
         var then = BuildExpr(t.Arg2);
         var els = BuildExpr(t.Arg4);
+        if (!CheckArms(then, els, SrcPos.From(t.Arg0))) { return Erroneous; }
         // One arm without a value, which GNU C takes, makes the whole one.
         if (then.Type.Unqualified is CType.VoidType || els.Type.Unqualified is CType.VoidType) { (then, els) = (Discarded(then), Discarded(els)); }
         // Result type: arithmetic arms reconcile per the usual conversions, pointer arms by a
@@ -2262,17 +2264,14 @@ internal sealed partial class IrBuilder
         var idx = BuildExpr(s.Arg2);
         // E1[E2] is (*((E1)+(E2))) (C11 6.5.2.1p2), so either operand may be the pointer: musl's
         // getenv reads `l[*e]`. The pointer is the base.
-        if (base_.Type.IsInteger && idx.Type.Unqualified is CType.Pointer or CType.Array)
+        var array = s.Arg0;
+        if (IsPointerOperand(Decayed(idx.Type)) && (!IsPointerOperand(Decayed(base_.Type)) || IsFunction(base_, array)))
         {
-            (base_, idx) = (idx, base_);
+            (base_, idx, array) = (idx, base_, s.Arg2);
         }
+        if (!CheckSubscript(base_, array, idx, SrcPos.From(s.Arg0))) { return Erroneous; }
         idx = Count(idx);
-        var elem = base_.Type switch
-        {
-            CType.Pointer p => p.Pointee,
-            CType.Array a => a.Element,
-            _ => CType.Int,
-        };
+        var elem = PointeeOf(base_.Type) ?? CType.Int;
         // Only the constant 0 reaches an element of a pointer to an array without stepping over one.
         if (ConstEval(idx) != 0) { ReportUnknownRowStep(base_, SrcPos.From(s.Arg0)); }
         else { CheckDefined(elem, SrcPos.From(s.Arg0)); }
@@ -2290,6 +2289,7 @@ internal sealed partial class IrBuilder
     /// The base of <c>-&gt;</c> may be an array, which is a pointer to its first element.</summary>
     private CExpr BuildMemberAccess(CExpr base_, string field, bool arrow)
     {
+        if (!CheckMember(base_, field, arrow)) { return Erroneous; }
         var owner = arrow ? Decayed(base_.Type) : base_.Type;
         CheckDefined(arrow ? PointeeOf(owner) : owner, base_.Pos);
         if (StructCanonical(owner) is { } canonical
@@ -2363,6 +2363,7 @@ internal sealed partial class IrBuilder
     {
         var target = TypeNameType(c.Arg1, TypeNameSite.Cast);
         var operand = BuildExpr(c.Arg3);
+        if (!CheckCast(target, operand, SrcPos.From(c.Arg3))) { return Erroneous; }
         // `(void)X`: X is evaluated and its value discarded. A void cast node keeps X's own
         // type on X, so each backend sees what X produces (the wat backend drops it; C#,
         // which has no void cast, renders X in statement position).
@@ -2460,6 +2461,7 @@ internal sealed partial class IrBuilder
     {
         var le = Module.Promoted(BuildExpr(l));
         var re = Module.Promoted(BuildExpr(r));
+        if (!CheckOperands(op, le, re, SrcPos.From(l))) { return Erroneous; }
         if (op is BinOp.Add or BinOp.Sub)
         {
             // Either operand may be the pointer; the other, an integer, has no pointed-to type.
@@ -2473,10 +2475,12 @@ internal sealed partial class IrBuilder
 
     private CExpr Rel(BinOp op, Item l, Item r)
     {
-        var le = BuildExpr(l);
+        var logical = op is BinOp.LogAnd or BinOp.LogOr;
+        var le = logical ? BuildTested(l) : BuildExpr(l);
         var re = BuildExpr(r);
+        if (!CheckOperands(op, le, re, SrcPos.From(l))) { return Erroneous; }
         // && and || test each operand against 0, which its promotion does not change.
-        if (op is not (BinOp.LogAnd or BinOp.LogOr))
+        if (!logical)
         {
             (le, re) = (Module.Promoted(le), Module.Promoted(re));
             // C# will not compare `int*` with `int` (CS0019), so the `0` becomes the typed null pointer (GH #230).
@@ -2536,9 +2540,12 @@ internal sealed partial class IrBuilder
             return new Assign(null, le, re) { Type = le.Type.Unqualified, IsLValue = false };
         }
         re = Module.Promoted(re);
-        if (o is BinOp.Add or BinOp.Sub) { ReportUnknownRowStep(le, SrcPos.From(l)); }
+        if (!CheckOperands(o, le, re, SrcPos.From(l), ofVoid: VoidExpression)) { return Erroneous; }
+        if (o is BinOp.Add or BinOp.Sub) { ReportUnknownRowStep(PointeeOf(le.Type) is null ? re : le, SrcPos.From(l)); }
         if (IsPointerOperand(le.Type)) { re = Count(re); }
-        return new Assign(op, le, re) { Type = le.Type.Unqualified, IsLValue = false, OpType = BinaryType(o, Module.PromotedBitField(le) ?? le.Type, re.Type) };
+        var computed = BinaryType(o, Module.PromotedBitField(le) ?? le.Type, re.Type);
+        CheckStep(computed, le.Type, SrcPos.From(l));
+        return new Assign(op, le, re) { Type = le.Type.Unqualified, IsLValue = false, OpType = computed };
     }
 
     /// <summary>Diagnose arithmetic on a pointer to an array of unknown extent (<c>int (*p)[]</c>, <c>&amp;vla</c>): the
@@ -2635,6 +2642,7 @@ internal sealed partial class IrBuilder
             UnOp.Plus or UnOp.Neg or UnOp.BitNot => Module.Promoted(BuildExpr(operand)),
             _ => BuildExpr(operand),
         };
+        if (!CheckOperand(op, oe, SrcPos.From(operand))) { return Erroneous; }
         if (op is UnOp.PreInc or UnOp.PostInc or UnOp.PreDec or UnOp.PostDec) { ReportUnknownRowStep(oe, SrcPos.From(operand)); }
         CType t = op switch
         {
@@ -2712,10 +2720,10 @@ internal sealed partial class IrBuilder
             return new LitStr(fnSegs) { Type = new CType.Array(CType.Char, fnLen) };
         }
         // Unresolved: no declaration in scope names it. C never had implicit variables,
-        // so this is an error in every dialect; binding goes on (as a variable, typed
-        // int) so every undeclared name in the unit is collected.
+        // so this is an error in every dialect; binding goes on so every undeclared name
+        // in the unit is collected.
         UndeclaredIdentifier(name, SrcPos.From(v.Arg0));
-        return new NameRef(name) { Type = CType.Int, IsLValue = true };
+        return Erroneous;
     }
 
     /// <summary>Record that the definition being bound (<see cref="_refOwner"/>) names
@@ -2787,8 +2795,8 @@ internal sealed partial class IrBuilder
             {
                 // C11 6.5.2.2p1: an object called by name must be a function
                 // pointer (a pointer to one needs its `*` first).
-                Diagnostics.Add(new Diagnostic(Severity.Error,
-                    "called object is not a function or function pointer", SrcPos.From(calleeItem), _file));
+                ReportError($"called object '{name}' is not a function or function pointer", calleeItem);
+                return Erroneous;
             }
             // Passing a `const T*` where the parameter is a plain `T*` discards the
             // pointee const (gcc -Wdiscarded-qualifiers). Only the fixed params are
@@ -2835,14 +2843,16 @@ internal sealed partial class IrBuilder
         {
             // C11 6.5.2.2p1: the callee must be a function pointer (a pointer to
             // a function pointer, say, needs its `*` first).
-            Diagnostics.Add(new Diagnostic(Severity.Error,
-                "called object is not a function or function pointer", SrcPos.From(calleeItem), _file));
+            if (IsErroneous(callee)) { return Erroneous; }
+            var called = NameOfPlace(callee) is { } place ? $"called object '{place}'" : "called object";
+            ReportError($"{called} is not a function or function pointer", calleeItem);
+            return Erroneous;
         }
         // The function pointer's parameter types drive the same call-argument
         // coercion as a direct call's (GH #230: `s.fn(0)` passes `null`).
         PromoteVariadicArgs(args, calleeFn);
-        CheckDefined(calleeFn?.Return, SrcPos.From(calleeItem));
-        return new IndirectCall(callee, args, calleeFn?.Params) { Type = calleeFn?.Return ?? CType.Int };
+        CheckDefined(calleeFn.Return, SrcPos.From(calleeItem));
+        return new IndirectCall(callee, args, calleeFn.Params) { Type = calleeFn.Return };
     }
 
     /// <summary>The integer promotions of the arguments a call passes to the <c>...</c> of <paramref name="fn"/> (C11

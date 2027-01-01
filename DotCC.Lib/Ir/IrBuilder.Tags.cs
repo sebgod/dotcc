@@ -588,20 +588,31 @@ internal sealed partial class IrBuilder
     /// <summary>The kind of the tag that each type has.</summary>
     private readonly Dictionary<string, TagKind> _tagKinds = new(StringComparer.Ordinal);
 
-    /// <summary><paramref name="t"/> as C spells it, for a message.</summary>
+    /// <summary><paramref name="t"/> as C spells it, for a message: <c>const char *</c>, <c>int (*)[3]</c>.</summary>
     private string SpelledType(CType t)
     {
-        return InC(t).Describe();
+        return Around(t, "");
 
-        CType InC(CType type) => type switch
+        // As in a declaration, what a type is derived from stands around what it is: `inner` is the part inside.
+        string Around(CType type, string inner) => type switch
         {
-            CType.Pointer p => p with { Pointee = InC(p.Pointee) },
-            CType.Array a => a with { Element = InC(a.Element) },
-            CType.Func f => f with { Return = InC(f.Return), Params = f.Params.Select(InC).ToList() },
-            CType.Named n when IsUntagged(n.Name) => n with { Name = _structIsUnion.GetValueOrDefault(n.Name) ? "union <anonymous>" : "struct <anonymous>" },
-            CType.Named n => n with { Name = (_tagKinds.TryGetValue(n.Name, out var kind) ? kind == TagKind.Union ? "union " : "struct " : "") + _types.CName(n.Name) },
-            CType.Enum e => e with { Name = _types.CName(e.Name) },
-            _ => type,
+            CType.Pointer p => Around(p.Pointee, Inside(p, inner) is var star && p.Pointee.Unqualified is CType.Array ? $"({star})" : star),
+            CType.Array a => Around(a.Element, $"{inner}[{a.Count?.ToString(System.Globalization.CultureInfo.InvariantCulture)}]"),
+            CType.Func f => Around(f.Return, $"{(f.IsFunctionType ? inner : $"({Inside(f, inner)})")}({Parameters(f)})"),
+            _ => $"{Qualifiers(type)}{Name(type)}{(inner.Length == 0 || inner[0] == '[' ? "" : " ")}{inner}",
+        };
+        static string Inside(CType pointer, string inner) => $"*{Qualifiers(pointer)}{inner}".TrimEnd();
+        static string Qualifiers(CType type) => (type.IsConst ? "const " : "") + (type.IsVolatile ? "volatile " : "") + (type.IsAtomic ? "_Atomic " : "");
+        string Parameters(CType.Func f) => f.Params.Count == 0 && !f.Variadic ? "void"
+            : string.Join(", ", f.Params.Select(SpelledType).Concat(f.Variadic ? ["..."] : Array.Empty<string>()));
+        string Name(CType type) => type.Unqualified switch
+        {
+            CType.Named n when IsUntagged(n.Name) => $"{KindOf(n)} <anonymous>",
+            CType.Named n when _tagKinds.TryGetValue(n.Name, out var kind) => (kind == TagKind.Union ? "union " : "struct ") + _types.CName(n.Name),
+            CType.Named { Name: not RuntimeTypeNames.VaList } n => _types.CName(n.Name),
+            CType.Enum e => "enum " + _types.CName(e.Name),
+            CType.ComplexType => "double _Complex",
+            var other => other.Describe(),
         };
     }
 
@@ -609,7 +620,12 @@ internal sealed partial class IrBuilder
     private void ReportError(string message, Item at) => ReportError(message, SrcPos.From(at));
 
     /// <inheritdoc cref="ReportError(string, Item)"/>
-    private void ReportError(string message, SrcPos pos) => Diagnostics.Add(new Diagnostic(Severity.Error, message, pos, _file));
+    private void ReportError(string message, SrcPos pos)
+    {
+        var error = new Diagnostic(Severity.Error, message, pos, _file);
+        // Some expressions are bound twice, like the bound of a variable-length array.
+        if (!Diagnostics.Contains(error)) { Diagnostics.Add(error); }
+    }
 
     /// <summary>The name the IR has for the struct, union or enum <paramref name="t"/>.</summary>
     private static string NameOfType(CType t) => t switch
