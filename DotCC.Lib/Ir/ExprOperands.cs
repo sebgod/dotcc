@@ -186,7 +186,7 @@ internal static class ExprOperands
             }
 
             case LitInt or LitBool or LitFloat or LitStr or LitU16Str or LitU32Str or VarRef or EnumConstRef or SizeOfExpr or OffsetOf
-                or StackNew or DefaultLit or NullPtr or NameRef or ComptimeFold: return node;
+                or StackNew or DefaultLit or NullPtr or NameRef or ErrorExpr or ComptimeFold: return node;
             default: throw new IrUnsupportedException("internal: the operands of " + node.GetType().Name);
         }
 

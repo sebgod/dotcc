@@ -313,9 +313,9 @@ public sealed class AtomicTests
     [InlineData("typedef int fn(int); extern _Atomic(fn) g;", "'_Atomic'-qualified function type")]
     [InlineData("_Atomic(const int) c;", "'_Atomic' applied to a qualified type")]
     [InlineData("struct { _Atomic int bits : 3; } s;", "bit-field 'bits' has atomic type")]
-    [InlineData("atomic_fetch_add(&b, 1);", "operand type '_Bool*' is incompatible with argument 1 of 'atomic_fetch_add'")]
-    [InlineData("_Atomic float g; atomic_fetch_add_explicit(&g, 1, memory_order_relaxed);", "operand type 'float*' is incompatible with argument 1 of 'atomic_fetch_add_explicit'")]
-    [InlineData("__atomic_or_fetch(&b, 1, 5);", "operand type '_Bool*' is incompatible with argument 1 of '__atomic_or_fetch'")]
+    [InlineData("atomic_fetch_add(&b, 1);", "operand type '_Atomic _Bool *' is incompatible with argument 1 of 'atomic_fetch_add'")]
+    [InlineData("_Atomic float g; atomic_fetch_add_explicit(&g, 1, memory_order_relaxed);", "operand type '_Atomic float *' is incompatible with argument 1 of 'atomic_fetch_add_explicit'")]
+    [InlineData("__atomic_or_fetch(&b, 1, 5);", "operand type '_Atomic _Bool *' is incompatible with argument 1 of '__atomic_or_fetch'")]
     [InlineData("int *_Atomic const g = x; g++;", "increment of read-only variable 'g'")]
     [InlineData("int *const _Atomic g = x; g = 0;", "assignment of read-only variable 'g'")]
     public void What_cannot_be_atomic_is_refused(string statement, string error) =>

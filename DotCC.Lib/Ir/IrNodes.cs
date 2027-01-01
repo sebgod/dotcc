@@ -502,6 +502,10 @@ public sealed record TupleIndex(CExpr Tuple, int Index, CType Element) : CExpr;
 /// <c>Raw</c> escape hatch — the IR no longer carries output-language text.)</summary>
 public sealed record NameRef(string RawName) : CExpr;
 
+/// <summary>An expression in which the front end has reported an error. Binding goes on with it to find the other errors of the
+/// program, and says nothing more about this one. No back end sees it.</summary>
+public sealed record ErrorExpr : CExpr;
+
 // ---- statements ---------------------------------------------------------
 
 /// <summary>Base of the statement IR.</summary>
@@ -732,7 +736,7 @@ internal static class StmtTree
             case StackArray sa: foreach (var x in sa.Elems) { VisitExpr(x, visit, unknown); } break;
             case VaArgGet va: VisitExpr(va.Ap, visit, unknown); break;
             case LitInt or LitBool or LitFloat or LitStr or LitU16Str or LitU32Str or VarRef or EnumConstRef
-                or SizeOfExpr or OffsetOf or DefaultLit or NullPtr or NameRef or StackNew: break;
+                or SizeOfExpr or OffsetOf or DefaultLit or NullPtr or NameRef or ErrorExpr or StackNew: break;
             default: unknown?.Invoke(); break;
         }
     }

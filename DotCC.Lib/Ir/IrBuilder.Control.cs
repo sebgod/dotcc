@@ -26,19 +26,19 @@ internal sealed partial class IrBuilder
             {
                 case C.StmtIf s:
                 {
-                    var cond = BuildExpr(s.Arg2);
+                    var cond = BuildTested(s.Arg2);
                     var point = TakeSetjmp(ref cond);
                     return After(point, new If(cond, BuildControlled(s.Arg4), null) { Pos = pos });
                 }
                 case C.StmtIfElse s:
                 {
-                    var cond = BuildExpr(s.Arg2);
+                    var cond = BuildTested(s.Arg2);
                     var point = TakeSetjmp(ref cond);
                     var then = BuildControlled(s.Arg4);
                     return After(point, new If(cond, then, BuildControlled(s.Arg6)) { Pos = pos });
                 }
-                case C.StmtWhile s: return BuildWhile(BuildExpr(s.Arg2), BuildControlled(s.Arg4)) with { Pos = pos };
-                case C.StmtDoWhile s: return BuildDoWhile(BuildControlled(s.Arg1), BuildExpr(s.Arg4)) with { Pos = pos };
+                case C.StmtWhile s: return BuildWhile(BuildTested(s.Arg2), BuildControlled(s.Arg4)) with { Pos = pos };
+                case C.StmtDoWhile s: return BuildDoWhile(BuildControlled(s.Arg1), BuildTested(s.Arg4)) with { Pos = pos };
                 // for ( <decl> ; <cond>? ; <post>? ) <body>: Arg2 is the ScopeEnter epsilon;
                 // Decl=Arg3, cond=Arg5, post=Arg7 (each null when absent), body=Arg9.
                 case C.StmtForDecl s:

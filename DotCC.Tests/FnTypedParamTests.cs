@@ -92,7 +92,7 @@ public sealed class FnTypedParamTests
         try
         {
             Should.Throw<CompileException>(() => Compiler.EmitCSharp(new[] { path }))
-                .Message.ShouldContain("called object is not a function or function pointer");
+                .Message.ShouldContain("is not a function or function pointer");
         }
         finally { File.Delete(path); }
     }

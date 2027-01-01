@@ -153,7 +153,13 @@ internal sealed class CFrontend : IFrontend
         foreach (var unitPath in inputPaths)
         {
             var root = ParseUnit(unitPath, irParser, quiet: false, gate);
-            irBuilder.AddUnit(root, Path.GetFileName(unitPath));
+            try { irBuilder.AddUnit(root, Path.GetFileName(unitPath)); }
+            catch (Ir.IrUnsupportedException)
+            {
+                // It may have stopped at what an error left behind: `enum { A = 1.5 % 2 };` has no constant there.
+                StopOnErrors();
+                throw;
+            }
             irBuilder.ReportUnloweredAttributes(fingerprints.Attributes);
             fingerprints.Clear();
         }
@@ -187,11 +193,7 @@ internal sealed class CFrontend : IFrontend
                 }
             }
         }
-        var irErrors = irBuilder.Diagnostics.Where(d => d.Severity == Ir.Severity.Error).ToList();
-        if (irErrors.Count > 0)
-        {
-            throw new CompileException(string.Join("\n", irErrors.Select(d => "error: " + d)));
-        }
+        StopOnErrors();
         foreach (var w in irBuilder.Diagnostics.Where(d => d.Severity == Ir.Severity.Warning && !libraryFiles.Contains(d.File ?? "")))
         {
             Compiler.Diagnostics.WriteLine("dotcc: warning: " + w);
@@ -211,5 +213,12 @@ internal sealed class CFrontend : IFrontend
         irBuilder.Module.RuntimePieces = (Included("Python.h") ? RuntimePieces.Python : RuntimePieces.None)
             | (Included("pthread.h") || Included("sched.h") ? RuntimePieces.Pthreads : RuntimePieces.None);
         return irBuilder.Module;
+
+        // All the errors that binding collected, as one failure.
+        void StopOnErrors()
+        {
+            var errors = irBuilder.Diagnostics.Where(d => d.Severity == Ir.Severity.Error).ToList();
+            if (errors.Count > 0) { throw new CompileException(string.Join("\n", errors.Select(d => "error: " + d))); }
+        }
     }
 }
