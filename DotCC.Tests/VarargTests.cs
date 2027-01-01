@@ -106,4 +106,82 @@ public sealed class VarargTests
         }
         finally { File.Delete(src); }
     }
+
+    // ---- pointers to variadic functions (GH #462) ------------------------
+
+    /// <summary>The C# of the program <paramref name="body"/>.</summary>
+    private static string Emit(string body)
+    {
+        var src = WriteTemp(body);
+        try { return Compiler.EmitCSharp(new[] { src }); }
+        finally { File.Delete(src); }
+    }
+
+    private const string Sum = "static int sum(int n, ...) { return n; }\n";
+
+    [Fact]
+    public void A_pointer_to_a_variadic_function_takes_the_array_as_its_last_parameter()
+    {
+        var emitted = Emit(Sum + """
+            struct ops { int (*run)(int, ...); };
+            static struct ops table[] = { { sum } };
+            static int (*held)(int, ...) = sum;
+            int main(void) { void *p = (void *)held; return ((int (*)(int, ...))p == table[0].run) ? 0 : 1; }
+            """);
+        emitted.ShouldContain("delegate*<int, VaArg[], int> held");
+        emitted.ShouldContain("delegate*<int, VaArg[], int> run;");
+        emitted.ShouldContain("(delegate*<int, VaArg[], int>)");
+    }
+
+    [Fact]
+    public void A_call_through_a_pointer_variable_builds_the_array_of_variadic_arguments()
+    {
+        var emitted = Emit(Sum + "int main(void) { int (*fp)(int, ...) = sum; return fp(2, 40, 2) + fp(0); }");
+        emitted.ShouldContain("fp(2, new VaArg[] { 40, 2 })");
+        emitted.ShouldContain("fp(0, System.Array.Empty<VaArg>())");
+    }
+
+    [Fact]
+    public void A_call_through_any_other_pointer_builds_the_array_too()
+    {
+        var emitted = Emit(Sum + """
+            struct ops { int (*run)(int, ...); };
+            int main(void) {
+                struct ops s = { sum };
+                int (*table[1])(int, ...) = { sum };
+                return s.run(1, 7) + table[0](2, 8, 9) + (&sum)(3, 'a') + s.run(0) + (&sum)(4);
+            }
+            """);
+        emitted.ShouldContain("s.run(1, new VaArg[] { 7 })");
+        emitted.ShouldContain("table[0](2, new VaArg[] { 8, 9 })");
+        emitted.ShouldContain("(&sum))(3, new VaArg[] { 97 })");
+        emitted.ShouldContain("s.run(0, System.Array.Empty<VaArg>())");
+        emitted.ShouldContain("(&sum))(4, System.Array.Empty<VaArg>())");
+    }
+
+    [Fact]
+    public void A_direct_variadic_call_keeps_the_params_form()
+    {
+        var emitted = Emit(Sum + "int main(void) { return sum(2, 40, 2); }");
+        emitted.ShouldContain("sum(2, 40, 2)");
+        emitted.ShouldNotContain("new VaArg[]");
+    }
+
+    [Fact]
+    public void A_function_passed_through_a_pointer_as_a_variadic_argument_goes_as_a_void_pointer()
+    {
+        var emitted = Emit(Sum + """
+            static void keep(int n, ...) { }
+            struct ops { void (*run)(int, ...); };
+            int main(void) {
+                void (*fp)(int, ...) = keep;
+                struct ops s = { keep };
+                fp(1, sum);
+                s.run(1, sum);
+                return 0;
+            }
+            """);
+        emitted.ShouldContain("fp(1, new VaArg[] { (void*)");
+        emitted.ShouldContain("s.run(1, new VaArg[] { (void*)");
+    }
 }
