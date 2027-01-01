@@ -384,8 +384,7 @@ public abstract partial record CType
     /// clear error. The C front-end never produces it; only the C# target renders it.</summary>
     public sealed record ZigList(CType Element) : CType
     {
-        // { T* ptr; ulong len; ulong cap } = 24. @sizeOf(std.ArrayList(T)) isn't a lowered
-        // surface feature, so an exact-layout guarantee isn't needed here.
+        // { T* ptr; ulong len; ulong cap }.
         public override int SizeOf => 24;
     }
 
@@ -400,10 +399,9 @@ public abstract partial record CType
     /// C# target renders it.</summary>
     public sealed record Allocator : CType
     {
-        // { void* Ctx; AllocatorVTable Vtable } where the vtable carries two fn-ptrs by value:
-        // 8 (ctx) + 8 + 8 (two delegate*). @sizeOf(Allocator) isn't a Zig surface feature, so an
-        // exact layout isn't needed.
-        public override int SizeOf => 24;
+        // { void* Ctx; AllocatorVTable Vtable }, the vtable's four function pointers by value. An array sized by the
+        // `@sizeOf` of a struct that holds one, and the offset of what follows it there, depend on it.
+        public override int SizeOf => 8 + 4 * 8;
     }
 
     /// <summary>A Zig tuple <c>struct { T1, T2, … }</c> (Milestone G) — an anonymous positional

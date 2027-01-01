@@ -40,6 +40,19 @@ public static class ZigLayoutPrograms
             }
             """, 0, "1 2 10"),
 
+        // An array with the size of a struct that holds an allocator had room for only a part of one.
+        ("layout_sized_by_an_allocator", """
+            const std = @import("std");
+            const S = struct { a: std.mem.Allocator, n: u32, m: u32 };
+            pub fn main() void {
+                var bytes: [@sizeOf(S) + 8]u8 align(@alignOf(S)) = undefined;
+                for (&bytes) |*b| b.* = 7;
+                const p: *S = @ptrCast(@alignCast(&bytes));
+                p.* = .{ .a = std.heap.page_allocator, .n = 1, .m = 2 };
+                std.debug.print("{} {} {} {}\n", .{ p.n, p.m, bytes[@sizeOf(S)], bytes[bytes.len - 1] });
+            }
+            """, 0, "1 2 7 7"),
+
         ("layout_table", """
             const std = @import("std");
             const E = enum { a, b };
