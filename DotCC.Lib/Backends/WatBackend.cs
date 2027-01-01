@@ -2999,8 +2999,9 @@ internal sealed partial class WatBackend
                 return;
         }
 
-        var lptr = b.Left.Type.Unqualified is CType.Pointer or CType.Array;
-        var rptr = b.Right.Type.Unqualified is CType.Pointer or CType.Array;
+        // A pointer to a function steps like one to `void` (GNU C).
+        bool IsPointer(CType t) => t.Unqualified is CType.Pointer or CType.Array || t.Unqualified is CType.Func && b.Op is BinOp.Add or BinOp.Sub;
+        var (lptr, rptr) = (IsPointer(b.Left.Type), IsPointer(b.Right.Type));
         if (lptr || rptr)
         {
             EmitPtrBinary(b, lptr, rptr);
@@ -3167,7 +3168,7 @@ internal sealed partial class WatBackend
     /// operator as, when that is not the one its own type promotes to (a bit-field's).</summary>
     private void EmitCompoundStep(BinOp op, CType target, CExpr value, CType? promoted = null)
     {
-        if (target.Unqualified is CType.Pointer && op is BinOp.Add or BinOp.Sub)
+        if (target.IsPointerLowered && op is BinOp.Add or BinOp.Sub)
         {
             EmitScaledIndex(value, ElementType(target));
             Line(op == BinOp.Add ? "i32.add" : "i32.sub");
@@ -3184,7 +3185,7 @@ internal sealed partial class WatBackend
     private void EmitStepByOne(UnOp step, CType target)
     {
         var op = step is UnOp.PreInc or UnOp.PostInc ? BinOp.Add : BinOp.Sub;
-        if (target.Unqualified is CType.Pointer or CType.Array)
+        if (target.IsPointerLowered || target.Unqualified is CType.Array)
         {
             Line($"i32.const {WasmSizeOf(ElementType(target))}");
             Line(op == BinOp.Add ? "i32.add" : "i32.sub");
@@ -5729,6 +5730,7 @@ internal sealed partial class WatBackend
     {
         CType.Pointer p => p.Pointee,
         CType.Array a => a.Element,
+        CType.Func => CType.Void,   // a step of one byte, in GNU C
         _ => throw new IrUnsupportedException($"the wat target cannot subscript a {t.Describe()}"),
     };
 

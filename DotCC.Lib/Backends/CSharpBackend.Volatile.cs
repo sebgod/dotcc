@@ -86,7 +86,7 @@ internal sealed partial class CSharpBackend
     {
         if (step.Op is UnOp.PreInc or UnOp.PreDec) { return VolatileStore(SteppingAssign(step), valueRead: true); }
         var type = step.Operand.Type.Unqualified;
-        if (type is CType.Pointer) { return SteppedValue(step); }
+        if (type.IsPointerLowered) { return SteppedValue(step); }
         // The old value cannot be told from the new one in every type (`_Bool`, `float`), so the runtime keeps it.
         var old = new NameRef("__old") { Type = type, IsLValue = true };
         var next = Expr(SteppingAssign(step with { Operand = old }).Value);

@@ -1,0 +1,1 @@
+MSVC has no arithmetic on a pointer to void (C2036).

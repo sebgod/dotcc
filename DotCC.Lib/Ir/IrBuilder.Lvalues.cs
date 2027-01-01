@@ -89,6 +89,12 @@ internal sealed partial class IrBuilder
         var function = Unparen(place) is VarRef { Sym.Kind: SymKind.Func };
         // `&*fp` is `fp` (C11 6.5.3.2p3), which is all that `*fp` comes to.
         if (IsFuncPtr(place.Type) && Bare(operand).Content is C.Deref) { return place; }
+        // So is `&*p` of a `void *`, and `&p[n]` is `p + n`: there is no object of type `void` to take the address of.
+        if (place.Type.Unqualified is CType.VoidType)
+        {
+            if (Unparen(place) is Unary { Op: UnOp.Deref } u) { return u.Operand; }
+            if (Unparen(place) is Index ix) { return ElementAddress(ix); }
+        }
         if (!function && !IsObject(place)) { ReportError("lvalue required as unary '&' operand", operand); }
         else if (Unparen(place) is Member m && Module.FieldOf(m) is { IsBitField: true }) { ReportError($"cannot take address of bit-field '{m.Field}'", operand); }
         else if (VariableOf(place) is { Storage: Storage.Register } register) { ReportError($"address of register variable '{register.Name}' requested", operand); }
@@ -111,6 +117,12 @@ internal sealed partial class IrBuilder
         // CType.Func), so Pointer(Func) only ever means a pointer TO a function pointer (`&fp`, a `(**name)` declarator).
         return new Unary(UnOp.AddrOf, place) { Type = function ? place.Type : new CType.Pointer(place.Type) };
     }
+
+    /// <summary><c>E1 + E2</c> for <c>E1[E2]</c>, of which it is the address (C11 6.5.3.2p3).</summary>
+    private Binary ElementAddress(Index element) => new(BinOp.Add, element.Base, Module.Promoted(element.Idx))
+    {
+        Type = Decayed(element.Base.Type), UsualConversions = true, Pos = element.Pos,
+    };
 
     /// <summary>The variable that <paramref name="place"/> is or is a part of: a member, or an element of an array in it.</summary>
     private static Symbol? VariableOf(CExpr place) => Unparen(place) switch
