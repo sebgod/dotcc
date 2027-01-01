@@ -238,6 +238,22 @@ public readonly struct Float128 : IEquatable<Float128>, IComparable<Float128>,
         return BitConverter.UInt64BitsToDouble(bits);
     }
 
+    /// <summary>binary128 to binary32, rounded once (nearest, ties even). Going through <see cref="ToDouble"/> rounds
+    /// twice: <c>1 + 2^-24 + 2^-80</c> becomes the tie <c>1 + 2^-24</c> and then 1, where C gives <c>1 + 2^-23</c>. So the
+    /// value is first cut to a double's 53 bits with the last one set if anything was dropped (round to odd), which the
+    /// narrowing to 24 bits then rounds as it would the whole significand.</summary>
+    public static float ToSingle(Float128 v)
+    {
+        int unbiased = v.BiasedExponent - ExponentBias;
+        // Zero, NaN, infinity and whatever lies outside a double's normal range is far outside a float's as well.
+        if (unbiased < -1022 || unbiased > 1023) { return (float)ToDouble(v); }
+        UInt128 trailing = v.TrailingSignificand;
+        ulong fraction = (ulong)(trailing >> (MantissaBits - 52));
+        if ((trailing & ((UInt128.One << (MantissaBits - 52)) - 1)) != UInt128.Zero) { fraction |= 1; }
+        ulong sign = v.SignBit ? 1UL << 63 : 0;
+        return (float)BitConverter.UInt64BitsToDouble(sign | ((ulong)(unbiased + 1023) << 52) | fraction);
+    }
+
     /// <summary>
     /// Shift <paramref name="value"/> right by <paramref name="shift"/> bits with
     /// round-to-nearest, ties-to-even on the discarded low bits. The returned
@@ -779,12 +795,41 @@ public readonly struct Float128 : IEquatable<Float128>, IComparable<Float128>,
     public static bool operator <=(Float128 a, Float128 b) => Compare(a, b) is int c && c <= 0;
     public static bool operator >=(Float128 a, Float128 b) => Compare(a, b) is int c && c >= 0;
 
-    // C widening conversions are implicit; narrowing ones explicit.
+    // The set is exhaustive, with an exact source and an exact target each, as System.Int128's is: a plain C# cast
+    // or store is then C's conversion, and no operator is reached through another type (GH #442). From every integer
+    // and narrower floating type implicitly; to each of them explicitly. A value outside an integer target saturates,
+    // as .NET's own floating-to-integer casts do (C leaves it undefined).
+    public static implicit operator Float128(sbyte v) => FromInt64(v);
+    public static implicit operator Float128(byte v) => FromInt64(v);
+    public static implicit operator Float128(short v) => FromInt64(v);
+    public static implicit operator Float128(ushort v) => FromInt64(v);
+    public static implicit operator Float128(char v) => FromInt64(v);
+    public static implicit operator Float128(int v) => FromInt64(v);
+    public static implicit operator Float128(uint v) => FromInt64(v);
     public static implicit operator Float128(long v) => FromInt64(v);
+    public static implicit operator Float128(ulong v) => FromUInt64(v);
+    public static implicit operator Float128(nint v) => FromInt64(v);
+    public static implicit operator Float128(nuint v) => FromUInt64(v);
+    public static implicit operator Float128(Int128 v) => FromInt128(v);
+    public static implicit operator Float128(UInt128 v) => FromUInt128(v);
+    public static implicit operator Float128(float f) => FromDouble(f);
     public static implicit operator Float128(double d) => FromDouble(d);
-    public static explicit operator double(Float128 v) => ToDouble(v);
+
+    public static explicit operator sbyte(Float128 v) => sbyte.CreateSaturating(ToInt64(v));
+    public static explicit operator byte(Float128 v) => byte.CreateSaturating(ToInt64(v));
+    public static explicit operator short(Float128 v) => short.CreateSaturating(ToInt64(v));
+    public static explicit operator ushort(Float128 v) => ushort.CreateSaturating(ToInt64(v));
+    public static explicit operator char(Float128 v) => (char)ushort.CreateSaturating(ToInt64(v));
+    public static explicit operator int(Float128 v) => int.CreateSaturating(ToInt64(v));
+    public static explicit operator uint(Float128 v) => uint.CreateSaturating(ToUInt64(v));
     public static explicit operator long(Float128 v) => ToInt64(v);
-    public static explicit operator int(Float128 v) => (int)ToInt64(v);
+    public static explicit operator ulong(Float128 v) => ToUInt64(v);
+    public static explicit operator nint(Float128 v) => nint.CreateSaturating(ToInt64(v));
+    public static explicit operator nuint(Float128 v) => nuint.CreateSaturating(ToUInt64(v));
+    public static explicit operator Int128(Float128 v) => ToInt128(v);
+    public static explicit operator UInt128(Float128 v) => ToUInt128(v);
+    public static explicit operator float(Float128 v) => ToSingle(v);
+    public static explicit operator double(Float128 v) => ToDouble(v);
 
     // ── comparison (IEEE: NaN unordered, +0 == -0) ───────────────────────────
     public bool Equals(Float128 other)
@@ -1703,7 +1748,7 @@ public readonly struct Float128 : IEquatable<Float128>, IComparable<Float128>,
     private static bool TryConvertTo<TOther>(Float128 value, out TOther result) where TOther : INumberBase<TOther>
     {
         if (typeof(TOther) == typeof(double)) { result = (TOther)(object)ToDouble(value); return true; }
-        if (typeof(TOther) == typeof(float)) { result = (TOther)(object)(float)ToDouble(value); return true; }
+        if (typeof(TOther) == typeof(float)) { result = (TOther)(object)ToSingle(value); return true; }
         if (typeof(TOther) == typeof(long)) { result = (TOther)(object)ToInt64(value); return true; }
         if (typeof(TOther) == typeof(int)) { result = (TOther)(object)(int)ToInt64(value); return true; }
         result = default!;

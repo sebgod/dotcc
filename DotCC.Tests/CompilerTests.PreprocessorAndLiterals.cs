@@ -351,7 +351,7 @@ public sealed partial class CompilerTests
         {
             var cs = Compiler.EmitCSharp(new[] { src });
             cs.ShouldContain("Float128.ToUInt64(q)");
-            cs.ShouldContain("(float)(double)q");
+            cs.ShouldContain("(float)q");
         }
         finally { File.Delete(src); }
     }

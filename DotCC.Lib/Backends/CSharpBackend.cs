@@ -617,6 +617,15 @@ internal sealed partial class CSharpBackend
         return e is Binary { Op: BinOp.Eq or BinOp.Ne or BinOp.Lt or BinOp.Gt or BinOp.Le or BinOp.Ge or BinOp.LogAnd or BinOp.LogOr };
     }
 
+    /// <summary>Whether the C# text of <paramref name="e"/> is a <c>CBool</c> or one of C#'s own <c>bool</c>s: a
+    /// <c>_Bool</c>, or a comparison, which C types an <c>int</c>.</summary>
+    private static bool CarriesCBool(CExpr e) => e.Type.Unqualified is CType.Prim { Name: "_Bool" } || CBoolRendered(e);
+
+    /// <summary>A truth value into an enum: C# converts neither a <c>CBool</c> nor a <c>bool</c> to one, so it goes
+    /// through the enum's underlying integer.</summary>
+    private string CBoolToEnum(CExpr value, CType.Enum target) =>
+        $"({Cs(target)})({Cs(target.Underlying)})({Expr(DecayBool(value))})";
+
     /// <summary>A <c>_Bool</c> as a number that C counts with: an operand, or what is cast to one. C# converts a <c>CBool</c> by
     /// itself, but not its own <c>bool</c>. That is what a literal is, which stands for a number, and what the flag of an optional
     /// or an error union, some runtime helpers and a choice may be, which go through a <c>CBool</c>.</summary>
@@ -2222,9 +2231,34 @@ internal sealed partial class CSharpBackend
         // Enum sink: C lets an integer (or a different enum) store into an enum
         // freely; C# needs the cast explicit — `(EnumName)(value)`. A value already
         // of the same enum stores as-is.
-        if (tgt is CType.Enum te && Cs(src) != Cs(te) && (src.IsArithmetic || src is CType.Enum))
+        if (tgt is CType.Enum te && Cs(src) != Cs(te) && (src.IsArithmetic || src is CType.Enum || src is CType.Float128Type))
         {
-            text = $"({Cs(te)})({Sub(value, PUnary)})";
+            text = CarriesCBool(value) ? CBoolToEnum(value, te)
+                : WideConversion(value, te) is { } wide ? wide
+                : $"({Cs(te)})({Sub(value, PUnary)})";
+            return true;
+        }
+        // A `_Bool` into another arithmetic type. CBool reads back as an `int` by itself and converts to the 128-bit,
+        // binary128 and complex types too; anything narrower or unsigned takes the written cast, as an `int` would, and
+        // so do the floating types.
+        if (src is CType.Prim { Name: "_Bool" } && tgt.IsArithmetic && tgt is not CType.Prim { Name: "_Bool" })
+        {
+            var number = DecayBool(value);
+            var to = Cs(tgt);
+            if (tgt is CType.Float128Type or CType.ComplexType || to is "int" or "long" or "nint" or "System.Int128" or "System.UInt128")
+            {
+                if (ReferenceEquals(number, value)) { return false; }
+                text = Expr(number);   // C#'s own `bool`, which goes through a CBool first
+                return true;
+            }
+            text = $"({to})({Expr(number)})";
+            return true;
+        }
+        // A `_Float128` into another arithmetic type, which C# converts only by a written cast (GH #442). Into a
+        // `_Bool` it stays bare: CBool has the implicit operator.
+        if (src is CType.Float128Type && tgt is CType.Prim { Name: not "_Bool" })
+        {
+            text = Expr(new Cast(tgt, value) { Type = tgt, Pos = value.Pos });
             return true;
         }
         // Enum source into any other arithmetic sink: C# converts no enum implicitly, so it is its underlying
@@ -2275,7 +2309,7 @@ internal sealed partial class CSharpBackend
             var t2 = Cs(tgt);
             if (s == t2) { return false; }
             if (CsConvertsFreely(s, t2)) { return false; }
-            text = $"({t2})({Expr(value)})";
+            text = WideConversion(value, t2) ?? $"({t2})({Expr(value)})";
             return true;
         }
         // Integer narrowing / sign change C# won't do implicitly.
@@ -2371,12 +2405,34 @@ internal sealed partial class CSharpBackend
     }
 
     /// <summary>Whether C# implicitly converts a value of the arithmetic type <paramref name="src"/> to
-    /// <paramref name="tgt"/>: an integer to a wider one (<see cref="CsImplicitInt"/>), and any of them to a wider
-    /// floating type.</summary>
+    /// <paramref name="tgt"/>: an integer to a wider one (<see cref="CsImplicitInt"/>), any of them to a wider floating
+    /// type, but a 128-bit integer to none: C# has only an explicit conversion from one to <c>float</c> or
+    /// <c>double</c> (GH #441). The runtime's <c>Float128</c> takes every integer and floating type by itself.</summary>
     private static bool CsConvertsFreely(string src, string tgt) =>
         CsImplicitInt(src, tgt)
-        || tgt == "double" && (src == "float" || IsIntegerCs(src))
-        || tgt == "float" && IsIntegerCs(src);
+        || tgt == "Float128" && (IsIntegerCs(src) || src is "float" or "double")
+        || tgt == "double" && (src == "float" || IsIntegerCs(src) && IntWidth(src) < 16)
+        || tgt == "float" && IsIntegerCs(src) && IntWidth(src) < 16;
+
+    private static bool IsInt128(CType t) => t.Unqualified is CType.Prim { Integer: true, Bytes: 16 };
+
+    /// <summary>The conversion of <paramref name="value"/> to the type <paramref name="to"/> where the plain C# cast
+    /// <c>(to)value</c> is not it, or null where it is: a 128-bit integer to <c>float</c> goes through the runtime's
+    /// <c>Libc.ToFloat</c>, since .NET's own cast rounds twice, and an enum converts to and from a 128-bit integer and a
+    /// <c>Float128</c> only through its underlying integer (CS0030). Every cast the backend writes out asks here.</summary>
+    private string? WideConversion(CExpr value, CType to) =>
+        to.Unqualified is CType.Enum target && (IsInt128(value.Type) || value.Type.Unqualified is CType.Float128Type)
+            ? $"({Cs(target)})({Cs(target.Underlying)}){Sub(value, PUnary)}"
+            : WideConversion(value, Cs(to.Unqualified));
+
+    /// <summary><see cref="WideConversion(CExpr, CType)"/> to a type given as C# spells it, which is no enum.</summary>
+    private string? WideConversion(CExpr value, string to)
+    {
+        var from = value.Type.Unqualified;
+        if (IsInt128(from) && to == "float") { return $"Libc.ToFloat({Expr(value)})"; }
+        if (from is CType.Enum && to is "System.Int128" or "System.UInt128" or "Float128") { return $"({to}){Sub(DecayEnum(value), PUnary)}"; }
+        return null;
+    }
 
     /// <summary>True when a constant expression's value is known, no step on the way to it left its C type, so that C#
     /// computes the same number, and it fits the C# integer type <paramref name="target"/>: a cast of it to that type
@@ -3362,6 +3418,8 @@ internal sealed partial class CSharpBackend
         return e.Type.Unqualified switch
         {
             CType.Prim { Name: not "_Bool" } => ($"{Sub(Promoted(e), PEq)} {op} 0", PEq),
+            // Against 0 as any scalar: a NaN is true, -0 is false (GH #442).
+            CType.Float128Type => ($"{Sub(e, PEq)} {op} 0", PEq),
             CType.Pointer => ($"{Sub(e, PEq)} {op} null", PEq),
             CType.Func when !UnparenIsFunc(e) => ($"{Sub(e, PEq)} {op} null", PEq),
             _ => Not(($"Cond.B({Expr(e)})", PPostfix)),
@@ -3434,10 +3492,17 @@ internal sealed partial class CSharpBackend
     /// to <c>long</c> instead of C's <c>uint</c>). The common type comes from the
     /// type system (<see cref="CType.UsualArithmetic"/>); a per-operand cast is
     /// emitted exactly when <see cref="CsImplicitInt"/> says C# wouldn't convert
-    /// it for free — so signed-only and float pairs stay untouched.</summary>
+    /// it for free — so signed-only and float pairs stay untouched. A 128-bit
+    /// integer beside a floating operand is cast too (GH #441).</summary>
     private (string Left, string Right) ReconcileOperands(CExpr left, CExpr right, int lp, int rp)
     {
-        if (CType.UsualArithmetic(left.Type, right.Type) == CType.Int) { (left, right) = (Promoted(left), Promoted(right)); }
+        var usual = CType.UsualArithmetic(left.Type, right.Type);
+        if (usual == CType.Int) { (left, right) = (Promoted(left), Promoted(right)); }
+        if (usual.Unqualified is CType.Prim { Integer: false } floating && (IsInt128(left.Type) || IsInt128(right.Type)))
+        {
+            return (IsInt128(left.Type) ? CoercionCast(left, Cs(floating)) : Sub(left, lp),
+                    IsInt128(right.Type) ? CoercionCast(right, Cs(floating)) : Sub(right, rp));
+        }
         if (left.Type.Unqualified is CType.Prim { Integer: true } lt
             && right.Type.Unqualified is CType.Prim { Integer: true } rt
             && CType.UsualArithmetic(lt, rt) is CType.Prim common)
@@ -3499,6 +3564,7 @@ internal sealed partial class CSharpBackend
     private string CoercionCast(CExpr e, string to)
     {
         e = Promoted(e);
+        if (WideConversion(e, to) is { } wide) { return wide; }
         var text = $"({to})({Sub(e, PUnary)})";
         return IsIntegerCs(to) && IsConstExpr(e) && (HasPromotingUnary(e) || !ConstProvenToFit(e, to))
             ? $"unchecked({text})"
@@ -3539,7 +3605,12 @@ internal sealed partial class CSharpBackend
         {
             return ($"({Cs(c.Target)})({Cs(DefinedSignature(fv.Sym) ?? fv.Type)})&{fv.Sym.TargetName}", PUnary);
         }
+        if (c.Target.Unqualified is CType.Enum toEnum && CarriesCBool(c.Operand))
+        {
+            return (CBoolToEnum(c.Operand, toEnum), PUnary);
+        }
         if (RenderFloat128Conversion(c) is { } quad) { return quad; }
+        if (WideConversion(c.Operand, c.Target) is { } wide) { return (wide, PUnary); }
         // A complex converted to a real type is its real part (C11 6.3.1.7p2), and to _Bool
         // whether either part is not zero (6.3.1.2): System.Numerics.Complex converts to neither.
         if (c.Operand.Type.Unqualified is CType.ComplexType && c.Target.Unqualified is not CType.ComplexType)
@@ -3556,7 +3627,8 @@ internal sealed partial class CSharpBackend
         if (c.Target.Unqualified is CType.Prim to)
         {
             c = c with { Operand = Promoted(c.Operand) };
-            if (to.Name != "_Bool") { c = c with { Operand = DecayBool(c.Operand) }; }
+            // C# converts no enum to a CBool, so into a `_Bool` it is its underlying integer first.
+            c = c with { Operand = to.Name == "_Bool" ? DecayEnum(c.Operand) : DecayBool(c.Operand) };
         }
         var operandText = Sub(c.Operand, PUnary);
         var targetText = Cs(c.Target);
@@ -3615,12 +3687,9 @@ internal sealed partial class CSharpBackend
         return to.Bytes < 4 ? ($"({Cs(to)}){(textPrec < PUnary ? $"({text})" : text)}", PUnary) : (text, textPrec);
     }
 
-    /// <summary>A conversion to or from the runtime's binary128 <c>Float128</c> that its C# conversion operators would get
-    /// wrong (task #214), or <c>null</c> for one they get right. Its operators convert through <c>long</c> and
-    /// <c>double</c>, so a <c>u64</c> above 2^53 would reach it through <c>double</c> (losing bits), a 128-bit integer
-    /// has no route, and <c>(float)q</c> resolves to the <c>long</c> operator (truncating the fraction). Those use the
-    /// runtime's exact named conversions instead; <c>f128</c> to <c>f32</c> goes through <c>double</c>, whose 53 bits
-    /// (at least twice <c>float</c>'s 24, plus 2) make the double rounding innocuous.</summary>
+    /// <summary>A conversion between the runtime's binary128 <c>Float128</c> and a <c>u64</c> or a 128-bit integer,
+    /// written as the named runtime method that does it (task #214), or <c>null</c> for any other one, which a plain cast
+    /// does. The runtime's conversion operators are exact for every type (GH #442) and call the same methods.</summary>
     private (string, int)? RenderFloat128Conversion(Cast c)
     {
         var to = c.Target.Unqualified;
@@ -3639,10 +3708,6 @@ internal sealed partial class CSharpBackend
         if (from is CType.Float128Type && Wide(to) is { } toWide)
         {
             return ($"Float128.To{toWide}({Sub(c.Operand, PAssign)})", PPrimary);
-        }
-        if (from is CType.Float128Type && to == CType.Float)
-        {
-            return ($"(float)(double){Sub(c.Operand, PUnary)}", PUnary);
         }
         return null;
     }

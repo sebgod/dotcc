@@ -34,6 +34,11 @@ public sealed class CompoundAssignTests
     [InlineData("int x, double y", "x *= y;", "x = (int)(x * y);")]
     [InlineData("int x, float y", "x += y;", "x = (int)(x + y);")]
     [InlineData("float x, double y", "x *= y;", "x = (float)(x * y);")]
+    // C# takes no 128-bit integer beside a double without a cast (GH #441).
+    [InlineData("__int128 x", "x *= 0.5;", "x = (System.Int128)((double)(x) * 0.5);")]
+    // Nor a _Float128 into a narrower type (GH #442).
+    [InlineData("float x, _Float128 y", "x *= y;", "x = (float)(x * y);")]
+    [InlineData("int x, _Float128 y", "x += y;", "x = (int)(x + y);")]
     // A _Bool stores whether the result is 0, so its right operand is not converted to 0 or 1 first.
     [InlineData("_Bool x", "x &= 2;", "x = (CBool)((int)(x) & 2);")]
     public void One_that_csharp_would_compute_in_another_type_is_written_out(string parameters, string statement, string expected)
@@ -43,6 +48,8 @@ public sealed class CompoundAssignTests
     [InlineData("int x, int y", "x /= y;", "x /= y;")]
     [InlineData("double x, float y", "x *= y;", "x *= y;")]
     [InlineData("float x, int y", "x += y;", "x += y;")]
+    // A _Float128 takes every type by itself.
+    [InlineData("_Float128 x, unsigned long y", "x += y;", "x += y;")]
     [InlineData("unsigned long x, unsigned y", "x %= y;", "x %= y;")]
     // The low bits of a sum, a product or a mask do not depend on the high ones.
     [InlineData("int x, long long y", "x += y;", "x += (int)(y);")]

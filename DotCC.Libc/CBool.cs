@@ -59,5 +59,25 @@ public readonly struct CBool
     public static explicit operator long(CBool b) => b._v;
     public static explicit operator ulong(CBool b) => b._v;
 
+    // `float` and `double` are explicit too: they end the same CS0457 for
+    // `(double)b`, and being explicit they give no overload a new candidate (an
+    // implicit store into one already works, through `int`).
+    public static explicit operator float(CBool b) => b._v;
+    public static explicit operator double(CBool b) => b._v;
+
+    // The types C# reaches from `int` only by another user-defined conversion, so a
+    // _Bool cannot get there through the `int` one. Implicit, so `b + x`, `q = b`
+    // and `b = q` need nothing written; `int` stays the better target wherever an
+    // overload takes one. Into a _Bool each is "compares unequal to 0" (a NaN is 1,
+    // a negative zero 0).
+    public static implicit operator System.Int128(CBool b) => b._v;
+    public static implicit operator System.UInt128(CBool b) => b._v;
+    public static implicit operator Float128(CBool b) => Float128.FromDouble(b._v);
+    public static implicit operator System.Numerics.Complex(CBool b) => new(b._v, 0);
+    public static implicit operator CBool(System.Int128 x) => new((byte)(x != 0 ? 1 : 0));
+    public static implicit operator CBool(System.UInt128 x) => new((byte)(x != 0 ? 1 : 0));
+    public static implicit operator CBool(Float128 x) => new((byte)(Float128.IsZero(x) ? 0 : 1));
+    public static implicit operator CBool(System.Numerics.Complex z) => new((byte)(z != System.Numerics.Complex.Zero ? 1 : 0));
+
     public override string ToString() => _v.ToString();
 }

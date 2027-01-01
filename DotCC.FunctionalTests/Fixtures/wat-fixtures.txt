@@ -44,6 +44,7 @@ bool-decrement
 bool-from-pointer
 bool-result-to-byte
 bool-stdbool
+bool-to-floating
 braceless-comma-body
 c-idioms
 c11-alignof
