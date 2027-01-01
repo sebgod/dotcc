@@ -4785,7 +4785,7 @@ public sealed class ZigStdHelperShapesTests
         // `undefined` `[2][3]u8` is 6 zeroed bytes (it was 2 row pointers), and assigning a whole row copies its elements
         // (it assigned to the row's address). zig returns 48.
         cs.ShouldContain("byte* t = stackalloc byte[6];");
-        cs.ShouldContain("ZigMem.CopyForwards<byte>(new Slice<byte>(self->rows + self->len * 3, 3UL), new ConstSlice<byte>(r, 3UL));");
+        cs.ShouldContain("ZigMem.CopyForwards<byte>(new Slice<byte>((byte*)self + self->len * 3, 3UL), new ConstSlice<byte>(r, 3UL));");
         cs.ShouldContain("ZigMem.CopyForwards<byte>(new Slice<byte>(t + 0 * 3, 3UL), new ConstSlice<byte>(s.rows + 0 * 3, 3UL));");
     }
 
@@ -6086,7 +6086,7 @@ public sealed class ZigStdHelperShapesTests
         // Task #193 (std.Treap's `node.children[0] orelse node.children[1]` and `new.children = old.children`): an element
         // read is a pure reread, so the conditional names it twice; a `[2]?*Node` copy is the runtime's PtrSlice overload,
         // whose type argument is the pointee (C# takes no pointer type argument, CS0306). zig returns 42.
-        cs.ShouldContain("? ((Node**)&n->children)[0] : ((Node**)&n->children)[1]");
+        cs.ShouldContain("? ((Node**)((byte*)n + 8))[0] : ((Node**)((byte*)n + 8))[1]");
         cs.ShouldContain("ZigMem.CopyForwards<Node>(new PtrSlice<Node>((Node**)&b.children, 2UL), new ConstPtrSlice<Node>((Node**)&a.children, 2UL));");
     }
 

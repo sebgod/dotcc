@@ -28,6 +28,19 @@ public static class ZigLayoutPrograms
 
         """;
 
+    /// <summary>One field for each kind of type, by name.</summary>
+    private static readonly (string Name, string Type)[] FieldKinds =
+    [
+        ("byte_opt", "?u8"), ("word_opt", "?u64"), ("ptr_opt", "?*u8"), ("struct_opt", "?Inner"), ("slice_opt", "?[]const u8"), ("fn_opt", "?Fn"),
+        ("big_opt", "?u128"), ("bool_opt", "?bool"), ("enum_opt", "?Color"), ("union_opt", "?U"), ("byte_err", "E!u8"), ("word_err", "E!u64"),
+        ("void_err", "E!void"), ("struct_err", "E!Inner"), ("opt_err", "E!?u32"), ("err", "E"), ("slice", "[]const u8"), ("slice_z", "[:0]const u8"),
+        ("slice_ptr", "[]*u8"), ("color", "Color"), ("bits", "P"), ("tagged", "U"), ("raw", "Raw"), ("fn_ptr", "Fn"), ("array", "[3]u16"),
+        ("rows", "[2][3]u64"), ("ptrs", "[2]*u8"), ("opts", "[2]?u64"), ("slices", "[2][]const u8"), ("flag", "bool"), ("single", "f32"), ("double", "f64"),
+        ("quad", "f128"), ("big", "i128"), ("seven", "u7"), ("three_bytes", "u24"), ("nine_bytes", "u65"), ("nothing", "void"), ("allocator", "std.mem.Allocator"),
+        ("size", "usize"), ("inner", "Inner"), ("many", "[*]u8"), ("many_z", "[*:0]const u8"), ("tuple", "struct { u8, u64, u8 }"), ("vector", "@Vector(4, f32)"),
+        ("list", "std.ArrayList(u32)"), ("lists", "[2]std.ArrayList(Inner)"), ("holder", "struct { a: std.mem.Allocator, b: u8 }"),
+    ];
+
     /// <summary>Every program as (name, source, exit, stderr).</summary>
     public static readonly (string Name, string Source, int Exit, string Output)[] Programs =
     [
@@ -39,6 +52,33 @@ public static class ZigLayoutPrograms
                 std.debug.print("{} {} {}\n", .{ @sizeOf(E), @sizeOf(U), @sizeOf([10]E) });
             }
             """, 0, "1 2 10"),
+
+        // The address of a field through a pointer is the pointer plus an offset that dotcc puts in (GH #682): it has to be where the
+        // field of the struct is, whatever stands before it.
+        ("layout_field_addresses", """
+            const std = @import("std");
+            const E = error{ Bad, Worse };
+            const Color = enum(u8) { red, green };
+            const P = packed struct { a: u3, b: u5, c: u8 };
+            const U = union(enum) { a: u8, b: u64, c: void };
+            const Raw = extern union { a: u8, b: u32 };
+            const Inner = struct { x: u8, y: u32 };
+            const Fn = *const fn (u32) u32;
+            const K = struct {
+
+            """ + string.Concat(FieldKinds.Select(f => $"    before_{f.Name}: u8,\n    {f.Name}: {f.Type},\n")) + """
+                last: u8,
+            };
+            pub fn main() void {
+                var k: K = undefined;
+                const p = &k;
+                var same: u32 = 0;
+
+            """ + string.Concat(FieldKinds.Select(f => $"    if (@intFromPtr(&k.{f.Name}) == @intFromPtr(&p.{f.Name}) and @intFromPtr(&k.before_{f.Name}) == @intFromPtr(&p.before_{f.Name})) same += 1;\n")) + """
+                if (@intFromPtr(&k.last) == @intFromPtr(&p.last) and @intFromPtr(&k.holder.b) == @intFromPtr(&p.holder.b)) same += 1;
+                std.debug.print("{}\n", .{same});
+            }
+            """, 0, (FieldKinds.Length + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)),
 
         // An array with the size of a struct that holds an allocator had room for only a part of one.
         ("layout_sized_by_an_allocator", """

@@ -51,7 +51,7 @@ internal sealed partial class CSharpBackend
         var sequential = !def.IsUnion;
         long off = 0;
         int clrAlign = 1, natural = 1;
-        foreach (var (offset, bytes, fieldAlign) in EmittedFields(places))
+        foreach (var (_, offset, bytes, fieldAlign) in EmittedFields(places))
         {
             natural = Math.Max(natural, fieldAlign);
             var align = pack > 0 ? Math.Min(fieldAlign, pack) : fieldAlign;
@@ -78,18 +78,18 @@ internal sealed partial class CSharpBackend
     /// <summary>The fields the C# struct declares for <paramref name="places"/>, in order: one for
     /// each bit-field unit, none for a field without storage. Each has the model's offset, and the
     /// size and alignment .NET gives it.</summary>
-    private IEnumerable<(int Offset, int Size, int Align)> EmittedFields(IReadOnlyList<IrModule.FieldPlace> places)
+    private IEnumerable<(StructField Field, int Offset, int Size, int Align)> EmittedFields(IReadOnlyList<IrModule.FieldPlace> places)
     {
         foreach (var p in places)
         {
             if (p.Field.IsBitField)
             {
-                if (p.Field.BitWidth > 0 && p.BitOffset == 0) { yield return (p.Offset, p.UnitBytes, p.UnitBytes); }
+                if (p.Field.BitWidth > 0 && p.BitOffset == 0) { yield return (p.Field, p.Offset, p.UnitBytes, p.UnitBytes); }
             }
             else if (!IsZeroSize(p.Field.Type))
             {
                 var (size, align) = ClrLayout(p.Field.Type);
-                yield return (p.Offset, size, align);
+                yield return (p.Field, p.Offset, size, align);
             }
         }
     }

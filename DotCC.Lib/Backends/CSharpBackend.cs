@@ -2144,7 +2144,7 @@ internal sealed partial class CSharpBackend
         Paren p => BareLValue(p.Inner),
         VarRef v => GlobalName(v.Sym),
         Member m => $"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}{FieldName(m)}",
-        Index ix => $"{Sub(ix.Base, PPostfix)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]",
+        Index ix => $"{Subscripted(ix.Base)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]",
         Unary { Op: UnOp.Deref } u => $"*{Sub(u.Operand, PUnary)}",
         TupleIndex ti => TupleField(ti),
         _ => Expr(e),
@@ -2970,7 +2970,7 @@ internal sealed partial class CSharpBackend
                 {
                     return ($"{Sub(ix.Base, PAdd)} + {Sub(DecayEnum(ix.Idx), PMul)} * {FlatCount(ix.Type)}", PAdd);
                 }
-                var t = $"{Sub(ix.Base, PPostfix)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]";
+                var t = $"{Subscripted(ix.Base)}[{Expr(Promoted(DecayEnum(ix.Idx)))}]";
                 return QualifiedRead(ix, t, PPostfix);
             }
             // An array is the pointer to its elements, so one inside what an optional holds is the one in the optional and not
@@ -3003,6 +3003,8 @@ internal sealed partial class CSharpBackend
                         ? QualifiedRead(m, tdot, PPostfix)
                         : ($"({Cs(m.Type)})&{tdot}", PUnary);
                 }
+                // An array that is reached through a pointer is an address, which reads nothing.
+                if (m.Type.Unqualified is CType.Array && MemberAddress(m, m.Type) is { } first) { return first; }
                 var dot = $"{MemberBaseText(m)}{(m.Arrow ? "->" : ".")}{FieldName(m)}";
                 // A non-primitive array member is stored as an [InlineArray]; its
                 // access decays to the element pointer `(T*)&field` (C#'s InlineArray
@@ -3302,6 +3304,10 @@ internal sealed partial class CSharpBackend
             // The address of an array, whichever array it is (a local, a global, a row, a member, a literal, `*p`), is what
             // the array itself renders as: a pointer to an array is its flat element pointer (GH #468).
             case UnOp.AddrOf when Unparen(u.Operand) is { Type.Unqualified: CType.Array } array: return ArrayAddress(u.Type, array);
+            case UnOp.AddrOf when MemberAddress(u.Operand, u.Type) is { } address: return address;
+            // An element's, of an array as the address it is (not `Subscripted`).
+            case UnOp.AddrOf when Unparen(u.Operand) is DotCC.Ir.Index element:
+                return ($"&{Sub(element.Base, PPostfix)}[{Expr(Promoted(DecayEnum(element.Idx)))}]", PUnary);
             // &global — a file-scope global / static local lowers to a C# static
             // field, which is a MOVEABLE variable (`&field` is CS0212). Take its
             // address via Unsafe.AsPointer: dotcc's globals are unmanaged value
@@ -3687,6 +3693,8 @@ internal sealed partial class CSharpBackend
                 : ($"({Cs(c.Target)}){Sub(c.Operand, PPostfix)}.Real", PUnary);
         }
         if (IsNativeToManagedFnPtr(c.Target, c.Operand)) { return (FnPtrConversion(c.Target.Unqualified, c.Operand), PUnary); }
+        // The address of a member as another pointer.
+        if (c.Target.Unqualified is CType.Pointer && Addressed(c.Operand) is { } member && MemberAddress(member, c.Target) is { } address) { return address; }
         if (!c.InRange && c.Target.Unqualified is CType.Prim { Integer: true, FillsStorage: false } narrow && RenderWrap(c.Operand, narrow) is { } wrapped)
         {
             return wrapped;

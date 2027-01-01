@@ -77,7 +77,7 @@ public sealed class CompoundAssignTests
         emitted.ShouldContain("*(int*)Libc.EvalOnce(p++, out var __lv0) = (int)(*(int*)__lv0 / y);");
         // A bit-field has no address, but the struct it is in has.
         emitted.ShouldContain("((S*)Libc.EvalOnce(get(), out var __lv1))->b = (int)(((S*)__lv1)->b / y);");
-        emitted.ShouldContain("*(int*)Libc.EvalOnce(&get()->a[next()], out var __lv2) = (int)(*(int*)__lv2 / y);");
+        emitted.ShouldContain("*(int*)Libc.EvalOnce(&((int*)((byte*)get() + 4))[next()], out var __lv2) = (int)(*(int*)__lv2 / y);");
     }
 
     [Fact]

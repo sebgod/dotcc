@@ -1059,6 +1059,13 @@ internal sealed partial class IrModule
                 return (chosen ?? fallback) is { } value ? EvalComptime(value) : null;
             }
 
+            // A pointer that is a number, and the distance of two such.
+            case Unary or Member or Index or Binary when PointerNumber(e) is { } number:
+                return new CtInt(number, CType.SizeT);
+            case Binary { Op: BinOp.Sub } apart when PointerNumber(apart.Left) is { } to && PointerNumber(apart.Right) is { } from
+                && StepOf(apart.Left.Type) is { } step:
+                return new CtInt((to - from) / step, CType.Long);
+
             // A pointer to a comptime AGGREGATE is the aggregate itself (the comptime-engine segment E1): a
             // CtStruct / CtArray is a mutable reference, so `&a` handed to a `self: *@This()` method and a
             // store through it (`self.n += v`) mutate the caller's value in place, by-reference for free. A
@@ -1392,6 +1399,54 @@ internal sealed partial class IrModule
         }
         if (target is CType.Pointer { Pointee: var pointee } && !ReadsTheSame(v, pointee)) { return null; }
         return v is CtInt or CtFloat or CtBool || target is not CType.Prim ? Converted(v, c.Target) : null;
+    }
+
+    /// <summary>The number that the pointer <paramref name="e"/> is, where it comes from one and not from an object: a constant made
+    /// a pointer (<c>(T *)0</c>), or what is reached from such a one without reading anything (C11 6.6p9), as the hand-written
+    /// <c>offsetof</c> does, <c>(size_t)&amp;((T *)0)-&gt;m</c> (GH #682). An array is the address of its first element. Null for
+    /// any other expression.</summary>
+    private System.Int128? PointerNumber(CExpr e)
+    {
+        switch (e)
+        {
+            case Paren p:
+                return PointerNumber(p.Inner);
+            case NullPtr:
+                return 0;
+            case Cast { Target.Unqualified: CType.Pointer } c:
+                return c.Operand.Type is not { IsInteger: true } ? PointerNumber(c.Operand) : EvalComptime(c.Operand) is CtInt made ? made.Value : null;
+            case Unary { Op: UnOp.AddrOf } u:
+                return PlaceNumber(u.Operand);
+            case Binary { Op: BinOp.Add or BinOp.Sub, Type.Unqualified: CType.Pointer } b:
+            {
+                var (pointer, count) = b.Left.Type is { IsInteger: true } ? (b.Right, b.Left) : (b.Left, b.Right);
+                return PointerNumber(pointer) is { } from && StepOf(pointer.Type) is { } step && EvalComptime(count) is CtInt n
+                    ? b.Op == BinOp.Add ? from + n.Value * step : from - n.Value * step
+                    : null;
+            }
+            default:
+                return e.Type?.Unqualified is CType.Array ? PlaceNumber(e) : null;
+        }
+    }
+
+    /// <summary>The address of the object <paramref name="place"/> names where it is a number (see <see cref="PointerNumber"/>).</summary>
+    private System.Int128? PlaceNumber(CExpr place) => place switch
+    {
+        Paren p => PlaceNumber(p.Inner),
+        Unary { Op: UnOp.Deref } u => PointerNumber(u.Operand),
+        Index ix => PointerNumber(ix.Base) is { } from && SizeOfConst(ix.Type) is { } step && EvalComptime(ix.Idx) is CtInt n
+            ? from + n.Value * step : null,
+        Member m => (m.Arrow ? PointerNumber(m.Base) : PlaceNumber(m.Base)) is { } from
+            && MemberOwner(m) is { } owner && OffsetOfConst(owner.Name, m.Field) is { } offset ? from + offset : null,
+        _ => null,
+    };
+
+    /// <summary>The bytes one step of a pointer or array of type <paramref name="type"/> takes: GNU C has a pointer to <c>void</c> or
+    /// to a function step by one. Null where the size is unknown or none.</summary>
+    private long? StepOf(CType type)
+    {
+        var pointee = type.Unqualified switch { CType.Pointer p => p.Pointee, CType.Array a => a.Element, _ => null };
+        return pointee?.Unqualified is null or CType.VoidType or CType.Func ? 1 : SizeOfConst(pointee) is > 0 and var size ? size : null;
     }
 
     /// <summary>Whether a pointer to <paramref name="pointee"/> reads from <paramref name="pointer"/> the values that are there: an

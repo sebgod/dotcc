@@ -85,22 +85,22 @@ public sealed class ZigOptionalPlaceTests
     [InlineData("p.*.? = 5;", "*ZigMem.Unwrap(&*p) = 5;")]
     [InlineData("go.? = 5;", "*ZigMem.Unwrap((byte?*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref go)) = 5;")]
     [InlineData("s.?.a = 5;", "(*ZigMem.Unwrap(&s)).a = 5;")]
-    [InlineData("s.?.o.? = 5;", "*ZigMem.Unwrap(&(*ZigMem.Unwrap(&s)).o) = 5;")]
+    [InlineData("s.?.o.? = 5;", "*ZigMem.Unwrap((byte?*)((byte*)ZigMem.Unwrap(&s) + 4)) = 5;")]
     [InlineData("s.?.l[n] = 5;", "(*ZigMem.Unwrap(&s)).l[n] = 5;")]
     [InlineData("s.?.k.?[n] = 5;", "(*ZigMem.Unwrap(&s)).k.Value[n] = 5;")]
-    [InlineData("inc(&s.?.a);", "inc(&(*ZigMem.Unwrap(&s)).a);")]
+    [InlineData("inc(&s.?.a);", "inc((byte*)ZigMem.Unwrap(&s));")]
     [InlineData("s.?.bump();", "S_bump(ZigMem.Unwrap(&s));")]
     [InlineData("while (o.? < 9) : (o.? += 1) {}", "*ZigMem.Unwrap(&o) += (byte)(1)")]
     // An array is the pointer to its elements, so reading one is naming its place.
-    [InlineData("for (s.?.l[1..]) |*x| x.* = 5;", "(*ZigMem.Unwrap(&s)).l + 1")]
+    [InlineData("for (s.?.l[1..]) |*x| x.* = 5;", "(byte*)ZigMem.Unwrap(&s) + 1 + 1")]
     public void What_an_optional_holds_is_reached_through_a_pointer_into_it(string body, string expected)
         => EmitZig(body).ShouldContain(expected);
 
     /// <summary>The optional that a <c>|*x|</c> points into is evaluated once, and is no copy.</summary>
     [Theory]
-    [InlineData("var a = [_]S{ .{}, .{} }; if (a[n].o) |*x| x.* = 5;", "byte* x = ZigMem.Unwrap(&a[n].o);")]
-    [InlineData("var a = [_]S{ .{}, .{} }; if (a[n - 1].o) |*x| x.* = 5;", ".o; if (Cond.B((*__cap).HasValue)) { byte* x = ZigMem.Unwrap(&*__cap); *x = 5; }")]
-    [InlineData("if (at().o) |*x| x.* = 5;", "byte?* __cap = &at()->o;")]
+    [InlineData("var a = [_]S{ .{}, .{} }; if (a[n].o) |*x| x.* = 5;", "byte* x = ZigMem.Unwrap((byte?*)((byte*)&a[n] + 4));")]
+    [InlineData("var a = [_]S{ .{}, .{} }; if (a[n - 1].o) |*x| x.* = 5;", " + 4); if (Cond.B((*__cap).HasValue)) { byte* x = ZigMem.Unwrap(&*__cap); *x = 5; }")]
+    [InlineData("if (at().o) |*x| x.* = 5;", "byte?* __cap = (byte?*)((byte*)at() + 4);")]
     [InlineData("if (gs.o) |*x| x.* = 5;", "byte* x = ZigMem.Unwrap(")]
     public void A_capture_by_reference_points_into_the_optional(string body, string expected)
         => EmitZig(body).ShouldContain(expected);
