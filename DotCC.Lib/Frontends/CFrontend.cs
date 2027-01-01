@@ -55,9 +55,10 @@ internal sealed class CFrontend : IFrontend
         // `quiet` suppresses the preprocessor's diagnostics on the analysis
         // pass so #warning / #include messages don't print twice.
         Item ParseUnit(string unitPath, global::LALR.CC.Parser parser, bool quiet, DialectGate? gate = null)
-            => ParseUnitText(unitPath, Compiler.ReadSource(unitPath), parser, quiet, gate);
+            => ParseUnitText(unitPath, Compiler.ReadSource(unitPath), parser, activeDialect, quiet, gate);
 
-        Item ParseUnitText(string unitPath, ReadOnlyMemory<byte> source, global::LALR.CC.Parser parser, bool quiet, DialectGate? gate = null)
+        // `keywords`: the dialect whose keywords the unit has.
+        Item ParseUnitText(string unitPath, ReadOnlyMemory<byte> source, global::LALR.CC.Parser parser, CDialect keywords, bool quiet, DialectGate? gate = null)
         {
             var pre = setup.ForUnit(unitPath, quiet, gate);
             using var lexer = Compiler.LexC(source, lexerTable);
@@ -83,7 +84,7 @@ internal sealed class CFrontend : IFrontend
             // expansion (so an included header's `#define bool _Bool` wins and
             // the table simply doesn't fire) and BEFORE the typedef rewriter
             // (so e.g. `typedef bool MyBool;` under c23 sees `_Bool`).
-            using var dialectRewriter = new DialectKeywordRewriter(strayGuard, activeDialect);
+            using var dialectRewriter = new DialectKeywordRewriter(strayGuard, keywords);
             // TypeNameRewriter: the C lexer hack. Promotes ID → TYPE_NAME for
             // any name previously bound by a `typedef`. Sits AFTER macro
             // expansion (so expanded names can also trigger typedef
@@ -167,6 +168,8 @@ internal sealed class CFrontend : IFrontend
             var tried = new HashSet<string>(StringComparer.Ordinal);
             // A unit filed under several names is bound once (see Compiler.WatLibc).
             var bound = new HashSet<ReadOnlyMemory<byte>>();
+            // Its source is C17, and `inline` a keyword in it, also where the program is C90.
+            var keywords = activeDialect.Version < CDialect.Default.Version ? CDialect.Default : activeDialect;
             // The entry hands a main that takes arguments the library's argc and argv.
             IReadOnlyList<string> entry = irBuilder.Module.Functions.Any(f => f.Sym.Name == "main" && f.Params.Count > 0)
                 ? library.MainArguments : [];
@@ -176,7 +179,7 @@ internal sealed class CFrontend : IFrontend
                 foreach (var name in wanted)
                 {
                     if (library.Unit(name) is not { } text || !bound.Add(text)) { continue; }
-                    var root = ParseUnitText($"{Compiler.IncludeResolver.LibraryDir}/{name}.c", text, irParser, quiet: true);
+                    var root = ParseUnitText($"{Compiler.IncludeResolver.LibraryDir}/{name}.c", text, irParser, keywords, quiet: true);
                     irBuilder.AddUnit(root, $"{name}.c", library: true);
                     irBuilder.ReportUnloweredAttributes(fingerprints.Attributes);
                     libraryFiles.Add($"{name}.c");
