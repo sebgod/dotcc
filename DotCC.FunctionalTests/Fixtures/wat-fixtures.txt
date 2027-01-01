@@ -211,6 +211,7 @@ open-arrays
 own-library-names
 paren-fn-name
 plain-char-unsigned
+pointer-assignment-value
 pragma-pack
 predefined-ids
 preproc-cond
