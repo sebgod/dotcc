@@ -470,15 +470,49 @@ public sealed unsafe class LibcScanfTests
     }
 
     [Fact]
-    public void the_stream_readers_have_the_variadic_shape()
+    public void scanf_and_wscanf_behind_a_pointer_read_stdin_by_the_format()
     {
         delegate*<byte*, VaArg[], int> fromIn = &scanf;
-        delegate*<FILE*, byte*, VaArg[], int> fromStream = &fscanf;
         delegate*<char*, VaArg[], int> wideIn = &wscanf;
+        var prev = Console.In;
+        Console.SetIn(new StringReader("12 word 34 wide\n"));
+        try
+        {
+            clearerr(stdin);
+            int number = 0;
+            byte* word = stackalloc byte[16];
+            fromIn(L("%d %15s\0"u8), [&number, word]).ShouldBe(2);
+            (number, Str(word)).ShouldBe((12, "word"));
+            char* units = stackalloc char[16];
+            wideIn(L16("%d %15ls\0"), [&number, units]).ShouldBe(2);
+            (number, Wstr(units)).ShouldBe((34, "wide"));
+        }
+        finally
+        {
+            while (getchar() != -1) { }
+            clearerr(stdin);
+            Console.SetIn(prev);
+        }
+    }
+
+    [Fact]
+    public void fscanf_and_fwscanf_behind_a_pointer_read_the_stream_by_the_format()
+    {
+        delegate*<FILE*, byte*, VaArg[], int> fromStream = &fscanf;
         delegate*<FILE*, char*, VaArg[], int> wideStream = &fwscanf;
-        ((nint)fromIn).ShouldNotBe(0);
-        ((nint)fromStream).ShouldNotBe(0);
-        ((nint)wideIn).ShouldNotBe(0);
-        ((nint)wideStream).ShouldNotBe(0);
+        FILE* file = tmpfile();
+        try
+        {
+            fputs(L("12 word 34 wide\0"u8), file);
+            rewind(file);
+            int number = 0;
+            byte* word = stackalloc byte[16];
+            fromStream(file, L("%d %15s\0"u8), [&number, word]).ShouldBe(2);
+            (number, Str(word)).ShouldBe((12, "word"));
+            char* units = stackalloc char[16];
+            wideStream(file, L16("%d %15ls\0"), [&number, units]).ShouldBe(2);
+            (number, Wstr(units)).ShouldBe((34, "wide"));
+        }
+        finally { fclose(file); }
     }
 }

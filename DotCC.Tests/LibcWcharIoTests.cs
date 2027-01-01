@@ -245,11 +245,16 @@ public sealed unsafe class LibcWcharIoTests
     }
 
     [Fact]
-    public void wprintf_and_fwprintf_have_the_variadic_shape()
+    public void wprintf_and_fwprintf_behind_a_pointer_format_by_the_format()
     {
         delegate*<char*, VaArg[], int> toOut = &wprintf;
         delegate*<FILE*, char*, VaArg[], int> toStream = &fwprintf;
-        ((nint)toOut).ShouldNotBe(0);
+        var saved = Console.Out;
+        var captured = new StringWriter();
+        Console.SetOut(captured);
+        try { toOut(L16("%d %ls\0"), [7, L16("out\0")]).ShouldBe(5); }
+        finally { Console.SetOut(saved); }
+        captured.ToString().ShouldBe("7 out");
         var path = TempPath();
         var file = Fopen(path, "w");
         try { toStream(file, L16("%d\0"), [42]).ShouldBe(2); }
