@@ -1,0 +1,57 @@
+issue: a=9 s=-7
+-- declared volatile
+set: a=17 s=-2 f=1 k=2
+compound: a=5 s=7 f=1 k=2
+shift: a=21 s=5 f=1 k=2
+a++ gave 21
+++a gave 23
+s-- gave 5
+--s gave 3
+steps: a=23 s=3 f=1 k=2
+a = 40 gave 8
+s += 9 gave -4
+f = 5 gave 1
+k = B gave 1
+stored: a=8 s=-4 f=1 k=1
+loop a=28
+loop a=29
+loop a=30
+loop a=31
+loop a=0
+loop a=1
+after loop: a=2 s=-4 f=1 k=1
+volatile object: a=8 s=5 f=0 k=0
+global: a=3 s=-1 f=0 k=0
+-- through a pointer
+set: plain=6 sgn=-7 next=100
+compound: plain=2 sgn=6 next=97
+plain++ gave 2
+++sgn gave 7
+sgn-- gave 7
+--plain gave 2
+steps: plain=2 sgn=6 next=97
+plain = 200 gave 8
+sgn += 12 gave 2
+stored: plain=8 sgn=2 next=97
+loop sgn=0
+loop sgn=1
+loop sgn=2
+after loop: plain=8 sgn=3 next=97
+-- by value
+local: plain=0 sgn=3 next=124
+-- file scope
+global: plain=4 sgn=-1 next=1
+-- stepped pointer
+stepped 2
+element: plain=11 sgn=1 next=1
+element: plain=20 sgn=3 next=2
+element: plain=30 sgn=3 next=3
+-- nested
+nested: plain=35 sgn=-1 next=90
+nested pointer: plain=46 sgn=0 next=127
+before=7
+-- union
+volatile member: u=9 whole=ffffff09
+wrapped: u=0 whole=00000000
+-- returned struct
+give: a=21 s=-3

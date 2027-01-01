@@ -54,8 +54,12 @@ internal sealed partial class CSharpBackend
     /// <summary>The spelling of the field <paramref name="field"/> of a <paramref name="owner"/>.</summary>
     private static string FieldName(CType owner, string field) => FieldName((owner.Unqualified as CType.Named)?.Name, field);
 
-    /// <summary>The spelling of the field that <paramref name="m"/> is an access of.</summary>
-    private static string FieldName(Member m) => FieldName(IrModule.MemberOwner(m)?.Name, m.Field);
+    /// <summary>The spelling of the field that <paramref name="m"/> is an access of. A plain bit-field of a volatile object
+    /// goes by its volatile accessor.</summary>
+    private string FieldName(Member m) =>
+        m.Type.IsVolatile && _module?.FieldOf(m) is { IsBitField: true, Type.IsVolatile: false }
+            ? VolatileAccessorName(m.Field)
+            : FieldName(IrModule.MemberOwner(m)?.Name, m.Field);
 
     /// <summary>The spelling of a way into a <paramref name="owner"/>, as <c>a.b</c>: each of <paramref name="fields"/> is one of
     /// what the last one holds.</summary>

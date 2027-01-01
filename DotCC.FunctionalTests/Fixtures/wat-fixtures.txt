@@ -321,6 +321,7 @@ varargs
 void-pointer-arithmetic
 void-ternary-stmt
 volatile-access
+volatile-bitfields
 volatile-compound-assign
 volatile-pointer
 volatile-store-values
