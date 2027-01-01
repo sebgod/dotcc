@@ -75,6 +75,7 @@ comma-void-call
 comma-void-control
 comma-void-value
 comparison-as-int
+complex-compound-assign
 complex-numbers
 compound-assign-conversions
 compound-literals

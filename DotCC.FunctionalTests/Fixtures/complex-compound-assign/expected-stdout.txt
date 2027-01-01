@@ -1,0 +1,18 @@
++= int: 8 4
+-= real: 6.5 4
+*= complex: 17 1.5
+/= real: 8.5 0.75
+/= complex: 2 -3.25
++= itself: 4 -6.5
+value: 7.5 4
+first: 11 0
+second: -2 0
+third: 5 1
+member: 0 2
+global: 0 2
+real targets: 9 5 0.75 16 -250000, 1 0, 6 3
+before: 1 2
+after: 3 2
+down: 3 2
+lower: 1 2
+left: 1 2
