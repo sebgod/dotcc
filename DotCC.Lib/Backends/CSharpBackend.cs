@@ -1811,8 +1811,6 @@ internal sealed partial class CSharpBackend
     private (string, int) SteppedValue(Unary step)
     {
         var (text, prec) = RenderNode(SteppingAssign(step));
-        // The value of an assignment to an `nint` slot is the `nint`: cast back before it is stepped or read.
-        if (StoredAsNint(step.Operand) && !step.Operand.Type.IsVolatile) { (text, prec) = ($"({Cs(step.Operand.Type.Unqualified)})({text})", PUnary); }
         if (step.Op is UnOp.PreInc or UnOp.PreDec) { return (text, prec); }
         var back = step.Op == UnOp.PostInc ? "-" : "+";
         return ($"{(prec < PAdd ? $"({text})" : text)} {back} {Stride(step.Operand.Type)}", PAdd);
@@ -2070,6 +2068,30 @@ internal sealed partial class CSharpBackend
         Paren p => StoredAsNint(p.Inner),
         _ => false,
     };
+
+    /// <summary>The store that <paramref name="a"/> makes to a pointer whose slot is an <c>nint</c> (<see cref="StoredAsNint"/>): to
+    /// the slot by itself, since the read of it as a pointer is a cast, which C# assigns nothing to.</summary>
+    private string NintStore(Assign a)
+    {
+        var slot = BareLValue(a.Target);
+        return a.CompoundOp is { } op
+            ? $"{slot} = (nint)(({Cs(a.Target.Type.Unqualified)}){slot} {BinSym(op)} {Sub(DecayEnum(a.Value), Prec(op) + 1)})"
+            : $"{slot} = {NintValue(Coerced(a.Value, a.Target.Type), a.Value)}";
+    }
+
+    /// <summary>The store to such a slot that <paramref name="e"/> is, where nothing reads its value, or null if it is none.</summary>
+    private string? NintEffect(CExpr e)
+    {
+        var place = e switch
+        {
+            Assign a => Placed(a.Target),
+            Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } u => Placed(u.Operand),
+            _ => null,
+        };
+        if (place is null || !StoredAsNint(place) || StoreThroughProperty(place) is not null) { return null; }
+        var store = e is Assign assign ? assign with { Target = place } : SteppingAssign((Unary)e with { Operand = place });
+        return NintStore(store.CompoundOp is { } op && !IsCSharpCompound(store, op) ? WrittenOut(store, op) : store);
+    }
 
     /// <summary>The bare (un-fenced) C# text of an lvalue — for an assignment
     /// target, an <c>&amp;</c> operand, or the <c>ref</c> argument of
@@ -2579,7 +2601,7 @@ internal sealed partial class CSharpBackend
     private string Effect(CExpr e) => PeelDiscard(e) switch
     {
         var store when CutByStore(store) is not null => RenderNode(store).Text,
-        var store when (AtomicStore(store) ?? VolatileEffect(store)) is { } write => write,
+        var store when (AtomicStore(store) ?? VolatileEffect(store) ?? NintEffect(store)) is { } write => write,
         Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec } step when StepsByAssignment(step.Operand)
             => RenderNode(SteppingAssign(step)).Text,
         Call call => CallText(call),   // C# takes no cast there, and nothing needs one
@@ -3156,21 +3178,12 @@ internal sealed partial class CSharpBackend
                 return RenderNode(WrittenOut(a, wop));
             case Assign a when a.Target.Type.IsVolatile:
                 return VolatileStore(a, valueRead: true);
-            case Assign a when StoredAsNint(a.Target):
-                {
-                    // A pointer global stored as `nint`: write the raw field and cast
-                    // the value to nint (a value read of the field would re-add a `(T)`
-                    // cast, which isn't assignable). A compound op reads back as `(T)`.
-                    var lv = BareLValue(a.Target);
-                    var pty = Cs(a.Target.Type.Unqualified);
-                    var val = a.CompoundOp is { } cop
-                        ? $"({pty}){lv} {BinSym(cop)} {Sub(a.Value, Prec(cop) + 1)}"
-                        : Coerced(a.Value, a.Target.Type);
-                    return ($"{lv} = {(a.CompoundOp is null ? NintValue(val, a.Value) : $"(nint)({val})")}", PAssign);
-                }
+            // The value of the assignment is the pointer, not the `nint` that C# has for it.
+            case Assign a when StoredAsNint(a.Target): return ($"({Cs(a.Target.Type.Unqualified)})({NintStore(a)})", PUnary);
             case Assign { CompoundOp: { } cop } a:
                 {
-                    a = a with { Value = DecayBool(a.Value) };
+                    // C# steps a pointer by no enum.
+                    a = a with { Value = a.Target.Type.IsPointerLowered ? DecayEnum(DecayBool(a.Value)) : DecayBool(a.Value) };
                     // C#'s own operator (IsCSharpCompound) narrows the RESULT back only when
                     // the RHS is implicitly convertible to the target (12.21.4), so `int +=
                     // long`, `long |= ulong` and `byte |= intExpr` are CS0266/CS0019 where C
