@@ -405,7 +405,9 @@ internal sealed partial class IrModule
         int align = 1, size = 0, off = 0, unitOff = 0, unitBytes = -1, unitUsed = 0;
         foreach (var f in fields)
         {
-            var (fs, fa) = (Layout(f.Type).Size, FieldAlign(f, packed, cap));
+            // Once for both: a second walk here would double at each level of nesting.
+            var (fs, natural) = Layout(f.Type);
+            var fa = FieldAlign(f, natural, packed, cap);
             if (!isUnion && f.BitWidth is { } width)
             {
                 if (width == 0)
@@ -445,17 +447,18 @@ internal sealed partial class IrModule
         return (RoundUp(isUnion ? size : off, align), align);
     }
 
-    /// <summary>The alignment of the field <paramref name="f"/> in an aggregate that is <paramref name="packed"/> or not, with the
-    /// <paramref name="cap"/> of <c>#pragma pack</c> or 0 (see <see cref="Place"/>).</summary>
-    private int FieldAlign(StructField f, bool packed, int cap)
+    /// <summary>The alignment of the field <paramref name="f"/>, whose type has the alignment <paramref name="natural"/>, in an
+    /// aggregate that is <paramref name="packed"/> or not, with the <paramref name="cap"/> of <c>#pragma pack</c> or 0 (see
+    /// <see cref="Place"/>).</summary>
+    private static int FieldAlign(StructField f, int natural, bool packed, int cap)
     {
-        var align = Math.Max(packed || f.Packed ? 1 : Layout(f.Type).Align, f.Align);
+        var align = Math.Max(packed || f.Packed ? 1 : natural, f.Align);
         return cap > 0 ? Math.Min(align, cap) : align;
     }
 
     /// <summary>The alignment of the field that the member access <paramref name="m"/> names, or null when unknown.</summary>
     internal int? AlignOfMember(Member m) => MemberOwner(m) is { } owner && FieldOf(m) is { } field
-        ? FieldAlign(field, PackedStructs.Contains(owner.Name) || StructGnu.GetValueOrDefault(owner.Name).Packed, StructPack.GetValueOrDefault(owner.Name))
+        ? FieldAlign(field, Layout(field.Type).Align, PackedStructs.Contains(owner.Name) || StructGnu.GetValueOrDefault(owner.Name).Packed, StructPack.GetValueOrDefault(owner.Name))
         : null;
 
     /// <summary>

@@ -2,6 +2,8 @@
 
 using System;
 using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
 using DotCC;
 using Shouldly;
 using Xunit;
@@ -49,6 +51,19 @@ public sealed class GnuLayoutAttributeTests
         var m = System.Text.RegularExpressions.Regex.Match(cs, @"stackalloc byte\[(\d+)\]");
         m.Success.ShouldBeTrue(cs);
         return int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) - 1000;
+    }
+
+    /// <summary>The layout of a struct is computed once for the one around it. Computed twice, for its size and its alignment, the work
+    /// doubles at each level: this program was never done, and CPython's, with its nested runtime state, took ten minutes.</summary>
+    [Fact]
+    public async Task The_layout_of_a_deeply_nested_struct_takes_one_walk()
+    {
+        const int depth = 60;
+        var nested = string.Concat(Enumerable.Range(1, depth).Select(i => $"struct s{i} {{ struct s{i - 1} in; }};\n"));
+        var source = $"struct s0 {{ char c; int a; }};\n{nested}int main(void) {{ struct s{depth} x = {{ 0 }}; return (int)__alignof__(x); }}\n";
+        var emitted = Task.Run(() => Emit(source), TestContext.Current.CancellationToken);
+        (await Task.WhenAny(emitted, Task.Delay(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken))).ShouldBe(emitted);
+        (await emitted).ShouldContain("return (int)4UL;");
     }
 
     [Fact]
