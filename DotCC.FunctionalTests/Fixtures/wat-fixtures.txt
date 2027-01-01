@@ -77,6 +77,7 @@ comma-void-value
 comparison-as-int
 complex-compound-assign
 complex-numbers
+complex-to-real
 compound-assign-conversions
 compound-literals
 comptime-const-fold

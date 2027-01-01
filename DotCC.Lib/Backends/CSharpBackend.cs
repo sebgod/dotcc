@@ -2294,6 +2294,14 @@ internal sealed partial class CSharpBackend
             text = "null";
             return true;
         }
+        // A complex number into a real type is its real part (C11 6.3.1.7p2), and an enum, a 128-bit integer or a binary128 one is the
+        // real part of a complex number. C# has no conversion for the one, and none without a cast for the other.
+        if (src is CType.ComplexType && tgt.IsArithmetic
+            || tgt is CType.ComplexType && (src is CType.Enum or CType.Float128Type || IsInt128(src)))
+        {
+            text = Expr(new Cast(tgt, value) { Type = tgt, Pos = value.Pos });
+            return true;
+        }
         // Enum sink: C lets an integer (or a different enum) store into an enum
         // freely; C# needs the cast explicit — `(EnumName)(value)`. A value already
         // of the same enum stores as-is.
