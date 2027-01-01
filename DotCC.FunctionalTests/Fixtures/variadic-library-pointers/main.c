@@ -64,7 +64,8 @@ int main(void)
     int (*wide)(wchar_t *, size_t, const wchar_t *, ...) = swprintf;
     wchar_t units[32];
     wchar_t letter = L'w';
-    n = wide(units, 32, L"%s %ls %lc %d", "narrow", L"wide", letter, 9);
+    /* No %s here: C says it takes a narrow string in a wide format, MSVC takes a wide one. */
+    n = wide(units, 32, L"%ls %lc %d", L"wide", letter, 9);
     printf("swprintf %d ", n);
     for (int i = 0; i < n; i++) { putchar((int)units[i]); }
     putchar('\n');
