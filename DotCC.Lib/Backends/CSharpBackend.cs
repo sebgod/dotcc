@@ -754,9 +754,19 @@ internal sealed partial class CSharpBackend
         var clear = unitAll & ~((mask << off) & unitAll);
         var maskLit = mask.ToString(inv) + (mw == 32 ? "u" : "UL");
         var clearLit = LitForUnit(clear, unitBytes);
-        var get = BitFieldValue(f, w, $"{unit} >> {off}");
-        var set = $"{unit} = ({ut})(({unit} & {clearLit}) | (({ut})((({mtU})value & {maskLit}) << {off})));";
-        return $"    public {bt} {fid} {{ get => {get}; set => {set} }}\n";
+        // A volatile access is to the unit: a `ref` of the property is CS0206. A store reads the unit once and writes it once.
+        string Accessor(string name, bool fenced)
+        {
+            var read = fenced ? VolatileRead(unit) : unit;
+            var get = BitFieldValue(f, w, $"{read} >> {off}");
+            var stored = $"({ut})(({read} & {clearLit}) | (({ut})((({mtU})value & {maskLit}) << {off})))";
+            var set = fenced ? $"global::System.Threading.Volatile.Write(ref {unit}, {stored});" : $"{unit} = {stored};";
+            return $"    public {bt} {name} {{ get => {get}; set => {set} }}\n";
+        }
+        // A plain field is volatile where the object that holds it is (C11 6.5.2.3p3), which the second accessor is for.
+        // Every such field has it, used or not: every object that has the type must spell it the same (Compiler.Objects.cs).
+        return f.Type.IsVolatile ? Accessor(fid, fenced: true)
+            : Accessor(fid, fenced: false) + Accessor(VolatileAccessorName(f.Name), fenced: true);
     }
 
     /// <summary>The value the bit-field <paramref name="f"/>, <paramref name="width"/> bits wide, holds when its bits are the
@@ -3204,9 +3214,9 @@ internal sealed partial class CSharpBackend
                 return RenderThroughProperty(a, through);
             case Assign when AtomicStore(e) is { } atomic: return AtomicValue(e.Type, atomic);
             // C's volatile compound assignment is a fenced read, the step, and a fenced write.
-            case Assign { CompoundOp: { } wop } a when a.Target.Type.IsVolatile || !IsCSharpCompound(a, wop):
+            case Assign { CompoundOp: { } wop } a when FencedWhereAccessed(a.Target) || !IsCSharpCompound(a, wop):
                 return RenderNode(WrittenOut(a, wop));
-            case Assign a when a.Target.Type.IsVolatile:
+            case Assign a when FencedWhereAccessed(a.Target):
                 return VolatileStore(a, valueRead: true);
             // The value of the assignment is the pointer, not the `nint` that C# has for it.
             case Assign a when StoredAsNint(a.Target): return ($"({Cs(a.Target.Type.Unqualified)})({NintStore(a)})", PUnary);
@@ -3269,7 +3279,7 @@ internal sealed partial class CSharpBackend
             return u.Op == UnOp.AddrOf && place is Unary { Op: UnOp.Deref, Operand: var held } ? RenderNode(held) : RenderUnary(u with { Operand = place });
         }
         if (AtomicStore(u) is { } atomic) { return AtomicValue(u.Operand.Type, atomic); }
-        if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && u.Operand.Type.IsVolatile) { return VolatileStep(u); }
+        if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && FencedWhereAccessed(u.Operand)) { return VolatileStep(u); }
         if (u.Op is UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec && StepsByAssignment(u.Operand))
         {
             return SteppedValue(u);

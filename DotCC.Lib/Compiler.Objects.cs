@@ -65,14 +65,16 @@ public static partial class Compiler
     // (A file-based program's `#:property` directives precede it; otherwise it's
     // line 1.) Scan the first few lines for these.
     private const string MagicObject = "//!dotcc object";
-    // The object format this dotcc writes and links: 6 says which of the library's functions the
-    // unit lowered in place (GH #656); 5 names .NET in full, since the program
-    // it is linked into has no `using System…` (4 wrote `[ThreadStatic]`, GH #644); 4 carries
+    // The object format this dotcc writes and links: 7 gives a struct's plain bit-field a second,
+    // volatile accessor (GH #457), and an older object would define the type without it; 6 says
+    // which of the library's functions the unit lowered in place (GH #656); 5 names .NET in full,
+    // since the program it is linked into has no `using System…` (4 wrote `[ThreadStatic]`,
+    // GH #644); 4 carries
     // the C# signature of each function a library can export (3 carried none, so a library
     // linked from objects exported nothing); 3 carries one record per definition, with its
     // linkage, and a global's storage apart from its initializer (2 had no storage records,
     // 1 had one section of each kind and no types).
-    private const string ObjectFormat = "6";
+    private const string ObjectFormat = "7";
     // `export:<name>TAB<return type>(TAB<parameter type>TAB<parameter name>)*`: a function with
     // external linkage a shared or managed library exports, in its C# spelling (the export
     // wrapper's signature; a C# type has no tab, though it can have `, `). Not variadic (an

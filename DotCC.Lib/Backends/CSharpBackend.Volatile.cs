@@ -33,6 +33,18 @@ internal sealed partial class CSharpBackend
         : RootsAtGlobal(pointer) ? $"*(nint*){Sub(new Unary(UnOp.AddrOf, pointer) { Type = new CType.Pointer(pointer.Type) }, PUnary)}"
         : $"*(nint*)&{bare}";
 
+    // ---- bit-fields ------------------------------------------------------
+
+    /// <summary>Whether an access of the lvalue <paramref name="lvalue"/> is fenced where it is made. A bit-field is a
+    /// property, which has no <c>ref</c>: its volatile access is inside the accessor (<see cref="BitFieldAccessor"/>), so it
+    /// is read and stored as a plain one is.</summary>
+    private bool FencedWhereAccessed(CExpr lvalue) =>
+        lvalue.Type.IsVolatile && !(Unparen(lvalue) is Member m && _module?.FieldOf(m) is { IsBitField: true });
+
+    /// <summary>The name of the accessor with the volatile access of the plain bit-field <paramref name="field"/>, which C
+    /// reserves.</summary>
+    private static string VolatileAccessorName(string field) => "__volatile_" + field;
+
     // ---- reads -----------------------------------------------------------
 
     /// <summary>Render a READ of an lvalue, fencing it when the lvalue's type is
@@ -40,7 +52,7 @@ internal sealed partial class CSharpBackend
     /// <c>Volatile.Read</c>, neither → the bare text at its natural precedence.</summary>
     private (string, int) QualifiedRead(CExpr lv, string bare, int barePrec) =>
         lv.Type.IsAtomic ? AtomicLoad(lv, bare)
-        : !lv.Type.IsVolatile ? (bare, barePrec)
+        : !FencedWhereAccessed(lv) ? (bare, barePrec)
         : lv.Type.IsPointerLowered ? ($"({Cs(lv.Type.Unqualified)}){VolatileRead(PointerSlot(lv, bare))}", PUnary)
         : HasVolatileOverload(lv.Type) ? (VolatileRead(bare), PPrimary)
         : ($"Atomic.VolatileLoad(ref {bare})", PPrimary);
@@ -99,9 +111,9 @@ internal sealed partial class CSharpBackend
     {
         var store = e switch
         {
-            Assign { Target.Type: { IsVolatile: true, IsAtomic: false } } a => a with { Target = Placed(a.Target) },
-            Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec, Operand.Type: { IsVolatile: true, IsAtomic: false } } step
-                => SteppingAssign(step with { Operand = Placed(step.Operand) }),
+            Assign { Target.Type.IsAtomic: false } a when FencedWhereAccessed(a.Target) => a with { Target = Placed(a.Target) },
+            Unary { Op: UnOp.PreInc or UnOp.PreDec or UnOp.PostInc or UnOp.PostDec, Operand.Type.IsAtomic: false } step
+                when FencedWhereAccessed(step.Operand) => SteppingAssign(step with { Operand = Placed(step.Operand) }),
             _ => null,
         };
         if (store is null || IsZeroSizeAccess(store.Target) || StoreThroughProperty(store.Target) is not null) { return null; }

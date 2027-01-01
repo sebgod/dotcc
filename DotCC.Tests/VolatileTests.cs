@@ -1,6 +1,7 @@
 #nullable enable
 
 using System.IO;
+using System.Text.RegularExpressions;
 using DotCC;
 using Shouldly;
 using Xunit;
@@ -242,6 +243,95 @@ public sealed class VolatileTests
             """);
         try { return Compiler.EmitCSharp(new[] { src }, emit: EmitMode.Translation).Replace("global::System.Threading.Volatile", "Volatile"); }
         finally { File.Delete(src); }
+    }
+
+    // ---- bit-fields (GH #457) ---------------------------------------------
+
+    /// <summary>The body <paramref name="statements"/> over structs with bit-fields, emitted, with the short name of
+    /// <c>System.Threading.Volatile</c>. <c>P</c> has plain ones, which are volatile where a volatile struct holds them, and
+    /// <c>V</c> and <c>U</c> have ones declared so.</summary>
+    private static string EmitBitFields(string statements)
+    {
+        var src = WriteTemp($$"""
+            enum e { A, B, C };
+            struct V { volatile unsigned a : 5; volatile int s : 4; volatile _Bool f : 1; volatile enum e k : 3; };
+            union U { volatile unsigned u : 7; unsigned whole; };
+            struct P { unsigned plain : 6; int sgn : 4; };
+            struct O { struct P inner; };
+            static volatile struct P g;
+            static struct P make(void) { struct P r = { 1, 1 }; return r; }
+            int f(volatile struct P v, struct P t, volatile struct P *p, volatile struct O *o, struct V d, union U w, int n) {
+                {{statements}}
+                return n;
+            }
+            int main(void) { return 0; }
+            """);
+        try { return Compiler.EmitCSharp(new[] { src }, emit: EmitMode.Translation).Replace("global::System.Threading.Volatile", "Volatile"); }
+        finally { File.Delete(src); }
+    }
+
+    /// <summary>The volatile access of a bit-field is to its storage unit, inside the accessor: a <c>ref</c> of a property is
+    /// CS0206. A store is one read of the unit and one write of it.</summary>
+    [Theory]
+    [InlineData("public uint a { get => (uint)(((uint)(Volatile.Read(ref __bf0) >> 0) & 31u)); set => Volatile.Write(ref __bf0, (uint)((Volatile.Read(ref __bf0) & 4294967264u) | ((uint)(((uint)value & 31u) << 0)))); }")]
+    [InlineData("public int s { get => (int)(((int)((uint)(Volatile.Read(ref __bf0) >> 5) & 15u) << 28) >> 28); set => Volatile.Write(ref __bf0, ")]
+    [InlineData("public CBool f { get => (CBool)(((uint)(Volatile.Read(ref __bf")]
+    [InlineData("public e k { get => (e)(")]
+    [InlineData("public uint u { get => (uint)(((uint)(Volatile.Read(ref __bf")]
+    // A plain bit-field keeps its accessor and gets a second one for a volatile struct.
+    [InlineData("public uint plain { get => (uint)(((uint)(__bf0 >> 0) & 63u)); set => __bf0 = (uint)((__bf0 & 4294967232u) | ((uint)(((uint)value & 63u) << 0))); }")]
+    [InlineData("public uint __volatile_plain { get => (uint)(((uint)(Volatile.Read(ref __bf0) >> 0) & 63u)); set => Volatile.Write(ref __bf0, (uint)((Volatile.Read(ref __bf0) & 4294967232u) | ((uint)(((uint)value & 63u) << 0)))); }")]
+    [InlineData("public int __volatile_sgn { get => ")]
+    public void A_bit_field_has_a_volatile_accessor(string accessor) => EmitBitFields("").ShouldContain(accessor);
+
+    /// <summary>Only a bit-field that is not declared volatile has two accessors.</summary>
+    [Fact]
+    public void A_volatile_bit_field_has_one_accessor()
+    {
+        var emitted = EmitBitFields("");
+        emitted.ShouldNotContain("__volatile_a");
+        emitted.ShouldNotContain("__volatile_u ");
+    }
+
+    /// <summary>A bit-field is read and stored through its accessor, by name, whatever the operator: the second accessor
+    /// where only the object it is reached through is volatile (C11 6.5.2.3p3).</summary>
+    [Theory]
+    [InlineData("n = v.plain;", "v.__volatile_plain")]
+    [InlineData("v.plain = 40;", "v.__volatile_plain = 40")]
+    [InlineData("v.plain += 9;", "v.__volatile_plain += ")]
+    [InlineData("v.plain++;", "v.__volatile_plain++;")]
+    [InlineData("--v.plain;", "--v.__volatile_plain;")]
+    [InlineData("n = v.sgn++;", "v.__volatile_sgn++")]
+    [InlineData("n = (v.plain = 40);", "(uint)(((uint)(v.__volatile_plain = ")]
+    [InlineData("n = ++v.plain;", "(uint)(((uint)(++v.__volatile_plain) & 63u))")]
+    [InlineData("v.plain;", "_ = v.__volatile_plain;")]
+    [InlineData("(void)p->plain;", "_ = p->__volatile_plain;")]
+    [InlineData("for (v.plain = 0; v.plain < 3; v.plain++) { }", "v.__volatile_plain++)")]
+    [InlineData("p++->plain += 1;", "p++->__volatile_plain += ")]
+    [InlineData("n = g.plain;", "g.__volatile_plain")]
+    [InlineData("o->inner.plain = 1;", "o->inner.__volatile_plain = 1")]
+    [InlineData("d.a = 1;", "d.a = 1;")]
+    [InlineData("d.a += 2;", "d.a += ")]
+    [InlineData("d.s++;", "d.s++;")]
+    [InlineData("d.a;", "_ = d.a;")]
+    [InlineData("w.u = 3;", "w.u = 3;")]
+    // Not reached through a volatile object: as before. A value that a function returns is none (6.3.2.1p2).
+    [InlineData("t.plain = 5;", "t.plain = 5;")]
+    [InlineData("n = make().plain;", "make().plain")]
+    public void A_bit_field_is_accessed_through_its_accessor(string statement, string expected)
+    {
+        var emitted = EmitBitFields(statement);
+        emitted.ShouldContain(expected);
+        // No fenced call takes a `ref` of a property.
+        Regex.IsMatch(emitted, @"Volatile\w*(\.\w+)?(<\w+>)?\(ref [^,()]*(\.|->)(__volatile_)?(plain|sgn|a|s|f|k|u)\b").ShouldBeFalse(emitted);
+    }
+
+    /// <summary>A plain bit-field of a plain struct is accessed without any fence.</summary>
+    [Fact]
+    public void A_bit_field_of_a_plain_struct_is_not_fenced()
+    {
+        var emitted = EmitBitFields("t.plain = 5; t.plain += 2; n = t.sgn++;");
+        emitted.ShouldNotContain(".__volatile_");
     }
 
     /// <summary>A store has a value (C11 6.5.16p3), which <c>Volatile.Write</c> does not return: where something reads it, the
