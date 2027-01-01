@@ -1384,13 +1384,12 @@ internal sealed partial class WatBackend
 
     /// <summary>Evaluate <paramref name="x"/> into two f64 scratch locals: a complex operand's
     /// real and imaginary parts, or a real operand converted to double with a zero imaginary
-    /// part. With <paramref name="alreadyAddress"/>, the complex operand's address is on the
-    /// stack already, and what is left is whether either part is non-zero (a _Bool).</summary>
-    private void EmitComplexParts(CExpr x, out string re, out string im, bool alreadyAddress = false)
+    /// part.</summary>
+    private void EmitComplexParts(CExpr x, out string re, out string im)
     {
         if (IsComplex(x.Type))
         {
-            if (!alreadyAddress) { EmitExpr(x); }
+            EmitExpr(x);
             LoadComplex(out re, out im);
         }
         else
@@ -1402,12 +1401,6 @@ internal sealed partial class WatBackend
             Line($"local.set {re}");
             Line("f64.const 0");
             Line($"local.set {im}");
-        }
-        if (alreadyAddress)
-        {
-            EmitIsNotZero(re, im);
-            ReleaseScratch(CType.Double);
-            ReleaseScratch(CType.Double);
         }
     }
 
@@ -1770,19 +1763,21 @@ internal sealed partial class WatBackend
                 StoreVararg(temps.Varargs!.Value + VaSlot * (i - variadic.Params.Count), args[i]);
                 continue;
             }
+            // What the callee takes, where that is known: a complex number for a `double` is one value, and not an object.
+            var taken = paramTypes is { } types && i < types.Count ? types[i] : null;
+            var pt = taken ?? args[i].Type;
             if (temps.Args is { } argSlots && argSlots.TryGetValue(i, out var slot))
             {
-                var pt = paramTypes is { } ptypes && i < ptypes.Count ? ptypes[i] : args[i].Type;
                 EmitCopyInto(() => EmitFrameAddr(slot), args[i], pt);
                 EmitFrameAddr(slot);
                 continue;
             }
-            if (IsAggregate(args[i].Type))
+            if (IsAggregate(pt))
             {
                 throw new IrUnsupportedException("the wat target has no frame slot for a struct argument here");
             }
             EmitExpr(args[i]);
-            if (paramTypes is { } pts && i < pts.Count) { EmitConvert(args[i].Type, pts[i]); }
+            if (taken is not null) { EmitConvert(args[i].Type, taken); }
         }
         if (variadic is not null)
         {
@@ -2693,18 +2688,6 @@ internal sealed partial class WatBackend
             case Cast cr when IsComplex(cr.Target):
                 EmitExpr(cr.Operand);
                 break;
-            case Cast cr when IsComplex(cr.Operand.Type) && cr.Target.Unqualified is not CType.VoidType:
-                // A complex converted to a real type is its real part (6.3.1.7p2); to _Bool, not
-                // zero when either part is.
-                EmitExpr(cr.Operand);
-                if (cr.Target.Unqualified is CType.Prim { Name: "_Bool" })
-                {
-                    EmitComplexParts(cr.Operand, out _, out _, alreadyAddress: true);
-                    break;
-                }
-                Line("f64.load");
-                EmitConvert(CType.Double, cr.Target);
-                break;
             case LitInt n:
                 Line($"{ValType(e.Type)}.const {_wat.RenderIntLit(n)}");
                 break;
@@ -3277,8 +3260,24 @@ internal sealed partial class WatBackend
         }
     }
 
+    /// <summary>Convert the value on the stack from the type <paramref name="from"/> to <paramref name="to"/>. A complex number there is the
+    /// address of one: as a real type it is its real part (C11 6.3.1.7p2), and as a <c>_Bool</c> whether either part is not zero (6.3.1.2).
+    /// A real number becomes a complex object in <see cref="EmitCopyInto"/>, which knows where that is.</summary>
     private void EmitConvert(CType from, CType to)
     {
+        if (IsComplex(from) && !IsComplex(to))
+        {
+            if (to.Unqualified is CType.Prim { Name: "_Bool" })
+            {
+                LoadComplex(out var re, out var im);
+                EmitIsNotZero(re, im);
+                ReleaseScratch(CType.Double);
+                ReleaseScratch(CType.Double);
+                return;
+            }
+            Line("f64.load");
+            from = CType.Double;
+        }
         var toVt = ValType(to);
         var fromVt = ValType(from);
         var toFloat = toVt is "f32" or "f64";
