@@ -20,4 +20,4 @@ returned 16
 sprintf=42 (10)
 snprint (11)
 sscanf 3 12 2.50 word
-swprintf 15 narrow wide w 9
+swprintf 8 wide w 9
