@@ -209,6 +209,8 @@ octal-binary-literals
 offsetof
 offsetof-path
 open-arrays
+operand-kinds
+operand-kinds-gnu
 own-library-names
 paren-fn-name
 plain-char-unsigned

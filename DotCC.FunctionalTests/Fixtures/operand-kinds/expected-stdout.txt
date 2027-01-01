@@ -1,0 +1,7 @@
+functions: 31, 0 1, 1 1, 1
+equal: 0 1 1, 1 1 1
+order: 1 1 0, 1 0
+casts: 5 1 1, 1 1
+carriers: 3 1, 12 15, 12
+arms: 1
+subscripts: 15 11 11, p r n, y

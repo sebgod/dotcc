@@ -1,0 +1,15 @@
+enum: 6.5 2
+flag: -0.5 -2
+cast: 5 0
+complex arm: 1.5 2
+integer arm: 3 0
+enum arm: 5 0
+flag arm: 1 0
+equal: 0 1 1
+tested: 0 1 1 1
+small: 300 400
++= enum: 8 4
+/= enum: 1.6 0.8
+conjugate: 1.6 -0.8
+conjugate of a sum: 1.6 -1.8
+arms: 11, 1 1
