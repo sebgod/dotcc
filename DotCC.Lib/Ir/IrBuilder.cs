@@ -1239,7 +1239,7 @@ internal sealed partial class IrBuilder
         if (keyword != DialectKeywordRewriter.GnuAlignof) { Gate(2011, "_Alignof", it); }
         var type = TypeNameType(a.Arg2, TypeNameSite.Alignof);
         CheckSizeofType(type, a.Arg2, keyword);
-        return Alignment(AlignOfConst(type));
+        return SizeConstant(AlignOfConst(type));
     }
 
     /// <summary>GNU's <c>__alignof__ expr</c>, which gcc takes with C11's spelling too: the alignment of the object that the operand
@@ -1249,16 +1249,16 @@ internal sealed partial class IrBuilder
     {
         if (Tok(a.Arg0) != DialectKeywordRewriter.GnuAlignof) { _gate?.Report("ISO C does not allow '_Alignof (expression)'", it.Position.Line); }
         var operand = Unparen(BuildUnread(a.Arg1));
-        if (operand is VarRef { Sym.Kind: SymKind.Func }) { return Alignment(1); }   // gcc's answer: code has none
+        if (IsFunction(operand, a.Arg1)) { return SizeConstant(1); }
         var member = operand as Member;
         if (member is not null && Module.FieldOf(member) is { IsBitField: true }) { ReportError("'__alignof' applied to a bit-field", a.Arg1); }
         else { CheckSizeofType(operand.Type, a.Arg1, DialectKeywordRewriter.GnuAlignof); }
-        return Alignment((member is null ? null : Module.AlignOfMember(member)) ?? AlignOfConst(OperandType(operand)));
+        return SizeConstant((member is null ? null : Module.AlignOfMember(member)) ?? AlignOfConst(OperandType(operand)));
     }
 
-    /// <summary>The value of an <c>_Alignof</c>.</summary>
-    private static LitInt Alignment(int align) =>
-        new(align.ToString(System.Globalization.CultureInfo.InvariantCulture), align) { Type = CType.SizeT };
+    /// <summary>A size or an alignment known here, a constant of type <c>size_t</c>.</summary>
+    private static LitInt SizeConstant(int value) =>
+        new(value.ToString(System.Globalization.CultureInfo.InvariantCulture), value) { Type = CType.SizeT };
 
     /// <summary>C11 §6.5.1.1 `_Generic(ctrl, T1: e1, …, default: eD)` — type-generic
     /// selection, resolved entirely at lowering time (exactly as a native C compiler
@@ -2252,6 +2252,7 @@ internal sealed partial class IrBuilder
 
     private CExpr BuildIndex(C.Subscript s)
     {
+        var unread = ReferenceEquals(_unread, s);
         var base_ = BuildExpr(s.Arg0);
         var idx = BuildExpr(s.Arg2);
         // E1[E2] is (*((E1)+(E2))) (C11 6.5.2.1p2), so either operand may be the pointer: musl's
@@ -2269,7 +2270,8 @@ internal sealed partial class IrBuilder
         // Only the constant 0 reaches an element of a pointer to an array without stepping over one.
         if (ConstEval(idx) != 0) { ReportUnknownRowStep(base_, SrcPos.From(s.Arg0)); }
         else { CheckDefined(elem, SrcPos.From(s.Arg0)); }
-        return new Index(base_, idx) { Type = elem, IsLValue = true };
+        var element = new Index(base_, idx) { Type = elem, IsLValue = true };
+        return elem.Unqualified is CType.VoidType && !unread ? ReadVoid(ElementAddress(element)) : element;
     }
 
     private CExpr BuildMember(Item baseItem, Item fieldItem, bool arrow) =>
@@ -2311,6 +2313,7 @@ internal sealed partial class IrBuilder
     private CExpr BuildSizeofExpr(C.SizeofExpr s)
     {
         var operand = BuildUnread(s.Arg1);
+        if (IsFunction(operand, s.Arg1)) { return SizeConstant(1); }
         CheckSizeofType(operand.Type, s.Arg1);
         // A variable-length array's symbol is typed as a pointer, so its size is the element count times the
         // element's size (C11 6.5.3.4p2); the bound ran where it was declared and is only read here.
@@ -2319,7 +2322,7 @@ internal sealed partial class IrBuilder
             var size = new SizeOfExpr(vla.Pointee) { Type = CType.SizeT };
             return new Paren(new Binary(BinOp.Mul, count, size) { Type = CType.SizeT, UsualConversions = true }) { Type = CType.SizeT };
         }
-        return new SizeOfExpr(OperandType(operand)) { Type = CType.SizeT };
+        return SizeOf(OperandType(operand));
     }
 
     /// <summary>The type of an expression as <c>sizeof</c>, <c>_Generic</c>, <c>typeof</c> and
@@ -2357,7 +2360,10 @@ internal sealed partial class IrBuilder
         // `(void)X`: X is evaluated and its value discarded. A void cast node keeps X's own
         // type on X, so each backend sees what X produces (the wat backend drops it; C#,
         // which has no void cast, renders X in statement position).
-        if (target is CType.VoidType) { return new Cast(CType.Void, operand) { Type = CType.Void, Pos = operand.Pos }; }
+        if (target is CType.VoidType)
+        {
+            return Unparen(operand) is Cast { Target: CType.VoidType } ? operand : new Cast(CType.Void, operand) { Type = CType.Void, Pos = operand.Pos };
+        }
         // `(void *)0`, the headers' NULL: the null pointer constant, typed void* (C11
         // 6.3.2.3p3), the same node C23 `nullptr` builds.
         if (target.Unqualified is CType.Pointer { Pointee: CType.VoidType } && IsNullPointerConstant(operand))
@@ -2477,7 +2483,7 @@ internal sealed partial class IrBuilder
     /// <summary>The C type of a binary arithmetic/bitwise/shift expression's
     /// result. Pointer arithmetic (<c>p + i</c> / <c>p - i</c>) yields the
     /// (decayed) pointer type and <c>p - q</c> yields <c>ptrdiff_t</c> (a signed
-    /// 64-bit, <c>long</c> here); a shift yields its promoted left operand's type
+    /// 64-bit, <c>long</c> here), in GNU C of pointers to functions too; a shift yields its promoted left operand's type
     /// (the right operand doesn't take part); everything else takes the usual
     /// arithmetic conversions (<see cref="CType.UsualArithmetic"/>).</summary>
     private static CType BinaryType(BinOp op, CType l, CType r)
@@ -2485,8 +2491,8 @@ internal sealed partial class IrBuilder
         // C99 _Complex (lowered to System.Numerics.Complex): arithmetic with a
         // complex operand yields complex — its C# operators handle complex×real.
         if (IsComplexType(l) || IsComplexType(r)) { return CType.Complex; }
-        var lPtr = l.Unqualified is CType.Pointer or CType.Array;
-        var rPtr = r.Unqualified is CType.Pointer or CType.Array;
+        var lPtr = l.Unqualified is CType.Pointer or CType.Array or CType.Func;
+        var rPtr = r.Unqualified is CType.Pointer or CType.Array or CType.Func;
         if (op is BinOp.Add or BinOp.Sub && (lPtr || rPtr))
         {
             return lPtr && rPtr ? CType.Long : Decayed(lPtr ? l : r);

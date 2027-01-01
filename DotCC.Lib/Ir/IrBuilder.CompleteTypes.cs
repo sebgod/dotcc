@@ -69,9 +69,14 @@ internal sealed partial class IrBuilder
     {
         var unread = ReferenceEquals(_unread, deref);
         var place = Un(UnOp.Deref, deref.Arg1);
-        if (!unread) { CheckDefined(place.Type, SrcPos.From(deref.Arg1)); }
-        return place;
+        if (unread) { return place; }
+        CheckDefined(place.Type, SrcPos.From(deref.Arg1));
+        return place is Unary { Type.Unqualified: CType.VoidType } u ? ReadVoid(u.Operand) : place;
     }
+
+    /// <summary>What <paramref name="pointer"/> leads to, where that is <c>void</c>. GNU C takes <c>*p</c> and <c>p[n]</c> then, as an
+    /// expression without a value: there is nothing to read, and only the pointer is evaluated.</summary>
+    private static CExpr ReadVoid(CExpr pointer) => new Cast(CType.Void, pointer) { Type = CType.Void, Pos = pointer.Pos };
 
     /// <summary>The arrays that this unit defines at file scope with <c>int a[];</c>, which says no size, and where. Each keeps its
     /// place among the globals.</summary>
@@ -120,8 +125,19 @@ internal sealed partial class IrBuilder
     private CExpr BuildSizeofType(CType type, Item at)
     {
         CheckSizeofType(type, at);
-        return new SizeOfExpr(type) { Type = CType.SizeT };
+        return SizeOf(type);
     }
+
+    /// <summary>The size of <paramref name="type"/>. <c>void</c> and a function type have none in ISO C and the size 1 in GNU C, where
+    /// a pointer to one steps by it.</summary>
+    private static CExpr SizeOf(CType type) => type.Unqualified is CType.VoidType or CType.Func { IsFunctionType: true }
+        ? SizeConstant(1)
+        : new SizeOfExpr(type) { Type = CType.SizeT };
+
+    /// <summary>Whether <paramref name="operand"/>, built from <paramref name="source"/>, is a function and no pointer to one: the name
+    /// of one, or <c>*fp</c>, which comes to <c>fp</c> in the IR.</summary>
+    private static bool IsFunction(CExpr operand, Item source) =>
+        Unparen(operand) is VarRef { Sym.Kind: SymKind.Func } || IsFuncPtr(operand.Type) && Bare(source).Content is C.Deref;
 
     /// <summary>What <c>sizeof</c> measures must be complete (C11 6.5.3.4p1), and so must be what <c>_Alignof</c> does; gcc's
     /// error.</summary>

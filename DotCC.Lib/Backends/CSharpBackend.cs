@@ -1728,8 +1728,8 @@ internal sealed partial class CSharpBackend
     {
         var target = a.Target.Type.Unqualified;
         // C#'s `p += n` counts elements of the C# pointer, which for a pointer to an array are the flat elements, not the
-        // rows (GH #469): written out, the plain `+` scales.
-        if (target is CType.Pointer && Stride(target) != 1) { return false; }
+        // rows (GH #469), and it has none for a `void*`: written out, the plain `+` does what C's does.
+        if (StepsByBytes(target) || target is CType.Pointer && Stride(target) != 1) { return false; }
         // A type narrower than the C# one that carries it (zig's u5) wraps at its own width, which C# does not know.
         if (target is CType.Prim { Integer: true, FillsStorage: false }) { return op is not (BinOp.Add or BinOp.Sub or BinOp.Mul or BinOp.Shl); }
         // A pointer steps in both languages, and a complex has the runtime type's operators.
@@ -1759,15 +1759,30 @@ internal sealed partial class CSharpBackend
         _ => 1,
     };
 
-    /// <summary>The <c>+</c> or <c>-</c> of a pointer that steps by rows, or null for any other: the count is scaled by the
-    /// row, and the difference of two such pointers is divided by it. This is the one place a row is scaled (GH #469), but
-    /// for a subscript (<see cref="RenderNode"/>'s <c>Index</c> case).</summary>
-    private (string, int)? RowArithmetic(Binary b)
+    /// <summary>Whether a pointer of type <paramref name="t"/> steps by single bytes where C# has no arithmetic on it: a pointer to
+    /// <c>void</c>, or to a function. In GNU C both have the size 1 (GH #674).</summary>
+    private static bool StepsByBytes(CType t) => t.Unqualified is CType.Func or CType.Pointer { Pointee.Unqualified: CType.VoidType };
+
+    /// <summary><paramref name="text"/>, a pointer with the precedence <paramref name="prec"/>, moved by <paramref name="by"/> bytes
+    /// and back in the type <paramref name="pointer"/>.</summary>
+    private (string, int) MovedByBytes(CType pointer, string text, string by) => ($"({Cs(pointer.Unqualified)})((byte*){text} {by})", PUnary);
+
+    /// <summary>The <c>+</c> or <c>-</c> of a pointer that C#'s operator does not step as C does, or null for any other. A count of
+    /// rows is scaled by the row, and the difference of two pointers to rows is divided by it. This is the one place a row is scaled
+    /// (GH #469), but for a subscript (<see cref="RenderNode"/>'s <c>Index</c> case). Of a <c>void*</c> it is that of a
+    /// <c>byte*</c>.</summary>
+    private (string, int)? PointerArithmetic(Binary b)
     {
-        var leftPointer = b.Left.Type.Unqualified is CType.Pointer or CType.Array;
-        var rightPointer = b.Right.Type.Unqualified is CType.Pointer or CType.Array;
+        var leftPointer = b.Left.Type.Unqualified is CType.Pointer or CType.Array or CType.Func;
+        var rightPointer = b.Right.Type.Unqualified is CType.Pointer or CType.Array or CType.Func;
         if (!leftPointer && !rightPointer) { return null; }
-        var stride = Stride(leftPointer ? b.Left.Type : b.Right.Type);
+        var (pointer, count) = leftPointer ? (b.Left, b.Right) : (b.Right, b.Left);
+        if (StepsByBytes(pointer.Type))
+        {
+            if (!leftPointer || !rightPointer) { return MovedByBytes(pointer.Type, CmpOperand(pointer, PUnary), $"{BinSym(b.Op)} {Sub(count, PAdd + 1)}"); }
+            return ($"(byte*){CmpOperand(b.Left, PUnary)} - (byte*){CmpOperand(b.Right, PUnary)}", PAdd);
+        }
+        var stride = Stride(pointer.Type);
         if (stride == 1) { return null; }
         if (leftPointer && rightPointer)
         {
@@ -1781,11 +1796,11 @@ internal sealed partial class CSharpBackend
     }
 
     /// <summary>Whether <c>++</c>/<c>--</c> of <paramref name="operand"/> is written as an assignment: a pointer to an
-    /// array, which C#'s operator would step by one flat element (GH #469), or a pointer stored as <c>nint</c>, whose
-    /// read is a cast and so no variable to step. A volatile or atomic one has its own forms.</summary>
+    /// array, which C#'s operator would step by one flat element (GH #469), one that C# has no operator for, or a pointer stored as
+    /// <c>nint</c>, whose read is a cast and so no variable to step. A volatile or atomic one has its own forms.</summary>
     private bool StepsByAssignment(CExpr operand)
-        => !operand.Type.IsVolatile && !operand.Type.IsAtomic && operand.Type.Unqualified is CType.Pointer
-           && (Stride(operand.Type) != 1 || StoredAsNint(operand));
+        => !operand.Type.IsVolatile && !operand.Type.IsAtomic
+           && (StepsByBytes(operand.Type) || operand.Type.Unqualified is CType.Pointer && (Stride(operand.Type) != 1 || StoredAsNint(operand)));
 
     /// <summary>The <c>++</c>/<c>--</c> <paramref name="step"/> as the assignment it stands for, the lvalue evaluated
     /// once.</summary>
@@ -1810,10 +1825,12 @@ internal sealed partial class CSharpBackend
     /// alone (<see cref="Effect"/>).</summary>
     private (string, int) SteppedValue(Unary step)
     {
+        var type = step.Operand.Type;
         var (text, prec) = RenderNode(SteppingAssign(step));
         if (step.Op is UnOp.PreInc or UnOp.PreDec) { return (text, prec); }
         var back = step.Op == UnOp.PostInc ? "-" : "+";
-        return ($"{(prec < PAdd ? $"({text})" : text)} {back} {Stride(step.Operand.Type)}", PAdd);
+        if (StepsByBytes(type)) { return MovedByBytes(type, prec < PUnary ? $"({text})" : text, $"{back} 1"); }
+        return ($"{(prec < PAdd ? $"({text})" : text)} {back} {Stride(type)}", PAdd);
     }
 
     /// <summary>The compound assignment <c>x op= y</c> as the plain <c>x = (T)(x op y)</c> it stands for, with <c>x</c>
@@ -3350,7 +3367,7 @@ internal sealed partial class CSharpBackend
                     // Left-associative: right operand at p+1 so same-precedence
                     // right children (`a - (b - c)`) keep their grouping.
                     var p = Prec(b.Op);
-                    if (b.Op is BinOp.Add or BinOp.Sub && RowArithmetic(b) is { } rows) { return rows; }
+                    if (b.Op is BinOp.Add or BinOp.Sub && PointerArithmetic(b) is { } moved) { return moved; }
                     var (l, r) = ReconcileOperands(b.Left, b.Right, p, p + 1);
                     // Unsigned arithmetic wraps (C11 6.2.5p9), but C# folds a constant operation in
                     // checked mode and rejects the overflow (CS0220): longobject.c's

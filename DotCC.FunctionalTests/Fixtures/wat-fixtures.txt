@@ -315,6 +315,7 @@ unit-types
 unsigned-constant-wrap
 usual-arith-conv
 varargs
+void-pointer-arithmetic
 void-ternary-stmt
 volatile-access
 volatile-compound-assign
