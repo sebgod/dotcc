@@ -44,6 +44,17 @@ public sealed class ObjectLinkTests : IDisposable
     }
 
     [Fact]
+    public void A_pointer_to_a_variadic_function_goes_from_one_object_to_another()
+    {
+        var program = Link(
+            ("a.c", "static int count(int n, ...) { return n; }\n"
+                  + "int apply(int (*f)(int, ...));\nint main(void) { return apply(count); }"),
+            ("b.c", "int apply(int (*f)(int, ...)) { return f(2, 40, 2); }"));
+        program.ShouldContain("int apply(delegate*<int, VaArg[], int> f)");
+        program.ShouldContain("f(2, new VaArg[] { 40, 2 })");
+    }
+
+    [Fact]
     public void A_struct_both_objects_define_is_emitted_once()
     {
         var program = Link(
