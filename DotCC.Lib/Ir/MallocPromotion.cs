@@ -142,7 +142,6 @@ internal sealed class MallocPromotion(IrModule module)
             case DoWhile dw: CollectMallocDecls(dw.Body, into); break;
             case For fr: if (fr.Init is { } fi) { CollectMallocDecls(fi, into); } CollectMallocDecls(fr.Body, into); break;
             case Labeled lb: CollectMallocDecls(lb.Body, into); break;
-            case CaseLabelStmt cl: CollectMallocDecls(cl.Body, into); break;
             case Switch sw: foreach (var sec in sw.Sections) { foreach (var st in sec.Body) { CollectMallocDecls(st, into); } } break;
             case SetjmpRegion r: CollectMallocDecls(r.Body, into); break;
         }
@@ -199,7 +198,6 @@ internal sealed class MallocPromotion(IrModule module)
             case DoWhile dw: CollectMallocBuffers(dw.Body, into, inLoop: true); break;
             case For fr: if (fr.Init is { } fi) { CollectMallocBuffers(fi, into, inLoop: true); } CollectMallocBuffers(fr.Body, into, inLoop: true); break;
             case Labeled lb: CollectMallocBuffers(lb.Body, into, inLoop); break;
-            case CaseLabelStmt cl: CollectMallocBuffers(cl.Body, into, inLoop); break;
             case Switch sw: foreach (var sec in sw.Sections) { foreach (var st in sec.Body) { CollectMallocBuffers(st, into, inLoop); } } break;
             // What a longjmp comes back to re-runs like a loop, so a stackalloc inside would
             // leak a frame per longjmp (CA2014) — collect its buffers as inLoop.
@@ -265,7 +263,6 @@ internal sealed class MallocPromotion(IrModule module)
         Return r => SafeExpr(r.Value, sym, buffer),
         Break or Continue or Goto => true,
         Labeled lb => UsesAreSafe(lb.Body, sym, buffer),
-        CaseLabelStmt cl => SafeExpr(cl.CaseExpr, sym, buffer) && UsesAreSafe(cl.Body, sym, buffer),
         Switch sw => SafeExpr(sw.Subject, sym, buffer) && sw.Sections.All(sec => sec.Body.All(st => UsesAreSafe(st, sym, buffer))),
         SetjmpRegion r => UsesAreSafe(r.Body, sym, buffer),
         ArrayDecl ad => SafeExpr(ad.CountExpr, sym, buffer) && (ad.Inits?.All(x => SafeExpr(x, sym, buffer)) ?? true),
@@ -296,7 +293,6 @@ internal sealed class MallocPromotion(IrModule module)
                 case DoWhile dw: S(dw.Body); break;
                 case For fr: if (fr.Init is { } fi) { S(fi); } S(fr.Body); break;
                 case Labeled lb: S(lb.Body); break;
-                case CaseLabelStmt cl: S(cl.Body); break;
                 case Switch sw: foreach (var sec in sw.Sections) { foreach (var x in sec.Body) { S(x); } } break;
                 case SetjmpRegion r: S(r.Body); break;
             }
@@ -388,7 +384,6 @@ internal sealed class MallocPromotion(IrModule module)
             case For fr: return fr with { Init = fr.Init is { } fi ? RewriteMallocStmt(fi, ctx) : null, Cond = RewriteMallocExprN(fr.Cond, ctx), Post = RewriteMallocExprN(fr.Post, ctx), Body = RewriteMallocStmt(fr.Body, ctx) };
             case Return r: return r with { Value = RewriteMallocExprN(r.Value, ctx) };
             case Labeled lb: return lb with { Body = RewriteMallocStmt(lb.Body, ctx) };
-            case CaseLabelStmt cl: return cl with { CaseExpr = RewriteMallocExprN(cl.CaseExpr, ctx), Body = RewriteMallocStmt(cl.Body, ctx) };
             case Switch sw: return sw with { Subject = RewriteMallocExpr(sw.Subject, ctx), Sections = sw.Sections.Select(sec => sec with { Body = RewriteMallocStmts(sec.Body, ctx) }).ToList() };
             case SetjmpRegion r: return r with { Body = (Block)RewriteMallocStmt(r.Body, ctx) };
             case ArrayDecl ad: return ad with { CountExpr = RewriteMallocExprN(ad.CountExpr, ctx), Inits = ad.Inits?.Select(x => RewriteMallocExpr(x, ctx)).ToList() };

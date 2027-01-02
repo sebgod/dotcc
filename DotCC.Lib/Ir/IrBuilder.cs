@@ -1623,116 +1623,13 @@ internal sealed partial class IrBuilder
             case C.StmtReturn s: return BuildReturn(s.Arg1 is { } returned ? BuildExpr(returned) : null, pos);
             case C.StmtBreak: return BuildBreak(pos);
             case C.StmtContinue: return BuildContinue(pos);
-            // A case/default label NESTED in a switch body statement (Duff's device).
-            // BuildSwitch handles the top-level ones; a nested one reaches here.
-            case C.CaseLabel cl:
-                CheckCaseLabel(it);
-                return new CaseLabelStmt(BuildCaseExpr(cl, it), BuildStmt(cl.Arg3)) { Pos = pos };
-            case C.DefaultLabel dl:
-                CheckCaseLabel(it);
-                return new CaseLabelStmt(null, BuildStmt(dl.Arg2)) { Pos = pos };
+            // A case/default label inside another statement of a switch body (Duff's device). BuildSwitch takes
+            // those in the body's own list.
+            case C.CaseLabel or C.DefaultLabel: return BuildNestedLabel(it, pos);
             case C.StmtGoto s: return BuildGoto(s, pos);
             case C.StmtLabel s: return new Labeled(DefineLabel(s.Arg0), BuildStmt(s.Arg3)) { Pos = pos };
             default: throw new IrUnsupportedException(TypeName(it.Content));
         }
-    }
-
-    /// <summary>Build a <see cref="Switch"/>. The grammar parses <c>case E:</c> /
-    /// <c>default:</c> as statement-level labels whose body is the following
-    /// statement (stacked labels nest: <c>case 0: case 1: stmt</c> is
-    /// <c>CaseLabel(0, CaseLabel(1, stmt))</c>), so the body is a flat statement
-    /// list with labels sprinkled in. Walk it, opening a new section whenever a
-    /// label follows body statements and stacking consecutive labels into one
-    /// section. Control never reaches what stands before the first label, but a name
-    /// declared there is in scope in the whole body (C11 6.8.4.2p7 has the example),
-    /// so its storage goes ahead of the switch, in a block with it.
-    /// The switch compares in the promoted type of its controlling expression (C11 6.8.4.2p5): the subject of the
-    /// <see cref="Switch"/> has that type, and so has every label (<see cref="CaseLabelValue"/>).</summary>
-    private CStmt BuildSwitch(C.StmtSwitch s, SrcPos pos)
-    {
-        var subject = BuildExpr(s.Arg2);
-        CheckSwitched(subject, s.Arg2);
-        var point = TakeSetjmp(ref subject);
-        var promoted = Module.PromotedBitField(subject) ?? CType.IntegerPromote(subject.Type);
-        var raw = new List<Item>();
-        if (s.Arg4.Content is C.Block { Arg2: { } stmtList }) { FlattenStmts(stmtList, raw.Add); }
-
-        var sections = new List<SwitchSection>();
-        var labels = new List<SwitchLabel>();
-        var body = new List<CStmt>();
-        var ahead = new List<CStmt>();
-        var open = false;   // a section has been started (≥1 label seen)
-        // goto labels fused onto a case label (`lbl: case 'Q': stmt` — legal C,
-        // both name the same statement; chibi main.c). C# requires the label
-        // AFTER the case labels, so they're deferred here and re-attached to the
-        // section's first statement (the same program point).
-        var pendingLabels = new List<string>();
-
-        void Flush()
-        {
-            if (open) { sections.Add(new SwitchSection(labels, body)); }
-            labels = new List<SwitchLabel>();
-            body = new List<CStmt>();
-            open = false;
-        }
-
-        void Label(Item at, CExpr? value)
-        {
-            if (body.Count > 0) { Flush(); }   // label after body → new section
-            open = true;
-            labels.Add(new SwitchLabel(value));
-            CheckCaseLabel(at);
-        }
-
-        void Walk(Item it)
-        {
-            switch (it.Content)
-            {
-                case C.CaseLabel cl:
-                    var value = CaseLabelValue(BuildCaseExpr(cl, it), promoted);
-                    CheckCaseInRange(value, subject, it);
-                    Label(it, value);
-                    Walk(cl.Arg3);
-                    break;
-                case C.DefaultLabel dl:
-                    Label(it, null);
-                    Walk(dl.Arg2);
-                    break;
-                case C.StmtLabel ls when LeadsToCase(ls.Arg3):
-                    // Defer the goto label past the case labels it shares a
-                    // statement with; the next plain statement picks it up.
-                    pendingLabels.Add(DefineLabel(ls.Arg0));
-                    Walk(ls.Arg3);
-                    break;
-                default:
-                    var st = BuildStmt(it);
-                    if (!open)
-                    {
-                        ahead.AddRange(OnlyDeclared(st));
-                        break;
-                    }
-                    for (var i = pendingLabels.Count - 1; i >= 0; i--)
-                    {
-                        st = new Labeled(pendingLabels[i], st) { Pos = st.Pos };
-                    }
-                    pendingLabels.Clear();
-                    body.Add(st);
-                    break;
-            }
-        }
-
-        _symbols.EnterScope();
-        foreach (var it in raw) { Walk(it); }
-        Flush();
-        _symbols.ExitScope();
-        if ((_warnings & WarningFlags.ImplicitFallthrough) != 0) { CheckImplicitFallthrough(sections); }
-        // A cast where the type the subject has is not the one it is compared in: a char, a short, a _Bool, a narrow
-        // bit-field or an enum with a small underlying type.
-        var compared = promoted.Unqualified.Equals(CType.OperandType(subject.Type).Unqualified) && Module.PromotedBitField(subject) is null
-            ? subject
-            : new Cast(promoted, subject) { Type = promoted, Pos = subject.Pos };
-        var result = After(point, new Switch(compared, sections) { Pos = pos });
-        return ahead.Count == 0 ? result : new Block([.. ahead, result]) { Pos = pos };
     }
 
     /// <summary>The expression of a <c>case</c> label, which must be an integer constant expression: one that
@@ -1818,24 +1715,6 @@ internal sealed partial class IrBuilder
         Unary { Op: UnOp.Neg, Operand: LitInt } => type.Signed && label.Type.Unqualified.Equals(type),
         _ => false,
     };
-
-    /// <summary>What a statement before a switch's first label leaves behind: the storage of the variables it declares. No
-    /// initializer runs (a <c>constexpr</c> variable is its value, and keeps it), nor does anything else, so a label in it,
-    /// which a jump could still reach, is refused. A variable-length array has no storage here: no label may follow it.</summary>
-    private static IEnumerable<CStmt> OnlyDeclared(CStmt s) => s switch
-    {
-        DeclStmt { Decls.Count: 0 } => [],
-        DeclStmt d => [d with { Decls = d.Decls.Select(v => v.Sym.IsConstexpr ? v : v with { Init = null }).ToList() }],
-        ArrayDecl { IsVariableLength: false } a => [a with { Inits = null }],
-        Seq q => q.Stmts.SelectMany(OnlyDeclared),
-        _ when HasLabel(s) => throw new IrUnsupportedException("a label in a statement before the first `case` of its `switch`"),
-        _ => [],
-    };
-
-    /// <summary>Whether a jump from outside <paramref name="s"/> can land in it: on a <c>goto</c>'s label, or on a case label of
-    /// the switch around it (a nested switch has its own).</summary>
-    private static bool HasLabel(CStmt s, bool inNested = false)
-        => s is Labeled || s is CaseLabelStmt && !inNested || s.SubStatements().Any(x => HasLabel(x, inNested || s is Switch));
 
     /// <summary>gcc/clang <c>-Wimplicit-fallthrough</c> (opt-in): warn on a NON-EMPTY
     /// switch section that falls through into the next label without a C23

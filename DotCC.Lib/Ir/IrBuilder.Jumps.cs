@@ -91,6 +91,7 @@ internal sealed partial class IrBuilder
     {
         _labels.Clear();
         _gotos.Clear();
+        _switchCount = 0;
         (_vlaScope, _around) = (null, default);
     }
 

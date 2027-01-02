@@ -57,9 +57,6 @@ public sealed class SwitchDeclarationTests
     // C11 6.8.4.2p2.
     [InlineData("switch (n) { int a[n]; case 1: return 0; }", "switch jumps into scope of identifier with variably modified type")]
     [InlineData("switch (n) { case 1:; int a[n]; break; default: return 0; }", "switch jumps into scope of identifier with variably modified type")]
-    // A jump may reach these, which no section can hold: the statement had been dropped without a word.
-    [InlineData("switch (n) { do { case 1: n--; } while (n); }", "a label in a statement before the first `case` of its `switch`")]
-    [InlineData("switch (n) { again: n--; case 1: if (n) goto again; }", "a label in a statement before the first `case` of its `switch`")]
     public void What_stands_before_the_first_label_is_checked(string statement, string message)
         => Should.Throw<CompileException>(() => Emit(statement)).Message.ShouldContain(message);
 
@@ -69,4 +66,11 @@ public sealed class SwitchDeclarationTests
     [InlineData("switch (n) { switch (n) { case 2: return 1; } case 1: return 0; }")]
     public void What_no_label_jumps_past_is_accepted(string statement)
         => Emit(statement).ShouldContain("switch (n)");
+
+    // A jump may reach these: they had been dropped without a word.
+    [Theory]
+    [InlineData("switch (n) { do { case 1: n--; } while (n); }")]
+    [InlineData("switch (n) { again: n--; case 1: if (n) goto again; }")]
+    public void A_statement_with_a_label_ahead_of_the_first_case_is_kept(string statement)
+        => Emit(statement).ShouldContain("n--;");
 }

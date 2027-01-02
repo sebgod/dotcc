@@ -1338,12 +1338,6 @@ internal sealed partial class CSharpBackend
                 sb.Append(pad).Append(DotCC.EmitHelpers.Id(lb.Name)).Append(":\n");
                 Stmt(sb, lb.Body, ind);
                 break;
-            case CaseLabelStmt cls:
-                // A case/default label nested in a switch-body statement (Duff's
-                // device) — printed verbatim (structurally faithful; C# rejects it).
-                sb.Append(pad).Append(cls.CaseExpr is { } cse ? $"case {Expr(DecayEnum(cse))}:\n" : "default:\n");
-                Stmt(sb, cls.Body, ind);
-                break;
             case Switch sw:
                 RenderSwitch(sb, sw, ind, pad);
                 break;

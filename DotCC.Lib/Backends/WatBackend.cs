@@ -1122,9 +1122,6 @@ internal sealed partial class WatBackend
             case Labeled lab:
                 CollectLocals(lab.Body, acc);
                 break;
-            case CaseLabelStmt cl:
-                CollectLocals(cl.Body, acc);
-                break;
             case SetjmpRegion r:
                 CollectLocals(r.Body, acc);
                 break;
@@ -1245,9 +1242,6 @@ internal sealed partial class WatBackend
                 // C23 `[[fallthrough]];` — a marker for the -Wimplicit-fallthrough
                 // check only; no codegen.
                 break;
-
-            case CaseLabelStmt:
-                throw new IrUnsupportedException("a case/default label nested inside another statement (Duff's device) is not supported on the wat target");
 
             case Goto:
             case Labeled:
@@ -2271,7 +2265,6 @@ internal sealed partial class WatBackend
                 case For f: Walk(f.Init); Walk(f.Body); break;
                 case Switch sw: foreach (var sec in sw.Sections) { foreach (var x in sec.Body) { Walk(x); } } break;
                 case Labeled lab: Walk(lab.Body); break;
-                case CaseLabelStmt cl: Walk(cl.Body); break;
                 case SetjmpRegion r: Walk(r.Body); break;
             }
         }

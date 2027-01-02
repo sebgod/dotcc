@@ -1,0 +1,91 @@
+duff 1: 1 elements, sum 1
+duff 2: 2 elements, sum 3
+duff 3: 3 elements, sum 6
+duff 4: 4 elements, sum 10
+duff 5: 5 elements, sum 15
+duff 6: 6 elements, sum 21
+duff 7: 7 elements, sum 28
+duff 8: 8 elements, sum 36
+duff 9: 9 elements, sum 45
+duff 10: 10 elements, sum 55
+duff 11: 11 elements, sum 66
+duff 12: 12 elements, sum 78
+duff 13: 13 elements, sum 91
+duff 14: 14 elements, sum 105
+duff 15: 15 elements, sum 120
+duff 16: 16 elements, sum 136
+duff 17: 17 elements, sum 153
+duff 18: 18 elements, sum 171
+duff 19: 19 elements, sum 190
+dead if 0: -1
+dead if 1: 101
+dead if 2: 110
+dead if 3: -1
+arms 0: 12 11, 12 11
+arms 1: 11 11, 11 11
+arms 2: 12 12, 12 12
+arms 3: 0 0, 0 0
+loop arm 0: 12 5
+loop arm 1: 5 5
+loop arm 2: 12 12
+loop arm 3: 0 0
+array 0: 10
+array 1: 12
+array 2: 0
+next: 0
+next: 10
+next: 20
+next: -1
+next: -1
+breaks 0: 1003
+breaks 1: 1100
+breaks 2: 0
+breaks 3: 33
+breaks 4: 4
+breaks 5: 0
+continues: 422
+loops 0: 6
+loops 1: 5
+loops 2: 30
+loops 3: 20
+loops 4: 1100
+loops 5: 100
+loops 6: 0
+loop ahead: 100 2 3
+label ahead: 1 300 4
+nested 0: 10100 10010 11000
+nested 1: 10101 10011 11001
+nested 2: 0 0 0
+stacked 0: 10
+stacked 1: 10
+stacked 2: 10
+stacked 3: 0
+setjmp: 42
+no default: 8 8 7 9 9
+default: 8 0 8
+body 0: 0 0 1, 33 0, 2 2
+body 1: 5 7 2, 32 3, 1 1
+body 2: 0 7 3, 0 0, 2 2
+body 3: 0 0 4, 0 0, 2 2
+no label 0: 2003
+no label 1: 4003
+no label 2: 6003
+else 0: 0
+else 1: 0
+else 2: 0
+else 3: 0
+else 4: 0
+else 5: 0
+else 6: 0
+else 7: 0
+else 8: 0
+else 9: 0
+else 10: 0
+else 11: 0
+else 12: 3
+else 13: 2
+else 14: 1
+else 15: 1
+braceless 0: -15 103 0
+braceless 1: 5 3 3
+braceless 2: 25 3 0

@@ -168,7 +168,6 @@ internal sealed class SetjmpRegions
         DoWhile dw => dw with { Body = Controlled(dw.Body) },
         For fr => fr with { Body = Controlled(fr.Body) },
         Labeled l => l with { Body = Nested(l.Body) },
-        CaseLabelStmt cl => cl with { Body = Controlled(cl.Body) },
         Switch sw => sw with { Sections = sw.Sections.Select(x => x with { Body = InLists(x.Body) }).ToList() },
         _ => s,
     };
@@ -332,7 +331,6 @@ internal sealed class SetjmpRegions
             DoWhile dw => dw with { Body = In(dw.Body) },
             For fr => fr with { Body = In(fr.Body) },
             Labeled l => l with { Body = In(l.Body) },
-            CaseLabelStmt cl => cl with { Body = In(cl.Body) },
             Switch sw => sw with { Sections = sw.Sections.Select(x => x with { Body = rewrite(x.Body) }).ToList() },
             _ => throw new IrUnsupportedException($"a setjmp in a statement of the kind {s.GetType().Name}"),
         };

@@ -162,7 +162,6 @@ internal sealed partial class WatBackend
                     Scoped(() => { foreach (var sec in sw.Sections) { foreach (var x in sec.Body) { S(x); } } });
                     break;
                 case Labeled lab: S(lab.Body); break;
-                case CaseLabelStmt cl: E(cl.CaseExpr); S(cl.Body); break;
                 case SetjmpRegion r: S(r.Body); break;
             }
         }

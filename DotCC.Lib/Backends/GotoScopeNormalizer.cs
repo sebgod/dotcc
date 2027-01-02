@@ -33,6 +33,9 @@ using DotCC.Ir;
 /// has that loop lowered to labels and gotos at its own level (see
 /// <see cref="FlattenLoop"/>), which leaves the body a plain nested block the
 /// next step hoists through.
+/// <para>C makes every <c>if</c> arm and loop body a block of its own (C99 6.8.4p3, 6.8.5p5), braces or not.
+/// So one that holds a label gets its braces first (<see cref="BraceLabelled"/>): C# takes no labelled
+/// statement in such a place (CS1023), and the label there has a scope that a goto may have to enter.</para>
 /// <para>A label inside a switch is hoisted to the top level of its case section
 /// (ceval's <c>PREDICTED(op)</c> label, inside the block of a <c>TARGET(op)</c>
 /// case, reached from the other cases): from there RenderSwitch's own machinery
@@ -47,8 +50,7 @@ using DotCC.Ir;
 /// as a tail leaves an <c>if</c>, with the section's own <c>break</c>s now jumping
 /// past it, and a tail that falls through into the next case takes the cases it
 /// falls into along (see <see cref="Hoister.SplitSwitch"/>).</para>
-/// Functions with no scope violation pass through untouched (the common case —
-/// the pass costs one read-only scan).
+/// A function with no scope violation and no label in a bare arm or loop body comes out as it went in.
 /// </remarks>
 internal static class GotoScopeNormalizer
 {
@@ -61,6 +63,7 @@ internal static class GotoScopeNormalizer
         // blocks gets a distinct skip label at each level.
         var skips = new HashSet<string>(StringComparer.Ordinal);
         var renamed = new HashSet<Symbol>(ReferenceEqualityComparer.Instance);
+        body = (Block)BraceLabelled(body);
         for (var step = 0; step < 256; step++)
         {
             var label = FindViolation(body);
@@ -78,6 +81,41 @@ internal static class GotoScopeNormalizer
         }
         throw new IrUnsupportedException("goto/label normalization did not converge");
     }
+
+    /// <summary><paramref name="s"/> with braces around every <c>if</c> arm and loop body that is no block and holds
+    /// a label. The <c>if</c> of an <c>else if</c> stays as it is, so the chain keeps its shape: its own arms get
+    /// theirs.</summary>
+    private static CStmt BraceLabelled(CStmt s) => s switch
+    {
+        Block b => b with { Stmts = b.Stmts.Select(BraceLabelled).ToList() },
+        Seq q => q with { Stmts = q.Stmts.Select(BraceLabelled).ToList() },
+        Labeled l => l with { Body = BraceLabelled(l.Body) },
+        If f => f with
+        {
+            Then = BraceArm(f.Then),
+            Else = f.Else switch { null => null, If chained => BraceLabelled(chained), var e => BraceArm(e) },
+        },
+        While w => w with { Body = BraceArm(w.Body) },
+        DoWhile dw => dw with { Body = BraceArm(dw.Body) },
+        For fo => fo with { Body = BraceArm(fo.Body) },
+        SetjmpRegion r => r with { Body = (Block)BraceLabelled(r.Body) },
+        Switch sw => sw with
+        {
+            Sections = sw.Sections.Select(sec => sec with { Body = sec.Body.Select(BraceLabelled).ToList() }).ToList(),
+        },
+        _ => s,
+    };
+
+    /// <summary>An <c>if</c> arm or a loop body, as a block when it holds a label.</summary>
+    private static CStmt BraceArm(CStmt arm)
+    {
+        var inner = BraceLabelled(arm);
+        if (arm is Block || !HoldsLabel(arm)) { return inner; }
+        return new Block(inner is Seq q ? q.Stmts : [inner]) { Pos = arm.Pos };
+    }
+
+    /// <summary>Whether <paramref name="s"/> is or contains a labelled statement.</summary>
+    private static bool HoldsLabel(CStmt s) => s is Labeled || s.SubStatements().Any(HoldsLabel);
 
     /// <summary>Find a label declared in a block that does NOT enclose one of
     /// its gotos (C# visibility rule: the label's scope chain must be a prefix
@@ -119,7 +157,6 @@ internal static class GotoScopeNormalizer
                 // The region's own label and the goto to it are the back end's (never IR
                 // nodes), so only its body carries gotos and labels to normalize.
                 case SetjmpRegion r: Walk(r.Body); return;
-                case CaseLabelStmt cl: Walk(cl.Body); return;
                 case Switch sw:
                     switches.Add(sw);
                     foreach (var sec in sw.Sections)
@@ -443,7 +480,7 @@ internal static class GotoScopeNormalizer
                 var leave = _skips.Add($"__sw_leave_{_label}") ? $"__sw_leave_{_label}" : $"__sw_leave{_step}_{_label}";
                 _skips.Add(leave);
                 past = leave;
-                var moved = eff.Skip(at).Select(x => RetargetJumps(x, leave, continueLabel: null)).ToList();
+                var moved = eff.Skip(at).Select(x => x.RetargetJumps(leave, continueLabel: null)).ToList();
                 var sections = sw.Sections.ToList();
                 var relocated = new HashSet<int>();
                 for (var t = si + 1; t < sections.Count && !(moved.Count > 0 && EndsFlow(moved[^1])); t++)
@@ -451,7 +488,7 @@ internal static class GotoScopeNormalizer
                     var entry = _skips.Add($"__sw_case{_step}_{t}") ? $"__sw_case{_step}_{t}" : $"__sw_case{_step}_{t}_{_label}";
                     _skips.Add(entry);
                     moved.Add(new Labeled(entry, new Block(Array.Empty<CStmt>())));
-                    moved.AddRange(HoistDecls(sections[t].Body).Select(x => RetargetJumps(x, leave, continueLabel: null)));
+                    moved.AddRange(HoistDecls(sections[t].Body).Select(x => x.RetargetJumps(leave, continueLabel: null)));
                     sections[t] = sections[t] with { Body = new List<CStmt> { new Goto(entry) } };
                     relocated.Add(t);
                 }
@@ -471,7 +508,7 @@ internal static class GotoScopeNormalizer
         }
 
         /// <summary>When <paramref name="s"/> is an <c>if</c> (either arm) or a
-        /// plain nested block whose TOP-LEVEL statements declare the label:
+        /// plain nested block, labelled or not, whose TOP-LEVEL statements declare the label:
         /// produce the statement with the labeled tail replaced by
         /// <c>goto label;</c>, and the extracted tail.</summary>
         private bool TryExtract(CStmt s, out CStmt replaced, out List<CStmt> tail)
@@ -493,13 +530,10 @@ internal static class GotoScopeNormalizer
                 case Block nb when SplitArm(nb, out var head, out tail!):
                     replaced = head;
                     return true;
-                // A labeled block (ceval's `TARGET_op: { … PRED_op: … }` case body).
-                case Labeled lb when lb.Body is Block lbody && SplitArm(lbody, out var lhead, out tail!):
-                    replaced = lb with { Body = lhead };
-                    return true;
-                // Under stacked labels.
-                case Labeled { Body: Labeled stacked } outer when TryExtract(stacked, out var newStacked, out tail!):
-                    replaced = outer with { Body = newStacked };
+                // Under a label (ceval's `TARGET_op: { … PRED_op: … }` case body, `retry: if (…) { … }`): the
+                // label stays on what is left of the statement.
+                case Labeled outer when TryExtract(outer.Body, out var labelled, out tail!):
+                    replaced = outer with { Body = labelled };
                     return true;
             }
             replaced = s;
@@ -531,13 +565,8 @@ internal static class GotoScopeNormalizer
         }
 
         /// <summary>Whether <paramref name="body"/> declares the label as one of its
-        /// top-level statements (or is that labeled statement).</summary>
-        private bool DeclaresAtTop(CStmt? body) => body switch
-        {
-            Labeled l => Declares(l, _label),
-            Block b => b.Stmts.Any(x => Declares(x, _label)),
-            _ => false,
-        };
+        /// top-level statements. A body that is that labeled statement has its braces by now.</summary>
+        private bool DeclaresAtTop(CStmt? body) => body is Block b && b.Stmts.Any(x => Declares(x, _label));
 
         /// <summary>A statement that is the whole body of another (of a loop, an <c>if</c> arm, a label,
         /// a setjmp). A switch there gets the treatment of a one-statement block, since splitting it
@@ -559,7 +588,6 @@ internal static class GotoScopeNormalizer
             DoWhile dw => dw with { Body = RewriteBody(dw.Body) },
             For fo => fo with { Body = RewriteBody(fo.Body) },
             SetjmpRegion r => RewriteRegion(r),
-            CaseLabelStmt cl => cl with { Body = RewriteBody(cl.Body) },
             Switch sw => sw with
             {
                 Sections = sw.Sections.Select(RewriteSection).ToList(),
@@ -690,7 +718,6 @@ internal static class GotoScopeNormalizer
         While w => w with { Body = Declare(w.Body, storage) },
         DoWhile dw => dw with { Body = Declare(dw.Body, storage) },
         For fo => fo with { Body = Declare(fo.Body, storage) },
-        CaseLabelStmt cl => cl with { Body = Declare(cl.Body, storage) },
         SetjmpRegion r => DeclareRegion(r, storage),
         Switch sw => DeclareSwitch(sw, null),
         _ => s,
@@ -929,7 +956,6 @@ internal static class GotoScopeNormalizer
         While w => ContainsGoto(w.Body),
         DoWhile dw => ContainsGoto(dw.Body),
         For fo => ContainsGoto(fo.Body),
-        CaseLabelStmt cl => ContainsGoto(cl.Body),
         SetjmpRegion r => ContainsGoto(r.Body),
         Switch sw => sw.Sections.Any(sec => sec.Body.Any(ContainsGoto)),
         _ => false,
@@ -975,7 +1001,7 @@ internal static class GotoScopeNormalizer
         switch (s)
         {
             case While w:
-                body = RetargetJumps(w.Body, end, top);
+                body = w.Body.RetargetJumps(end, top);
                 stmts.Add(Mark(top));
                 stmts.Add(ExitUnless(w.Cond));
                 stmts.Add(body);
@@ -983,7 +1009,7 @@ internal static class GotoScopeNormalizer
                 stmts.Add(Mark(end));
                 return stmts;
             case DoWhile dw:
-                body = RetargetJumps(dw.Body, end, cont);
+                body = dw.Body.RetargetJumps(end, cont);
                 stmts.Add(Mark(top));
                 stmts.Add(body);
                 if (JumpsTo(body, cont)) { stmts.Add(Mark(cont)); }
@@ -995,7 +1021,7 @@ internal static class GotoScopeNormalizer
                 stmts.AddRange(FlattenLoop(fo with { Init = null }, n) ?? []);
                 return [new Block(stmts) { Pos = fo.Pos }];
             case For fo:
-                body = RetargetJumps(fo.Body, end, cont);
+                body = fo.Body.RetargetJumps(end, cont);
                 if (fo.Init is ExprStmt { Expr: var init }) { stmts.AddRange(ExprStmts(init)); }
                 stmts.Add(Mark(top));
                 if (fo.Cond is { } c) { stmts.Add(ExitUnless(c)); }
@@ -1016,34 +1042,6 @@ internal static class GotoScopeNormalizer
     private static IEnumerable<CStmt> ExprStmts(CExpr e)
         => e is CommaSeq cs ? cs.Items.Select(x => (CStmt)new ExprStmt(x)) : new CStmt[] { new ExprStmt(e) };
 
-    /// <summary>Turn a loop body's own <c>break</c> / <c>continue</c> into gotos (a null
-    /// <paramref name="continueLabel"/> keeps <c>continue</c>, for a case tail leaving its
-    /// switch but not its loop); a nested loop keeps both, a nested switch keeps its
-    /// <c>break</c>.</summary>
-    private static CStmt RetargetJumps(CStmt s, string breakLabel, string? continueLabel)
-    {
-        CStmt Walk(CStmt st, bool inSwitch) => st switch
-        {
-            Break when !inSwitch => new Goto(breakLabel) { Pos = st.Pos },
-            Continue when continueLabel is not null => new Goto(continueLabel) { Pos = st.Pos },
-            Block b => b with { Stmts = b.Stmts.Select(x => Walk(x, inSwitch)).ToList() },
-            Seq q => q with { Stmts = q.Stmts.Select(x => Walk(x, inSwitch)).ToList() },
-            Labeled l => l with { Body = Walk(l.Body, inSwitch) },
-            If f => f with { Then = Walk(f.Then, inSwitch), Else = f.Else is { } e ? Walk(e, inSwitch) : null },
-            CaseLabelStmt cl => cl with { Body = Walk(cl.Body, inSwitch) },
-            SetjmpRegion r => r with { Body = (Block)Walk(r.Body, inSwitch) },
-            Switch sw => sw with
-            {
-                Sections = sw.Sections
-                    .Select(sec => sec with { Body = sec.Body.Select(x => Walk(x, inSwitch: true)).ToList() })
-                    .ToList(),
-            },
-            // A nested loop owns its break and continue.
-            _ => st,
-        };
-        return Walk(s, inSwitch: false);
-    }
-
     /// <summary>Whether <paramref name="s"/> contains a <c>goto</c> to
     /// <paramref name="label"/>.</summary>
     private static bool JumpsTo(CStmt? s, string label) => s switch
@@ -1057,7 +1055,6 @@ internal static class GotoScopeNormalizer
         While w => JumpsTo(w.Body, label),
         DoWhile dw => JumpsTo(dw.Body, label),
         For fo => JumpsTo(fo.Body, label),
-        CaseLabelStmt cl => JumpsTo(cl.Body, label),
         SetjmpRegion r => JumpsTo(r.Body, label),
         Switch sw => sw.Sections.Any(sec => sec.Body.Any(x => JumpsTo(x, label))),
         _ => false,

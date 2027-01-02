@@ -907,16 +907,13 @@ productions:
       # loop) is enforced by the downstream C# compiler. Matches real C.
       - { lhs: Stmt, rhs: ['break', ';'],                  action: stmtBreak }
       - { lhs: Stmt, rhs: ['continue', ';'],               action: stmtContinue }
-      # `switch (E) Block` — the switch body is a plain Block (sequence of
-      # statements). `case X:` and `default:` are statement-level labels
-      # (see `caseLabel` / `defaultLabel` further down), so they can appear
-      # ANYWHERE inside the switch's Block — including deeply nested,
-      # interleaved with loops. This is what lets Duff's device parse:
-      # the do-while loop's body has case labels mixed in alongside regular
-      # statements. C# accepts the same shape (case labels anywhere inside
-      # the switch block). User still writes `break;` per case clause —
-      # matches C convention and C# requirement.
-      - { lhs: Stmt, rhs: ['switch', '(', Expr, ')', Block], action: stmtSwitch }
+      # `switch (E) Stmt` (C11 6.8.4), like `while`: the body is any statement,
+      # most often a block. `case X:` and `default:` are statement-level labels
+      # (see `caseLabel` / `defaultLabel` further down), so they can stand on ANY
+      # statement of the body, deeply nested and interleaved with loops (Duff's
+      # device). C# has no such shape: the binder lowers a switch with a label
+      # inside another statement to a computed jump (IrBuilder.Switch.cs).
+      - { lhs: Stmt, rhs: ['switch', '(', Expr, ')', Stmt], action: stmtSwitch }
       # A block-scope declaration. Its storage class is part of the Type
       # (DeclSpec), and the binder dispatches on it: `static T x…;` has static
       # storage duration and function-local visibility (scalars, lookup tables
@@ -1029,8 +1026,8 @@ productions:
   # This matches the C standard "labeled-statement" production and lets
   # cases be sprinkled anywhere inside a switch body. Notably enables
   # Duff's device, where case labels are interleaved into a do-while
-  # loop body. Real C also requires the surrounding switch — we don't
-  # enforce that (Roslyn does, post-lowering).
+  # loop body. C requires a surrounding switch, which the grammar does not:
+  # the binder checks it (IrBuilder.CheckCaseLabel).
 
   - derivation: none
     rules:
