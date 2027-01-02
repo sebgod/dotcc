@@ -370,6 +370,127 @@ static int with_default(int n)
     return k;
 }
 
+// The body of a switch is any statement (C11 6.8.4), not only a block.
+static int one_statement(int n)
+{
+    int r = 0;
+    switch (n) case 1: r = 5;
+    return r;
+}
+
+static int stacked_body(int n)
+{
+    int r = 0;
+    switch (n) case 1: case 2: r = 7;
+    return r;
+}
+
+static int only_default(int n)
+{
+    int r = 0;
+    switch (n) default: r = n + 1;
+    return r;
+}
+
+static int loop_body(int n)
+{
+    int k = 0;
+    int w = 0;
+    switch (n) while (w < 3) {
+    case 0:
+        k += 1;
+    case 1:
+        k += 10;
+        w++;
+    }
+    return k;
+}
+
+static int do_body(int n)
+{
+    int k = 0;
+    switch (n) do case 1: k++; while (k < 3);
+    return k;
+}
+
+static int if_body(int n, int m)
+{
+    int k = 0;
+    switch (n)
+        if (m) {
+    case 1:
+            k = 1;
+        } else {
+    default:
+            k = 2;
+        }
+    return k;
+}
+
+static int subjects;
+
+static int subject(int n)
+{
+    subjects++;
+    return n;
+}
+
+// Without a label nothing of the body runs, and the subject is evaluated all the same.
+static int no_label(int n)
+{
+    int k = 3;
+    switch (subject(n)) ;
+    switch (subject(n)) k = 100;
+    return k + subjects * 1000;
+}
+
+// Each `else` goes with the nearest `if` that has none.
+static int else_goes_where(int a, int b, int c, int d)
+{
+    int r = 0;
+    if (a)
+        switch (b)
+        case 1:
+            if (c)
+                r = 1;
+            else if (d)
+                r = 2;
+            else
+                r = 3;
+    return r;
+}
+
+static int in_an_if_and_a_loop(int n)
+{
+    int k = 0;
+    if (n > 0)
+        switch (n) case 2: k = 20;
+    else
+        k = -20;
+    for (int i = 0; i < 5; i++)
+        switch (i) default: k++;
+    return k;
+}
+
+static int break_in_a_body(int n)
+{
+    int k = 0;
+    for (int i = 0; i < 4; i++) {
+        switch (i) case 1: if (n) break; else k += 100;
+        switch (n) break;
+        switch (i) case 2: continue;
+        k++;
+    }
+    return k;
+}
+
+static int goto_in_a_body(int n)
+{
+    int k = 0;
+    switch (n) again: case 1: if (++k < 3) goto again;
+    return k;
+}
+
 int main(void)
 {
     for (int count = 1; count <= 19; count++) {
@@ -410,5 +531,18 @@ int main(void)
     printf("no default: %d %d %d %d %d\n", without_default(1), without_default(2), without_default(3),
         without_default(4294967295u), without_default('a'));
     printf("default: %d %d %d\n", with_default(1), with_default(2), with_default(3));
+    for (int n = 0; n < 4; n++) {
+        printf("body %d: %d %d %d, %d %d, %d %d\n", n, one_statement(n), stacked_body(n), only_default(n),
+            loop_body(n), do_body(n), if_body(n, 0), if_body(n, 1));
+    }
+    for (int n = 0; n < 3; n++) {
+        printf("no label %d: %d\n", n, no_label(n));
+    }
+    for (int i = 0; i < 16; i++) {
+        printf("else %d: %d\n", i, else_goes_where(i & 8, (i >> 2) & 1, i & 2, i & 1));
+    }
+    for (int n = 0; n < 3; n++) {
+        printf("braceless %d: %d %d %d\n", n, in_an_if_and_a_loop(n), break_in_a_body(n), goto_in_a_body(n));
+    }
     return 0;
 }

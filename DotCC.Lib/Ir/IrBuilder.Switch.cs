@@ -77,7 +77,8 @@ internal sealed partial class IrBuilder
         return new Labeled(name, body) { Pos = pos };
     }
 
-    /// <summary>Build a <c>switch</c>. The grammar parses <c>case E:</c> / <c>default:</c> as statement-level labels whose body is
+    /// <summary>Build a <c>switch</c>. Its body is any statement (C11 6.8.4); one that is no block is a list of that
+    /// statement, in a scope of its own (C99 6.8.4p3). The grammar parses <c>case E:</c> / <c>default:</c> as statement-level labels whose body is
     /// the following statement (stacked labels nest: <c>case 0: case 1: stmt</c> is <c>CaseLabel(0, CaseLabel(1, stmt))</c>), so
     /// the body is a flat statement list with labels sprinkled in. Walk it, opening a new section whenever a label follows body
     /// statements and stacking consecutive labels into one section. Control does not come to what stands before the first label
@@ -92,7 +93,8 @@ internal sealed partial class IrBuilder
         var point = TakeSetjmp(ref subject);
         var promoted = Module.PromotedBitField(subject) ?? CType.IntegerPromote(subject.Type);
         var raw = new List<Item>();
-        if (s.Arg4.Content is C.Block { Arg2: { } stmtList }) { FlattenStmts(stmtList, raw.Add); }
+        if (s.Arg4.Content is not C.Block block) { raw.Add(s.Arg4); }   // a list of that one statement
+        else if (block.Arg2 is { } stmtList) { FlattenStmts(stmtList, raw.Add); }
 
         var context = new SwitchContext(++_switchCount, subject, promoted);
         var sections = new List<SwitchSection>();
