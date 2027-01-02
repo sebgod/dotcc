@@ -1,0 +1,23 @@
+local -3 text k 1234567890 ff 1.2
+count 34
+plain
+file scope 5
+argument printf
+argument &printf
+table printf
+returned 13
+returned -1
+table address
+returned 14
+ternary 0
+returned 10
+returned -1
+compare 1 0 0
+starred 1
+addressed 2
+fprintf 7 seven
+returned 16
+sprintf=42 (10)
+snprint (11)
+sscanf 3 12 2.50 word
+swprintf 8 wide w 9

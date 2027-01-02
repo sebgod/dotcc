@@ -464,4 +464,48 @@ public sealed unsafe class LibcPosixFsTests
             RealPath(s + "/..").ShouldBe((null, ENOTDIR));
         }
     });
+
+    // ---- open and fcntl behind a pointer (#462) -------------------------
+
+    [Fact]
+    public void open_and_fcntl_behind_a_pointer_take_their_variadic_argument()
+    {
+        delegate*<byte*, int, VaArg[], int> opened = &open;
+        delegate*<int, int, VaArg[], int> control = &fcntl;
+        var path = Path.Combine(Path.GetTempPath(), "dotcc-open-" + Guid.NewGuid().ToString("N"));
+        const int write = 1, create = 0x40;
+        var fd = opened(C(path), write | create, [420]);
+        fd.ShouldBeGreaterThanOrEqualTo(0);
+        control(fd, 1, []).ShouldBe(0);
+        close(fd).ShouldBe(0);
+        fd = opened(C(path), 0, []);
+        fd.ShouldBeGreaterThanOrEqualTo(0);
+        close(fd).ShouldBe(0);
+        File.Delete(path);
+    }
+
+    /// <summary>The variadic forms must not make a direct call ambiguous: an <c>int</c> flags with a mode of any of the
+    /// types a program passes (chibi passes <c>long</c>s, and <c>mode_t</c> is <c>unsigned int</c>).</summary>
+    [Fact]
+    public void A_direct_open_or_fcntl_still_picks_one_overload()
+    {
+        var path = C(Path.Combine(Path.GetTempPath(), "dotcc-open-" + Guid.NewGuid().ToString("N")));
+        int flags = 1 | 0x40;
+        int signedMode = 420;
+        uint mode = 420;
+        long longMode = 420, longFlags = flags;
+        ulong hugeMode = 420;
+        int[] opened =
+        [
+            open(path, flags), open(path, flags, signedMode), open(path, flags, mode), open(path, flags, longMode),
+            open(path, flags, hugeMode), open(path, longFlags, longMode), open(path, longFlags, signedMode),
+        ];
+        foreach (var fd in opened)
+        {
+            fd.ShouldBeGreaterThanOrEqualTo(0);
+            close(fd).ShouldBe(0);
+        }
+        (fcntl(0, 1) + fcntl(0, 2, signedMode) + fcntl(0, 2, mode) + fcntl(0, 2, longMode) + fcntl(0, 2, hugeMode)).ShouldBe(0);
+        File.Delete(Encoding.UTF8.GetString(path, (int)strlen(path)));
+    }
 }

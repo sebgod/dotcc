@@ -2167,14 +2167,22 @@ internal sealed partial class CSharpBackend
     /// call (<see cref="CallText"/>): the null pointer constant <c>0</c> becomes
     /// <c>null</c>, an integer stores into an enum, and a variadic-tail argument
     /// takes the default promotions. Without them (the Zig front end) the arguments
-    /// render as lowered. A zig <c>void</c> argument is erased either way.
+    /// render as lowered. A zig <c>void</c> argument is erased either way. Through a
+    /// pointer to a variadic function the variadic tail goes as one array (<see cref="VariadicArray"/>).
     /// </summary>
     private string IndirectCallArgs(IndirectCall ic)
     {
         var parts = new List<string>(ic.Args.Count);
+        var variadic = VariadicPointer(ic.Callee.Type, ic.Args.Count);
+        var tail = new List<string>();
         for (var i = 0; i < ic.Args.Count; i++)
         {
             var arg = ic.Args[i];
+            if (variadic is not null && i >= variadic.Params.Count)
+            {
+                tail.Add(VariadicArg(arg));
+                continue;
+            }
             var trap = IsUnreachableCall(arg);   // a `void` call that stands for a value: not an erased argument
             if (IsVoidParam(arg.Type) && !trap) { continue; }
             // The zig front end names no parameter types; an `unreachable` argument takes them from the pointer's own.
@@ -2185,10 +2193,39 @@ internal sealed partial class CSharpBackend
                 continue;
             }
             if (i < pts.Count && IsVoidParam(pts[i])) { continue; }
-            parts.Add(i < pts.Count ? CoercedArg(arg, pts[i]) : Sub(DecayEnum(arg), PAssign));
+            parts.Add(i < pts.Count ? CoercedArg(arg, pts[i]) : VariadicArg(arg));
         }
+        if (variadic is { IsNativeCallConv: false }) { parts.Add(VariadicArray(tail)); }
         return string.Join(", ", parts);
     }
+
+    /// <summary>The type of a pointer to a variadic function that a call of <paramref name="argCount"/> arguments goes
+    /// through, or null when <paramref name="callee"/> is no such pointer. A C-convention one (a <c>dlsym</c> result) takes
+    /// its fixed arguments only: a call that passes more is refused, since C# has no unmanaged variadic call.</summary>
+    private static CType.Func? VariadicPointer(CType callee, int argCount)
+    {
+        if (callee.Unqualified is not CType.Func { Variadic: true } fn) { return null; }
+        if (fn.IsNativeCallConv && argCount > fn.Params.Count)
+        {
+            throw new IrUnsupportedException("a call that passes variadic arguments through a function pointer from dlsym(): "
+                + "C# has no unmanaged variadic call");
+        }
+        return fn;
+    }
+
+    /// <summary>One argument of a variadic tail, at a direct call or through a pointer: C's default argument promotions,
+    /// as far as the value's own type does not carry them. An enum decays to its underlying integer, and a function
+    /// (Py_BuildValue's "O&amp;" converter) travels as a pointer, since a VaArg converts from <c>void*</c> and never from
+    /// a method group.</summary>
+    private string VariadicArg(CExpr arg) =>
+        arg.Type.Unqualified is CType.Func
+            ? CoercedArg(arg, new CType.Pointer(CType.Void))
+            : Sub(DecayEnum(arg), PAssign);
+
+    /// <summary>The variadic arguments of a call through a pointer, as the array that the <c>VaArg[]</c> parameter of its
+    /// <c>delegate*</c> type takes: a function pointer has no <c>params</c>.</summary>
+    private static string VariadicArray(IReadOnlyList<string> tail) =>
+        tail.Count == 0 ? "System.Array.Empty<VaArg>()" : $"new VaArg[] {{ {string.Join(", ", tail)} }}";
 
     /// <summary>An expression with its redundant parentheses peeled.</summary>
     private static CExpr Unparen(CExpr e) => e is Paren p ? Unparen(p.Inner) : e;
@@ -2242,10 +2279,18 @@ internal sealed partial class CSharpBackend
     /// assembly, it is an <c>[UnmanagedCallersOnly]</c> wrapper, which a managed call cannot
     /// reach, so the conversion yields the managed function it wraps (CPython's
     /// <c>(dl_funcptr)dlsym(…)</c>, later called as a <c>PyModInitFunction</c>).</summary>
-    private string FnPtrConversion(CType target, CExpr value) =>
-        IsNativeToManagedFnPtr(target, value)
-            ? $"({Cs(target)})Libc.ManagedEntry((void*)({Expr(value)}))"
-            : $"({Cs(target)})({Expr(value)})";
+    private string FnPtrConversion(CType target, CExpr value)
+    {
+        if (!IsNativeToManagedFnPtr(target, value)) { return $"({Cs(target)})({Expr(value)})"; }
+        // A managed variadic pointer is called with an array of the arguments, which native code cannot read.
+        if (target.Unqualified is CType.Func { Variadic: true })
+        {
+            throw new IrUnsupportedException("a function pointer from dlsym() converted to a pointer to a variadic function "
+                + "that is not from dlsym(): C# has no unmanaged variadic call (a pointer is from dlsym() only when "
+                + "the cast dlsym() call is the initializer in its declaration, not a later assignment)");
+        }
+        return $"({Cs(target)})Libc.ManagedEntry((void*)({Expr(value)}))";
+    }
 
     /// <summary>Coerce a call argument to its parameter type, falling back to the
     /// argument rendered at assignment precedence (so a bare comma operator can't
@@ -4727,8 +4772,16 @@ internal sealed partial class CSharpBackend
         // pass through unchanged.
         var a = new List<string>(c.Args.Count);
         var defined = DefinedSignature(c.CalleeSym);
+        var pointer = c.CalleeSym is { Kind: SymKind.Var or SymKind.Param } held ? VariadicPointer(held.Type, c.Args.Count) : null;
+        var tail = new List<string>();
+        var variadic = c.CalleeSym?.Type.Unqualified is CType.Func { Variadic: true };
         for (var i = 0; i < c.Args.Count; i++)
         {
+            if (pointer is not null && i >= pointer.Params.Count)
+            {
+                tail.Add(VariadicArg(c.Args[i]));
+                continue;
+            }
             // malloc's size arg: a bare `sizeof(T)` is already a C# int, so emit it
             // directly — `malloc(sizeof(T))` — not the size_t-wrapped form
             // `malloc((int)((ulong)(sizeof(T))))` the generic int-param coercion gives. In an
@@ -4746,11 +4799,10 @@ internal sealed partial class CSharpBackend
                 ? defined is not null && i < defined.Params.Count
                     ? ArgumentTo(c.Args[i], pts[i], defined.Params[i])
                     : CoercedArg(c.Args[i], pts[i])
-                // A function in a variadic tail (Py_BuildValue's "O&" converter) travels as a
-                // pointer: a VaArg converts from void*, never from a method group.
-                : c.Args[i].Type.Unqualified is CType.Func ? CoercedArg(c.Args[i], new CType.Pointer(CType.Void))
-                : Sub(DecayEnum(c.Args[i]), PAssign));
+                // C# binds a lone bare `null` as the whole `params VaArg[]`, not as its one element.
+                : variadic && IsNullPtr(c.Args[i]) ? "(void*)null" : VariadicArg(c.Args[i]));
         }
+        if (pointer is { IsNativeCallConv: false }) { a.Add(VariadicArray(tail)); }
         if (library && PrintfFormat.Parameters(c.Callee) is { } fixedCount)
         {
             // Format-family fluent lowering — matches the runtime contract:

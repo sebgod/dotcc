@@ -1,0 +1,24 @@
+local 42 6
+typedef 42
+parameter 9 24
+return 11 30
+ternary 72
+ternary 17
+table sum 8
+table product 15
+table none is null
+file scope 30
+array 12 7 15
+compare 1 0 0
+cast 23 99
+designator 2
+empty 0 0 0
+ 65 -7 200 1 2
+ 1.50 2.25 1234567890123
+ text null
+ null
+ null
+ null
+ set set 5
+ 1 0 0 1
+

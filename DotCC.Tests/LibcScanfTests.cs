@@ -442,4 +442,77 @@ public sealed unsafe class LibcScanfTests
         }
         finally { File.Delete(path); }
     }
+
+    // ---- the forms behind a pointer (#462) --------------------------------
+
+    [Fact]
+    public void sscanf_behind_a_pointer_stores_by_the_format()
+    {
+        delegate*<byte*, byte*, VaArg[], int> scan = &sscanf;
+        int number = 0;
+        double real = 0;
+        byte* word = stackalloc byte[16];
+        scan(L("12 2.5 word\0"u8), L("%d %lf %15s\0"u8), [&number, &real, word]).ShouldBe(3);
+        number.ShouldBe(12);
+        real.ShouldBe(2.5);
+        Str(word).ShouldBe("word");
+    }
+
+    [Fact]
+    public void swscanf_behind_a_pointer_stores_by_the_format()
+    {
+        delegate*<char*, char*, VaArg[], int> scan = &swscanf;
+        int number = 0;
+        char* word = stackalloc char[16];
+        scan(L16("7 wide\0"), L16("%d %ls\0"), [&number, word]).ShouldBe(2);
+        number.ShouldBe(7);
+        Wstr(word).ShouldBe("wide");
+    }
+
+    [Fact]
+    public void scanf_and_wscanf_behind_a_pointer_read_stdin_by_the_format()
+    {
+        delegate*<byte*, VaArg[], int> fromIn = &scanf;
+        delegate*<char*, VaArg[], int> wideIn = &wscanf;
+        var prev = Console.In;
+        Console.SetIn(new StringReader("12 word 34 wide\n"));
+        try
+        {
+            clearerr(stdin);
+            int number = 0;
+            byte* word = stackalloc byte[16];
+            fromIn(L("%d %15s\0"u8), [&number, word]).ShouldBe(2);
+            (number, Str(word)).ShouldBe((12, "word"));
+            char* units = stackalloc char[16];
+            wideIn(L16("%d %15ls\0"), [&number, units]).ShouldBe(2);
+            (number, Wstr(units)).ShouldBe((34, "wide"));
+        }
+        finally
+        {
+            while (getchar() != -1) { }
+            clearerr(stdin);
+            Console.SetIn(prev);
+        }
+    }
+
+    [Fact]
+    public void fscanf_and_fwscanf_behind_a_pointer_read_the_stream_by_the_format()
+    {
+        delegate*<FILE*, byte*, VaArg[], int> fromStream = &fscanf;
+        delegate*<FILE*, char*, VaArg[], int> wideStream = &fwscanf;
+        FILE* file = tmpfile();
+        try
+        {
+            fputs(L("12 word 34 wide\0"u8), file);
+            rewind(file);
+            int number = 0;
+            byte* word = stackalloc byte[16];
+            fromStream(file, L("%d %15s\0"u8), [&number, word]).ShouldBe(2);
+            (number, Str(word)).ShouldBe((12, "word"));
+            char* units = stackalloc char[16];
+            wideStream(file, L16("%d %15ls\0"), [&number, units]).ShouldBe(2);
+            (number, Wstr(units)).ShouldBe((34, "wide"));
+        }
+        finally { fclose(file); }
+    }
 }

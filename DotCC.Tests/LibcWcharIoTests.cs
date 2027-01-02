@@ -231,4 +231,35 @@ public sealed unsafe class LibcWcharIoTests
         }
         finally { File.Delete(path); }
     }
+
+    // ---- the forms behind a pointer (#462) -------------------------------
+
+    /// <summary>The format says what each argument is, so a <c>%s</c> takes a narrow string, as C has it.</summary>
+    [Fact]
+    public void swprintf_behind_a_pointer_formats_by_the_format()
+    {
+        delegate*<char*, ulong, char*, VaArg[], int> into = &swprintf;
+        char* buf = stackalloc char[32];
+        into(buf, 32, L16("%s %ls %lc %d\0"), [L("narrow\0"u8), L16("wide\0"), 'w', 9]).ShouldBe(15);
+        Wstr(buf).ShouldBe("narrow wide w 9");
+    }
+
+    [Fact]
+    public void wprintf_and_fwprintf_behind_a_pointer_format_by_the_format()
+    {
+        delegate*<char*, VaArg[], int> toOut = &wprintf;
+        delegate*<FILE*, char*, VaArg[], int> toStream = &fwprintf;
+        var saved = Console.Out;
+        var captured = new StringWriter();
+        Console.SetOut(captured);
+        try { toOut(L16("%d %ls\0"), [7, L16("out\0")]).ShouldBe(5); }
+        finally { Console.SetOut(saved); }
+        captured.ToString().ShouldBe("7 out");
+        var path = TempPath();
+        var file = Fopen(path, "w");
+        try { toStream(file, L16("%d\0"), [42]).ShouldBe(2); }
+        finally { fclose(file); }
+        File.ReadAllText(path).ShouldBe("42");
+        File.Delete(path);
+    }
 }

@@ -29,8 +29,13 @@ internal sealed class CSharpTarget : ITarget
         // `-shared` exports' [UnmanagedCallersOnly(CallConvs=CallConvCdecl)]); the
         // `CallConvCdecl` modifier resolves without a using. Default (managed) is
         // unchanged — `&fn` of dotcc's own methods stays a managed delegate*.
+        // A variadic function takes its `...` as a last parameter `VaArg[]` (the emitted method's `params VaArg[] _va`,
+        // where `params` is no part of the signature, so `&fn` converts). A native one keeps the fixed parameters
+        // only: C# has no unmanaged variadic call, and no managed array may go to native code (GH #462).
         CType.Func f => (f.IsNativeCallConv ? "delegate* unmanaged[Cdecl]<" : "delegate*<")
-            + string.Join(", ", f.Params.Where(p => !CSharpBackend.IsVoidParam(p)).Select(RenderType).Append(RenderType(f.Return))) + ">",
+            + string.Join(", ", f.Params.Where(p => !CSharpBackend.IsVoidParam(p)).Select(RenderType)
+                .Concat(f is { Variadic: true, IsNativeCallConv: false } ? ["VaArg[]"] : System.Array.Empty<string>())
+                .Append(RenderType(f.Return))) + ">",
         CType.Named n => TypeName(NoteNamed(n.Name)),
         CType.Enum e => TypeName(e.Name),
         // A Zig SIMD vector: a bool one is its lane bitmask, a numeric one .NET's vector of its width.
